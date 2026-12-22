@@ -17,6 +17,7 @@
       --text: #e9eef7;
       --muted: #9aa7c0;
       --cyan: #57c7ff;
+      --emerald: #4cc9a0;
       --danger: #f06558;
       --radius: 12px;
       --shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
@@ -460,6 +461,11 @@
       color: var(--brass-bright);
     }
 
+    .card-round.r2 {
+      border-color: rgba(76, 201, 160, 0.45);
+      color: var(--emerald);
+    }
+
     .card-round.r1 {
       border-color: rgba(87, 199, 255, 0.45);
       color: var(--cyan);
@@ -596,12 +602,12 @@
 <body>
   <div class="wrap">
     <header>
-      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 10 Visual Mockups</div>
+      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 14 Visual Mockups</div>
       <div class="hero-top">
         <div>
           <h1>Orbital <span>Rebellion</span></h1>
           <p class="subtitle">
-            <strong><em>Titanfall</em> / <em>Battlefield</em> combined arms</strong> meets <strong>high-attrition <em>Gundam</em>-styled Mobile Suits scaled down to ~7m</strong>—set in an inverted <em>Gundam</em> world where ultra-wealthy elites rule from orbit and send armies down to crush a 1776-style Earthbound militia.
+            <strong><em>Titanfall 2</em> / <em>Battlefield</em> combined arms</strong> with <strong>original, Bandai-safe 7m tactical mechs</strong> and a <strong>portable brass &ldquo;Lantern&rdquo; AI partner (&ldquo;Knox&rdquo;)</strong>—set in an inverted orbital-elites vs. 1776 Earthbound militia rebellion culminating in a heroic &ldquo;Last Shooting&rdquo; sacrifice.
           </p>
         </div>
         <a class="repo-link" href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">
@@ -621,16 +627,17 @@
       <div class="section-head">
         <h2>Interactive Mockup Viewer</h2>
         <div class="tabs" role="tablist" aria-label="Filter mockup round">
-          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (10)</button>
-          <button class="tab-btn" data-filter="r2" role="tab" aria-selected="false">Round 2: 7m &amp; Battlefield (4)</button>
+          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (14)</button>
+          <button class="tab-btn" data-filter="r3" role="tab" aria-selected="false">Round 3: AI Partner &amp; Original Design (4)</button>
+          <button class="tab-btn" data-filter="r2" role="tab" aria-selected="false">Round 2: 7m Scale &amp; Battlefield (4)</button>
           <button class="tab-btn" data-filter="r1" role="tab" aria-selected="false">Round 1: Core Pitch &amp; Lore (6)</button>
         </div>
       </div>
 
       <div class="stage" id="carousel-stage">
         <div class="stage-media" id="stage-media">
-          <img id="stage-img" src="docs/mockups/07_third_person_7m_mech_gameplay.jpg" alt="Mockup preview" />
-          <span class="stage-badge mono" id="stage-badge">ROUND 2 &middot; 07</span>
+          <img id="stage-img" src="docs/mockups/11_bandai_safe_original_mech_redesign.jpg" alt="Mockup preview" />
+          <span class="stage-badge mono" id="stage-badge">ROUND 3 &middot; 11</span>
           <button class="nav-btn nav-prev" id="prev-btn" aria-label="Previous mockup">&lsaquo;</button>
           <button class="nav-btn nav-next" id="next-btn" aria-label="Next mockup">&rsaquo;</button>
           <button class="zoom-btn mono" id="zoom-btn">Full-Screen Zoom &#x2922;</button>
@@ -652,25 +659,31 @@
       </div>
       <div class="pillars">
         <article class="pillar">
-          <span class="tag mono">Scale Sweet Spot</span>
-          <h3>7m &ldquo;Pocket Gundam&rdquo; Proportions</h3>
+          <span class="tag mono">Original IP &amp; AI Core</span>
+          <h3>The &ldquo;Lantern&rdquo; AI Core &amp; Finale</h3>
           <p>
-            Scaling down from 18m to <strong>7m (~2 stories, <em>Titanfall</em> height)</strong> while keeping sharp <em>Gundam</em> silhouettes lets colonial rowhouses, barns, and bridges act as real cover for <em>both</em> infantry and suits—and puts human troops at knee height for constant scale contrast.
+            Separating the <strong>soul (Knox&rsquo;s removable brass Lantern core)</strong> from the <strong>body (expendable 7m frames)</strong> gives you both high-attrition mech swaps <em>and</em> a lifelong <em>Titanfall 2</em> bond—culminating in a headless, one-armed &ldquo;Last Shooting&rdquo; sacrifice.
+          </p>
+        </article>
+        <article class="pillar">
+          <span class="tag mono">Bandai-Safe Silhouettes</span>
+          <h3>Tricorn Cowl vs. Fencing Mask</h3>
+          <p>
+            <strong>Minuteman Mk.III</strong> (three-point tricorn sensor hood, single visor slit, canvas poncho, chest Lantern Core) vs. <strong>Royal Dragoon</strong> (smooth golden fencing-mask dome, crimson Hussar half-cape, Arc-Sabre)—100% original and legally distinct.
+          </p>
+        </article>
+        <article class="pillar">
+          <span class="tag mono">Scale Sweet Spot</span>
+          <h3>7m Tactical Proportions</h3>
+          <p>
+            At <strong>7m (~2 stories, <em>Titanfall</em> height)</strong>, colonial rowhouses, barns, and bridges act as real cover for <em>both</em> infantry and suits—and human troops reach knee height so scale pops in both 1st- and 3rd-person.
           </p>
         </article>
         <article class="pillar">
           <span class="tag mono">Unit Switching</span>
-          <h3>Two Ways to Do <em>Battlefield</em> Style</h3>
+          <h3>Autonomous AI &amp; <em>Battlefield</em> Modes</h3>
           <p>
-            <strong>Option A (Classic Conquest):</strong> Deploy as pilot or 7m suit and physically board/eject on foot.<br />
-            <strong>Option B (Live Hotswap):</strong> Open the overhead tactical map anytime and snap straight into a squadmate or active 7m frame, with an optional <strong>[V] 1P/3P camera toggle</strong>.
-          </p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">High-Attrition Loop</span>
-          <h3>Expendable, Salvageable Suits</h3>
-          <p>
-            Ride a captured or cobbled-together frame until its shoulder blows off and the reactor goes critical. Punch out into agile FPS combat, ditch the wreck as bait, and bolt intact enemy limbs onto your next refit inside the Barn Hangar.
+            Let <strong>Knox</strong> fight autonomously in the courtyard while you flank on foot with <code>[Q]</code> orders—or swap between infantry and 7m frames via classic conquest boarding or live tactical map hotswaps with <code>[V]</code> 1P/3P cameras.
           </p>
         </article>
       </div>
@@ -678,7 +691,7 @@
 
     <section aria-label="All Concept Mockups">
       <div class="section-head">
-        <h2>All 10 Concept Mockups</h2>
+        <h2>All 14 Concept Mockups</h2>
         <span class="mono" style="font-size:12px;color:var(--muted);">Click any image for full-screen zoom</span>
       </div>
       <div class="grid" id="gallery-grid"></div>
@@ -705,6 +718,54 @@
 
   <script>
     const MOCKUPS = [
+      {
+        id: "11",
+        round: "r3",
+        roundLabel: "Round 3 · 11",
+        src: "docs/mockups/11_bandai_safe_original_mech_redesign.jpg",
+        title: "Original IP 7m Mech Architecture (Bandai-Safe Redesign)",
+        bullets: [
+          "Continental 'Minuteman' Mk.III (7.0m): angular tricorn-cowl sensor hood, single horizontal visor bar, canvas poncho, walnut Rail-Musket, tomahawk, and glowing brass chest Lantern Core—zero forehead horns or vents.",
+          "Orbital Crown 'Royal Dragoon' (7.0m): smooth faceless golden fencing-mask dome with vertical red optical slit, plumed crest, Hussar half-cape, Arc-Sabre, and coil-carbine.",
+          "Side-by-side 1.8m human pilots lock in the grounded knee-height scale contrast."
+        ]
+      },
+      {
+        id: "12",
+        round: "r3",
+        roundLabel: "Round 3 · 12",
+        src: "docs/mockups/12_autonomous_ai_companion_gameplay.jpg",
+        title: "Autonomous AI Partner Co-Combat (Titanfall 2 Dynamic)",
+        bullets: [
+          "Player flanks along a 2nd-story colonial foundry balcony with the M76 Minuteman Rifle while AI partner Knox independently trades rail-bolts with a jetpack-boosting Royal Dragoon below.",
+          "Top-left comms portrait relays dynamic callouts from Knox's brass optic avatar.",
+          "Quick [Q] AI tactical orders toggle between FOLLOW, GUARD, HOLD, and EMBARK."
+        ]
+      },
+      {
+        id: "13",
+        round: "r3",
+        roundLabel: "Round 3 · 13",
+        src: "docs/mockups/13_portable_ai_core_hotswap.jpg",
+        title: "Portable 'Lantern' AI Core Transfer",
+        bullets: [
+          "Reconciles expendable breakable frames with one lifelong AI buddy: yank Knox's brass ship-lantern neural cylinder (100% memory intact) from a wrecked chassis.",
+          "Slot the core directly into the open steaming chest cradle of a kneeling captured enemy mech ([HOLD E] — 81% hull).",
+          "Knox carries banter, scars, and shared history across every frame in the campaign."
+        ]
+      },
+      {
+        id: "14",
+        round: "r3",
+        roundLabel: "Round 3 · 14",
+        src: "docs/mockups/14_finale_last_shooting_sacrifice.jpg",
+        title: "Campaign Finale: 'Last Shooting' Sacrifice",
+        bullets: [
+          "Headless (sparking severed neck collar) and missing its entire left arm, the burning Minuteman stands planted on the coastal star-fort parapet with its overloaded Lantern Core blazing amber-gold.",
+          "Fires an overcharged vertical golden-blue Rail-Musket pillar straight into the Orbital Crown flagship overhead.",
+          "Bruised pilot kneels safely in the rubble behind after Knox threw them clear: \"Live free, Captain. I have the shot.\""
+        ]
+      },
       {
         id: "07",
         round: "r2",
@@ -887,7 +948,7 @@
           <article class="card">
             <div class="card-img-wrap" data-lb="${idx}">
               <img src="${item.src}" alt="${item.title}" loading="lazy" />
-              <span class="card-round mono ${item.round === "r1" ? "r1" : ""}">${item.roundLabel}</span>
+              <span class="card-round mono ${item.round}">${item.roundLabel}</span>
             </div>
             <div class="card-body">
               <h3>${item.title}</h3>
