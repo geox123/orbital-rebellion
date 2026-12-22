@@ -1,6 +1,6 @@
 # Orbital Rebellion
 
-*Orbital Rebellion* is a colonial-meets-sci-fi combined-arms action game where Earthbound militia fighters battle orbital aristocracy using agile pilots, replaceable seven-meter war machines, and persistent AI partners.
+*Orbital Rebellion* is a colonial-meets-sci-fi combined-arms action game where Earthbound militia fighters battle orbital aristocracy using agile pilots, seven-meter bipedal war machines, and persistent AI partners.
 
 ## Language
 
@@ -22,18 +22,30 @@ _Avoid_: Rebels, Resistance
 A self-contained Appalachian or coastal battlefield contested by the **Continental Militia** and **Orbital Crown** with capture points and combined-arms forces.
 _Avoid_: Level, map, stage
 
-### Combatants & Gear
+### Combatants & Frames
 
 **Pilot**:
-A human **Continental Militia** or **Orbital Crown** combatant trained in wall-running, grappling, and operating seven-meter war machines.
+A human **Continental Militia** or **Orbital Crown** combatant trained in wall-running, grappling, and operating **Tactical Frames**.
 _Avoid_: Player character, commando
 
 **Infantry**:
 Line soldiers fighting on foot alongside **Pilots** across a **Sector**.
 _Avoid_: Grunts, minions, mobs
 
+**Tactical Frame**:
+A seven-meter bipedal armored war machine (short: **Frame**) operated by a **Pilot** and brought to life by a **Lantern Core**.
+_Avoid_: Mobile Suit, Gundam, Titan, Mech, Robot
+
+**Chassis**:
+The replaceable physical body of a **Tactical Frame**, excluding its **Lantern Core**.
+_Avoid_: Suit, hull, body
+
+**Prototype Frame**:
+The one-of-a-kind, higher-armor and higher-mobility **Tactical Frame** exclusive to Single-Player Story Mode where the lead **Pilot** first bonds with **Knox**; its destruction ends the mission.
+_Avoid_: Hero Gundam, Main Mech
+
 **Lantern Core**:
-A removable, brass-housed neural unit that holds an AI partner's memory, personality, and tactical intelligence independently of any physical body.
+A removable, brass-housed neural unit that holds an AI partner's memory, personality, and tactical intelligence independently of any **Chassis** and remains linked to its **Pilot** even if an unmanned **Chassis** is destroyed.
 _Avoid_: AI brain, data core, SERE kit, neural pod
 
 **Knox**:
@@ -41,17 +53,23 @@ The **Continental Militia** lead **Pilot**'s loyal AI partner residing inside a 
 _Avoid_: BT, companion bot
 
 **Minuteman**:
-The **Continental Militia**'s rugged, tricorn-hooded seven-meter war machine built for guerrilla endurance and field salvage.
+The **Continental Militia**'s rugged, tricorn-hooded **Tactical Frame** built for guerrilla endurance and field salvage.
 _Avoid_: Rebel Gundam, Militia Suit
 
 **Royal Dragoon**:
-The **Orbital Crown**'s ornate porcelain-white and crimson seven-meter war machine bearing a smooth fencing-mask dome and Hussar half-cape.
+The **Orbital Crown**'s ornate porcelain-white and crimson **Tactical Frame** bearing a smooth fencing-mask dome and Hussar half-cape.
 _Avoid_: Crown Enforcer, White Gundam, Noble Mech
+
+### Gear & Salvage
 
 **Rail-Musket**:
 A long-barreled electromagnetic kinetic rifle combining colonial walnut stock craftsmanship with high-velocity anti-armor fire.
 _Avoid_: Beam rifle, laser musket
 
+**Field Grafting**:
+Clamping a severed arm from a downed **Tactical Frame** directly onto a **Chassis** shoulder socket during active combat.
+_Avoid_: Looting, equipping
+
 **Barn Hangar**:
-A concealed colonial brick-and-timber foundry where **Pilots** repair damaged machines, swap salvaged limbs, and prepare between **Sectors**.
+A concealed colonial brick-and-timber foundry where **Pilots** repair damaged **Chassis**, refit salvaged limbs, and prepare between missions.
 _Avoid_: Garage, shop, customization menu

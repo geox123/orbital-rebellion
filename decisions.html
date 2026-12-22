@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Orbital Rebellion | 6 Core Gameplay Calls</title>
+  <title>Orbital Rebellion | Round 2 Gameplay Calls</title>
   <style>
     :root {
       --bg: #0b101b;
@@ -17,6 +17,7 @@
       --text: #e9eef7;
       --muted: #9aa7c0;
       --emerald: #4cc9a0;
+      --emerald-dim: rgba(76, 201, 160, 0.12);
       --radius: 12px;
       --shadow: 0 18px 45px rgba(0, 0, 0, 0.42);
     }
@@ -57,9 +58,9 @@
     .back-link:hover { text-decoration: underline; }
 
     header {
-      padding-bottom: 22px;
+      padding-bottom: 20px;
       border-bottom: 1px solid var(--border);
-      margin-bottom: 24px;
+      margin-bottom: 20px;
     }
 
     .eyebrow {
@@ -74,7 +75,7 @@
     }
 
     h1 {
-      font-size: clamp(1.7rem, 4vw, 2.4rem);
+      font-size: clamp(1.7rem, 4vw, 2.35rem);
       font-weight: 800;
       letter-spacing: -0.02em;
       line-height: 1.12;
@@ -85,26 +86,49 @@
     .intro {
       margin-top: 10px;
       color: var(--muted);
-      font-size: 0.98rem;
+      font-size: 0.96rem;
       max-width: 680px;
     }
+
+    .locked-box {
+      margin-bottom: 22px;
+      padding: 16px 18px;
+      border-radius: var(--radius);
+      background: var(--emerald-dim);
+      border: 1px solid rgba(76, 201, 160, 0.38);
+    }
+
+    .locked-box .tag {
+      display: block;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--emerald);
+      margin-bottom: 8px;
+    }
+
+    .locked-list {
+      list-style: none;
+      display: grid;
+      gap: 4px;
+      font-size: 0.88rem;
+      color: var(--text);
+    }
+
+    .locked-list li strong { color: var(--emerald); }
 
     .restored-banner {
       display: none;
       margin-top: 14px;
       padding: 10px 14px;
       border-radius: 8px;
-      background: rgba(76, 201, 160, 0.12);
+      background: var(--emerald-dim);
       border: 1px solid rgba(76, 201, 160, 0.4);
       color: var(--emerald);
       font-size: 13px;
     }
     .restored-banner.show { display: block; }
 
-    .cards {
-      display: grid;
-      gap: 16px;
-    }
+    .cards { display: grid; gap: 16px; }
 
     .q-card {
       background: var(--bg-card);
@@ -114,37 +138,12 @@
       box-shadow: var(--shadow);
     }
 
-    .q-top {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 6px;
-    }
+    .q-top { margin-bottom: 6px; }
+    .q-num { font-size: 11px; font-weight: 700; color: var(--brass-bright); }
+    .q-title { font-size: 1.12rem; font-weight: 700; margin-bottom: 6px; }
+    .q-desc { color: var(--muted); font-size: 0.92rem; margin-bottom: 14px; }
 
-    .q-num {
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--brass-bright);
-    }
-
-    .q-title {
-      font-size: 1.12rem;
-      font-weight: 700;
-      margin-bottom: 6px;
-    }
-
-    .q-desc {
-      color: var(--muted);
-      font-size: 0.92rem;
-      margin-bottom: 14px;
-    }
-
-    .opts {
-      display: grid;
-      gap: 8px;
-      margin-bottom: 12px;
-    }
+    .opts { display: grid; gap: 8px; margin-bottom: 12px; }
 
     .opt-btn {
       width: 100%;
@@ -164,17 +163,9 @@
     }
 
     .opt-btn:hover { border-color: var(--border-strong); }
+    .opt-btn.selected { border-color: var(--brass-bright); background: var(--brass-dim); }
 
-    .opt-btn.selected {
-      border-color: var(--brass-bright);
-      background: var(--brass-dim);
-    }
-
-    .opt-text {
-      display: flex;
-      gap: 10px;
-      align-items: flex-start;
-    }
+    .opt-text { display: flex; gap: 10px; align-items: flex-start; }
 
     .radio-dot {
       flex: 0 0 16px;
@@ -186,10 +177,7 @@
       place-items: center;
     }
 
-    .opt-btn.selected .radio-dot {
-      border-color: var(--brass-bright);
-    }
-
+    .opt-btn.selected .radio-dot { border-color: var(--brass-bright); }
     .opt-btn.selected .radio-dot::after {
       content: "";
       width: 8px;
@@ -225,10 +213,7 @@
       border-color: var(--brass-bright);
     }
 
-    textarea {
-      resize: vertical;
-      min-height: 78px;
-    }
+    textarea { resize: vertical; min-height: 78px; }
 
     .summary-card {
       margin-top: 22px;
@@ -238,10 +223,7 @@
       padding: 20px;
     }
 
-    .summary-card h2 {
-      font-size: 1.15rem;
-      margin-bottom: 10px;
-    }
+    .summary-card h2 { font-size: 1.15rem; margin-bottom: 10px; }
 
     .summary-pre {
       background: var(--bg);
@@ -256,12 +238,7 @@
       margin-bottom: 14px;
     }
 
-    .btn-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
-    }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
 
     .action-btn {
       font-family: inherit;
@@ -271,35 +248,14 @@
       border-radius: 8px;
       cursor: pointer;
       border: 1px solid transparent;
-      transition: transform 0.12s ease, opacity 0.12s ease;
+      transition: transform 0.12s ease;
     }
 
     .action-btn:hover { transform: translateY(-1px); }
-
-    .btn-primary {
-      background: var(--brass);
-      color: var(--bg);
-    }
-
-    .btn-secondary {
-      background: var(--bg-card);
-      color: var(--brass-bright);
-      border-color: rgba(212, 168, 83, 0.45);
-    }
-
-    .btn-ghost {
-      background: transparent;
-      color: var(--muted);
-      border-color: var(--border);
-      font-weight: 600;
-      font-size: 13px;
-    }
-
-    .toast {
-      font-size: 13px;
-      color: var(--emerald);
-      font-weight: 600;
-    }
+    .btn-primary { background: var(--brass); color: var(--bg); }
+    .btn-secondary { background: var(--bg-card); color: var(--brass-bright); border-color: rgba(212, 168, 83, 0.45); }
+    .btn-ghost { background: transparent; color: var(--muted); border-color: var(--border); font-weight: 600; font-size: 13px; }
+    .toast { font-size: 13px; color: var(--emerald); font-weight: 600; }
 
     footer {
       margin-top: 32px;
@@ -322,29 +278,39 @@
     <a class="back-link" href="index.html">&larr; Back to 14 Concept Mockups</a>
 
     <header>
-      <div class="eyebrow mono">Quick Co-Op Alignment &middot; ~2 Minutes</div>
-      <h1>Orbital Rebellion: <span>6 Core Gameplay Calls</span></h1>
+      <div class="eyebrow mono">Round 2 Follow-Up &middot; 4 Final Calls (~1 Minute)</div>
+      <h1>Orbital Rebellion: <span>Locking the Details</span></h1>
       <p class="intro">
-        Tap your picks below (our starting defaults are already selected, so only change what you want). Add any ideas or twists in the notes, then copy your answers or a link with your picks to text back.
+        Round 1 came back crystal clear. Just four quick follow-ups remain before we write the formal build spec and start building the first playable Rust courtyard.
       </p>
       <div id="restored-banner" class="restored-banner">
-        Loaded shared picks from this link. Feel free to tweak anything and send your version back.
+        Loaded shared Round 2 picks from this link. Feel free to adjust anything and send your version back.
       </div>
     </header>
+
+    <section class="locked-box">
+      <span class="tag mono">Round 1 Locked In (6 / 6)</span>
+      <ul class="locked-list">
+        <li><strong>Structure:</strong> Separate Single-Player Story Mode and standalone 32v32 Multiplayer Skirmish.</li>
+        <li><strong>AI Partners:</strong> Each Pilot has their own personal AI that stays linked with them if an unmanned Chassis explodes.</li>
+        <li><strong>Switching:</strong> Always embodied as your own Pilot (tactical map handles orders and respawns).</li>
+        <li><strong>Hijacking:</strong> Empty Chassis stay dead iron until an AI Core slots into the chest.</li>
+        <li><strong>Salvage:</strong> Live mid-battle Field Grafting of severed arms and dropped weapons.</li>
+        <li><strong>Naming:</strong> Tactical Frames (Frames) and replaceable Chassis (dropping "Mobile Suit").</li>
+      </ul>
+    </section>
 
     <main class="cards" id="questions-root"></main>
 
     <section class="q-card" style="margin-top:16px;">
-      <div class="q-top">
-        <span class="q-num mono">Catch-All</span>
-      </div>
-      <div class="q-title">Anything else on your mind?</div>
-      <p class="q-desc">Weapon ideas, mission settings, AI partner personality, working title favorites, or anything we missed.</p>
-      <textarea id="extra-notes" placeholder="Drop any extra ideas here..."></textarea>
+      <div class="q-top"><span class="q-num mono">Name &amp; Extras</span></div>
+      <div class="q-title">Alternative Frame names or final notes?</div>
+      <p class="q-desc">Do you like Tactical Frames, or prefer Ironsides, Ironclads, War-Rigs, or Dragoons? Drop any other ideas here too.</p>
+      <textarea id="extra-notes" placeholder="Optional name pick or extra thoughts..."></textarea>
     </section>
 
     <section class="summary-card">
-      <h2>Send Your Picks Back</h2>
+      <h2>Send Your Round 2 Picks Back</h2>
       <div class="summary-pre" id="summary-preview"></div>
       <div class="btn-row">
         <button type="button" class="action-btn btn-primary" id="copy-text-btn">Copy Answers to Text Back</button>
@@ -355,7 +321,7 @@
     </section>
 
     <footer>
-      <span>No account or sign-in needed. Your picks stay right in the URL when you share the link.</span>
+      <span>No account needed. Picks travel right inside the URL when shared.</span>
       <a href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">github.com/geox123/orbital-rebellion</a>
     </footer>
   </div>
@@ -363,58 +329,40 @@
   <script>
     const QUESTIONS = [
       {
-        id: "Q1",
-        title: "Game structure",
-        desc: "How should the whole game fit together? Putting everything into one connected campaign avoids splitting dev time across separate modes.",
+        id: "R2-Q1",
+        title: "Build order and Story player count",
+        desc: "Now that Story and Multiplayer are separate modes, which should we make playable first, and is Story strictly solo?",
         options: [
-          { label: "One unified co-op campaign of 3 to 5 combined-arms Sectors connected by the Barn Hangar", rec: true },
-          { label: "Separate linear story campaign and standalone 32v32 skirmish mode", rec: false },
-          { label: "Skirmish-only sandbox first, add story later", rec: false }
+          { label: "Build shared combat sandbox + Multiplayer Skirmish first so we can play together early; keep Story Mode 1-player solo around the Prototype Frame", rec: true },
+          { label: "Build 1-player Story Mode first, Multiplayer second", rec: false },
+          { label: "Make Story Mode 2-player co-op (add a note on how Player 2 fits beside the unique Prototype Frame)", rec: false }
         ]
       },
       {
-        id: "Q2",
-        title: "Co-op AI partners (Lantern Cores)",
-        desc: "Say we both lose our machines in the same fight and race toward a downed Royal Dragoon. Who is riding inside our chests?",
+        id: "R2-Q2",
+        title: "How your AI survives an unmanned Chassis blast",
+        desc: "You wrote that the AI stays with the Pilot if an unmanned Chassis is destroyed while you are on foot. How should that work in-world?",
         options: [
-          { label: "Each Pilot gets their own Lantern Core AI (Player 1 has Knox, Player 2 has a sister AI unit who banters with Knox)", rec: true },
-          { label: "One shared Knox for the whole squad", rec: false }
+          { label: "Physical Lantern Core chest slot + wireless comms link; if an unmanned Chassis blows up, the armored Core auto-recalls / stays linked with the Pilot (losing the Story Prototype Frame still triggers Game Over)", rec: true },
+          { label: "AI lives inside the Pilot helmet/rig and boots empty Chassis wirelessly with no physical chest cylinder", rec: false }
         ]
       },
       {
-        id: "Q3",
-        title: "Battlefield-style switching",
-        desc: "When pinned down 200m from your machine on foot, how should switching work?",
+        id: "R2-Q3",
+        title: "Mid-battle Field Grafting rules",
+        desc: "When grabbing a severed arm off a downed Tactical Frame mid-firefight, how should attaching it feel?",
         options: [
-          { label: "Always stay your own Pilot (physically grapple/board and carry your Core; use the overhead map for squad/mech orders and respawn points)", rec: true },
-          { label: "Instant mind-hopping into any allied infantry soldier or active machine on the map (Battlefield 2: Modern Combat style)", rec: false }
+          { label: "Quick ~1.5s magnetic clamp onto an empty shoulder socket, plus a manual Jettison Arm button so you can upgrade to a stronger arm early", rec: true },
+          { label: "Only allow grafting onto an already blown-off empty shoulder socket (no manual jettison)", rec: false }
         ]
       },
       {
-        id: "Q4",
-        title: "Empty machines and hijacking",
-        desc: "If you disable a Royal Dragoon while Knox is still across the courtyard, does it need a Core to wake up?",
+        id: "R2-Q4",
+        title: "What makes the Single-Player Prototype Frame special",
+        desc: "Beyond extra armor and mobility, should the exclusive Story Prototype Frame have signature abilities?",
         options: [
-          { label: "Yes, empty machines are dead iron until a Lantern Core slots into the chest (keeps the AI bond front and center)", rec: true },
-          { label: "No, Pilots can manually drive 'dumb' coreless machines with no AI inside", rec: false }
-        ]
-      },
-      {
-        id: "Q5",
-        title: "Mid-battle salvage vs. Barn Hangar refits",
-        desc: "Your right arm gets blown off next to a wrecked Royal Dragoon. Where do limb swaps happen?",
-        options: [
-          { label: "Grab dropped weapons and swap whole machines via your Core mid-fight; bolt new limbs/reactors on between Sectors in the Barn Hangar", rec: true },
-          { label: "Let players graft severed limbs onto their machine right in the middle of a firefight", rec: false }
-        ]
-      },
-      {
-        id: "Q6",
-        title: "Official in-world name for the 7m machines",
-        desc: "Should we retire 'Mobile Suit' completely so our wording stays 100% original and clear of Bandai trademarks?",
-        options: [
-          { label: "Tactical Frames (short: Frames) for the 7m machines, and Chassis for the replaceable body", rec: true },
-          { label: "Different name (write your idea in the note below)", rec: false }
+          { label: "Exclusive hero silhouette, higher armor and dash speed, universal sockets that accept any Orbital Crown arm, and an experimental reactor overdrive that sets up the finale shot", rec: true },
+          { label: "Higher armor and mobility stats only (same abilities as regular Frames)", rec: false }
         ]
       }
     ];
@@ -433,7 +381,7 @@
 
     function loadFromUrl() {
       const params = new URLSearchParams(window.location.search);
-      const raw = params.get("s");
+      const raw = params.get("r2");
       if (!raw) return;
       try {
         const parsed = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(raw)))));
@@ -457,11 +405,11 @@
     function encodeShareUrl() {
       const json = JSON.stringify(state);
       const b64 = encodeURIComponent(btoa(unescape(encodeURIComponent(json))));
-      return `${window.location.origin}${window.location.pathname}?s=${b64}`;
+      return `${window.location.origin}${window.location.pathname}?r2=${b64}`;
     }
 
     function buildPlainSummary() {
-      const lines = ["Orbital Rebellion picks:"];
+      const lines = ["Orbital Rebellion Round 2 picks:"];
       QUESTIONS.forEach((q, i) => {
         const opt = q.options[state.picks[i]].label;
         const note = state.notes[i].trim();
@@ -478,9 +426,7 @@
       return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
 
-    function updatePreview() {
-      previewEl.textContent = buildPlainSummary();
-    }
+    function updatePreview() { previewEl.textContent = buildPlainSummary(); }
 
     function renderQuestions() {
       root.innerHTML = QUESTIONS.map((q, qi) => {
@@ -506,9 +452,7 @@
 
       root.querySelectorAll(".opt-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-          const qi = Number(btn.dataset.q);
-          const oi = Number(btn.dataset.o);
-          state.picks[qi] = oi;
+          state.picks[Number(btn.dataset.q)] = Number(btn.dataset.o);
           renderQuestions();
           updatePreview();
         });
@@ -547,19 +491,9 @@
       showToast(msg);
     }
 
-    extraEl.addEventListener("input", e => {
-      state.extra = e.target.value;
-      updatePreview();
-    });
-
-    document.getElementById("copy-text-btn").addEventListener("click", () => {
-      copyText(buildPlainSummary(), "Copied answers!");
-    });
-
-    document.getElementById("copy-link-btn").addEventListener("click", () => {
-      copyText(encodeShareUrl(), "Copied share link!");
-    });
-
+    extraEl.addEventListener("input", e => { state.extra = e.target.value; updatePreview(); });
+    document.getElementById("copy-text-btn").addEventListener("click", () => copyText(buildPlainSummary(), "Copied answers!"));
+    document.getElementById("copy-link-btn").addEventListener("click", () => copyText(encodeShareUrl(), "Copied share link!"));
     document.getElementById("reset-btn").addEventListener("click", () => {
       state.picks = QUESTIONS.map(() => 0);
       state.notes = QUESTIONS.map(() => "");
