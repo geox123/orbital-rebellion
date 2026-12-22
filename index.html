@@ -709,24 +709,24 @@
       </div>
       <div class="pillars">
         <article class="pillar">
-          <span class="tag mono">Engine &amp; Physics</span>
-          <h3>Godot 4.8-stable + Jolt</h3>
-          <p>~67 MB MIT portable engine with native <strong>Jolt Physics 3D</strong>, <code>Trail3D</code> beams/plumes, texture mip streaming for 15.3 GB shared RAM, and plain-text Git-friendly scenes.</p>
+          <span class="tag mono">Custom Rust Engine</span>
+          <h3>Zero-Framework Micro-Engine</h3>
+          <p>Pure Rust (<code>rustc 1.96</code>) with <strong><code>winit 0.30</code> + <code>wgpu 30</code> + <code>hecs 0.11</code> + <code>egui 0.38</code></strong>—no third-party engine bloat, fixed <code>60 Hz</code> sim ticks, and a disk-safe Cargo profile keeping <code>target/</code> under ~3 GB.</p>
+        </article>
+        <article class="pillar">
+          <span class="tag mono">Physics &amp; Dual NavMesh</span>
+          <h3>Rapier 3D + Rerecast / Polyanya</h3>
+          <p><strong><code>rapier3d 0.36.1</code></strong> swept pilot movement &amp; detached limb debris, paired with offline-baked <strong><code>rerecast 0.5</code> + <code>polyanya 0.18</code></strong> binary navmaps separating <code>1.8m</code> balconies from <code>7.0m</code> courtyards.</p>
         </article>
         <article class="pillar">
           <span class="tag mono">3D &amp; Visual Pipeline</span>
-          <h3>Blender 5.2 + Toon/PBR Hybrid</h3>
-          <p>Image-to-3D <code>.glb</code> blockouts refined with rigid <strong>Bone Relative</strong> parenting, <code>DIFFUSE_TOON</code> + inverted-hull outlines, and a procedural Orbital Crown sky shader.</p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">AI &amp; Appalachian World</span>
-          <h3>LimboAI + Terrain3D</h3>
-          <p><strong>LimboAI v1.9.0</strong> driving Knox across separate <code>1.8m</code> and <code>7.0m</code> navmaps, paired with <strong>Terrain3D v1.1.0</strong> clipmap valleys and chunked <code>MultiMeshInstance3D</code> forests.</p>
+          <h3>Blender 5.2 + WGSL Toon Renderer</h3>
+          <p>Rigid <strong>Bone Relative</strong> <code>.glb</code> mech rigs (no skinning needed!), <code>F5</code> hot-reload, ~2k-line 6-pass WGSL toon + ink-outline + Orbital Crown sky renderer, and <strong><code>kira 0.12</code></strong> radio audio.</p>
         </article>
         <article class="pillar">
           <span class="tag mono">Co-Op &amp; Scale</span>
-          <h3>GodotSteam P2P + 24v24 Bots</h3>
-          <p>Zero-server online co-op via <strong>SteamNetworkingSockets</strong> (<code>SteamMultiplayerPeer</code>), replicated unit-switching RPCs, and a throttled <code>UPDATE_ONCE</code> PiP map preview.</p>
+          <h3>Renet + Steam P2P Relay</h3>
+          <p>Zero-server 2&ndash;4P co-op via <strong><code>renet 2.0</code> + <code>renet_steam 4.0</code> (<code>steamworks 0.13</code>)</strong>, local input prediction, <code>20 Hz</code> snapshots, and 4&ndash;8 hero mechs + 40 infantry bots.</p>
         </article>
       </div>
     </section>

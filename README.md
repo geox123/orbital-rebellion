@@ -128,11 +128,11 @@ flowchart LR
 
 ## Recommended Tech Stack & Roadmap
 
-We audited the host machine (`Ryzen 9 8945HS`, `15.3 GB` shared RAM, `Radeon 780M` iGPU, `30 GB` free disk, `Blender 5.2` + `Unity 6000.5.0f1` installed) and researched every engine and subsystem against primary official docs:
+We audited the host machine (`Ryzen 9 8945HS`, `15.3 GB` shared RAM, `Radeon 780M` iGPU, `30 GB` free disk, `rustc 1.96.0`, `Blender 5.2 LTS`) and chose **Approach A: a lean, zero-framework custom Rust engine**:
 
-- **Engine & Physics:** **Godot 4.8-stable** (~67 MB, MIT) + **Native Jolt Physics 3D** (global default)
-- **3D & Rigging:** **Blender 5.2 LTS** (`Bone Relative` rigid parenting) + Image-to-3D `.glb` blockouts (**Tripo 3D** / **Meshy**)
-- **AI & Terrain:** **LimboAI `v1.9.0`** (`LimboHSM` + `BehaviorTree` across separate `1.8m` & `7.0m` navmaps) + **Terrain3D `v1.1.0-stable`** + chunked `MultiMeshInstance3D`
-- **Co-Op Networking:** **Godot High-Level Multiplayer** + **GodotSteam `v4.24`** (`SteamMultiplayerPeer` P2P relay) + 24v24 AI bots
+- **Core Engine & Renderer:** **`winit 0.30.13`** + **`wgpu 30.0.2`** (custom 6-pass WGSL toon/outline/Orbital-Crown sky renderer) + **`hecs 0.11.2`** + **`egui 0.38.1`** + **`glam 0.33`**
+- **Physics & Dual NavMesh:** **`rapier3d 0.36.1`** (`glamx` + `BroadPhaseBvh` queries + swept KCC) + **`rerecast 0.5` + `polyanya 0.18.0`** (offline-baked `1.8m` & `7.0m` binary `.nav` maps)
+- **3D Pipeline & Audio:** **Blender 5.2 LTS** (`Bone Relative` rigid parenting, `.glb` `extras` JSON tags, `F5` live hot-reload) + **`gltf 1.4.1`** + **`kira 0.12.6`** (adaptive stems + Knox radio filter)
+- **Co-Op Networking:** **`renet 2.0.1` + `renet_steam 4.0.0` (`steamworks 0.13.1`)** zero-port-forwarding P2P co-op + 24v24 AI bots *(with `renet_netcode 2.0.1` loopback for local dev)*
 
-**[Read the complete engineering breakdown, Mermaid architecture diagram, 6-milestone roadmap, and 27 primary-source references ->](docs/TECHNICAL_BLUEPRINT.md)**
+**[Read the complete Rust engine design doc, pinned crate table, builder-check defaults, Mermaid architecture diagram, and 6-milestone roadmap ->](docs/TECHNICAL_BLUEPRINT.md)**

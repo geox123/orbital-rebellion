@@ -1,232 +1,294 @@
-# Orbital Rebellion — Primary-Source Technical Blueprint & Stack Decision
+# Orbital Rebellion — Custom Rust Engine Design & Technical Blueprint (Approach A)
 
-*Research date: December 22, 2026. Every engine version, API name, setting path, and hardware requirement below is traced directly to official primary documentation or first-party repositories (see [Section 4](#4-primary-sources--official-documentation-references)).*
-
----
-
-## 1. Executive Call: The Tech Stack We Chose For You
-
-Because you left the tech stack and tooling up to us, here is the stack grounded in **your actual PC hardware**, **a two-person GitHub workflow**, and **all 14 concept mockups**:
-
-| Layer | Chosen Technology | Why It Fits *Orbital Rebellion* |
-| :--- | :--- | :--- |
-| **Game Engine** | **Godot 4.8-stable** (standard GDScript build, MIT license) | ~67 MB portable download (no installer), native `Trail3D` for thruster plumes/rail-bolts/Arc-Sabre slashes, texture mip streaming for shared RAM, 100% plain-text `.tscn`/`.gd`/`.gdshader` files for clean Git merges & AI coding, zero royalties. |
-| **3D Physics** | **Native Jolt Physics 3D** (global default in Godot 4.7/4.8) | Fast, rock-solid rigid-body debris, limb detachment, and kinematic character queries out of the box via `physics/3d/physics_engine = "Jolt Physics"`. |
-| **3D Modeling & Rigging** | **Blender 5.2 LTS** *(already installed locally)* + Image-to-3D `.glb` blockout (**Tripo 3D** / **Meshy**) | Turn Mockup 11 sheets into quick `.glb` blockout proxies, then clean/segment rigid armor plates & bone-parent in Blender 5.2 (`Object > Parent > Bone Relative`) so steel never bends rubberily. |
-| **AI Companion & Bots** | **LimboAI `v1.9.0`** (C++ GDExtension) + Dual-Map `NavigationServer3D` | Combines event-driven `LimboHSM` states (`FOLLOW`, `GUARD`, `SUPPRESS`, `HOLD`, `EMBARK`) with visual `BehaviorTree` combat trees (`BTState`) across separate `1.8m` pilot and `7.0m` mech navigation maps. |
-| **Co-Op Networking** | **Godot High-Level Multiplayer** + **GodotSteam `v4.24`** (`SteamMultiplayerPeer`) | Peer-to-peer co-op over Valve's **SteamNetworkingSockets** relay (zero port forwarding or paid servers) paired with 24v24 AI bots for *Battlefield*-scale firefights. |
-| **Appalachian Terrain & Forests** | **Terrain3D `v1.1.0-stable`** + chunked **`MultiMeshInstance3D`** | GPU clipmap terrain up to `65.5 × 65.5 km` with 10 LOD levels for hills and foliage, 32 texture sets, and single-draw-call instanced autumn pine/maple groves. |
-| **Visual Style Target** | **"Illustrated Gritty" Toon-PBR Hybrid** *(Mockup 06 Left + Mockup 11 Silhouettes)* | Built-in `DIFFUSE_TOON` / `SPECULAR_TOON` + `next_pass` inverted-hull outlines + procedural `shader_type sky;` Orbital Crown ring. Delivers crisp heroic readability at ~3–4× faster asset velocity than photorealism. |
-| **Audio** | **Godot 4.8 Adaptive Audio** (`AudioStreamInteractive` + `AudioStreamSynchronized` + `AudioStreamPolyphonic`) | Beat-locked exploration/combat stems, high-voice-count gunfire/mech foley, and an audio bus with `AudioEffectBandPassFilter` + `AudioEffectDistortion` for Knox's brass-lantern radio voice. |
-| **Version Control** | **Git + Git LFS** on [`geox123/orbital-rebellion`](https://github.com/geox123/orbital-rebellion) | Binary assets (`.glb`, `.blend`, `.png`, `.wav`, `.ogg`, `.exr`) in LFS; one `.tscn` per component so you and your friend rarely touch the same file. |
+*Revision 2 — December 22, 2026. Switched from Godot 4.8 to **Approach A: bespoke, zero-framework pure-Rust custom engine** (`rustc 1.96.0`) per project direction. Every crate version, dependency constraint, and API signature below was verified against primary Rust sources (`crates.io`, `docs.rs`, `doc.rust-lang.org`, `blender.org`).*
 
 ---
 
-### Host Hardware Audit & Engine Tradeoff Matrix
+## 1. Intent, Goals, Non-Goals & Anti-Goals
 
-Audited on your development PC (`Windows`, **`AMD Ryzen 9 8945HS` 8C/16T**, **`15.3 GB` usable RAM shared with iGPU**, **`AMD Radeon 780M` integrated GPU**, **`30.0 GB` free on `C:`**, with **`Blender 5.2`** and **`Unity 6000.5.0f1`** already installed):
+### Intent & Why
+Bring all **14 *Orbital Rebellion* mockups** to life—agile *Titanfall*-style FPS gunplay, **7m original Bandai-safe tactical mechs** (*Minuteman Mk.III* vs. *Royal Dragoon*), **Knox's portable brass "Lantern" AI Core**, *Battlefield*-style combined-arms switching, an **Appalachian hollow vs. gilded Orbital Crown** world, and the headless one-armed **"Last Shooting" sacrifice finale**—on top of a **lean, zero-bloat custom Rust engine** that you and your friend own 100%.
 
-| Engine | Official Spec / Disk Reality | Fit for This PC & 2-Friend Team | Verdict |
+### Goals
+- **Rock-solid performance:** Target **60–120 FPS at 1080p** on the audited development PC (`AMD Radeon 780M` integrated GPU, `15.3 GB` shared RAM).
+- **Tight disk footprint:** Keep `target/` **under ~2.5–3 GB** inside the PC's `30.0 GB` free disk space via disk-safe Cargo profiles.
+- **Zero third-party engine bloat or churn:** Small, pinned, mutually compatible crate graph (~12–15 direct dependencies), zero hidden GUI scene black boxes, zero royalties, zero breaking framework rewrites every quarter.
+- **Smooth 2-friend workflow:** Use **Blender 5.2 LTS** *(already installed)* as the visual level/asset editor via `.glb` exports + `extras` JSON tags + `F5` live hot-reload, so both friends can build worlds, weapons, and mechs comfortably.
+- **Co-op combined arms:** **2–4 player online co-op + 24v24 AI bots** over zero-port-forwarding P2P networking (Steam relay) with instant possession switching between pilots and 7m frames.
+
+### Non-Goals
+- Building a standalone general-purpose GUI game/level editor (Blender 5.2 + in-game `egui` `F1` debug inspector cover our needs).
+- 64-human-player dedicated-server MMO matchmaking or anti-cheat in v1.
+- Photorealistic raytraced global illumination, Nanite-style micropolygon streaming, or organic facial lip-sync animation (we embrace the **stylized cel-shaded / "illustrated gritty" aesthetic** from Mockup 06 Left + Mockup 11).
+
+### Anti-Goals (Would Count As Failure Even If It Compiles)
+- Pulling in a 300-crate engine framework monolith that bloats `target/` past 10+ GB and recreates third-party engine lock-in.
+- Mixing duplicate versions of `wgpu`, `winit`, or `glam` inside the dependency tree.
+- Blocking level, story, or mech-art iteration behind raw hardcoded Rust vertex arrays instead of fast `.glb` + `.wgsl` hot-reloading.
+
+---
+
+## 2. Approaches Considered & Decision
+
+| Approach | Summary | Tradeoffs | Decision |
 | :--- | :--- | :--- | :--- |
-| **Godot 4.8-stable + Jolt** | ~66.8 MB zip (GDScript) or ~96.6 MB (.NET); MIT license (0% royalties); mip-level streaming saves shared VRAM. | **Best fit.** Leaves >29 GB free disk, launches in ~2 seconds, runs smoothly on Radeon 780M, plain-text scenes merge cleanly in GitHub and are ideal for AI-assisted iteration. | **CHOSEN PRIMARY** |
-| **Unity 6 (`6000.5.0f1`) + URP** | Already installed! No 32 GB RAM / 8 GB discrete VRAM editor floor; URP supports DX11/12/Vulkan; free under **$200,000** trailing 12-month Total Finances; includes `UnityYAMLMerge`. | **Viable Plan B.** Larger project `Library/` caches eat into 30 GB free disk and `.unity`/`.prefab` GUID merges are heavier than Godot's `.tscn` files—pick only if your friend already prefers C# in Unity. | Solid Plan B |
-| **Unreal Engine 5** | Official Epic docs recommend **32 GB+ RAM** and **8 GB+ VRAM DX12 GPU** (SM6 required for Nanite/Lumen/VSM), plus a massive multi-tens-of-GB install + DDC shader caches (Epic lists 256 GB SSD baseline). | **Poor fit for current hardware.** Would exhaust your `30 GB` free disk and stall on `15.3 GB` shared RAM / integrated 780M during shader compilation. | Ruled Out |
-| **WebGPU / Three.js** | Tiny runtime, zero install; great for browser demos. | Lacks a turnkey Jolt physics + visual animation/navmesh/terrain editor for an agile FPS + 7m mech + AI companion game. | Not Recommended |
+| **Approach A — Zero-Framework Custom Rust Micro-Engine** | ~15 focused direct crates (`winit`, `wgpu`, `hecs`, `rapier3d`, `rerecast`+`polyanya`, `gltf`, `kira`, `egui`, `renet`+`steamworks`), own `main()` loop, own WGSL toon renderer. | **Highest performance & ownership**, tiny binary & `target/`, zero framework churn. Costs upfront renderer/IK/netcode plumbing (~2–4 months of core engine work). | **CHOSEN** |
+| **Approach B — Stripped-Down Code-Only `Bevy 0.20`** | Pure Rust ECS framework with `default-features = false`, `avian3d`, `bevy_rerecast`, `lightyear`, `bevy_skein`. | Faster Day-1 co-op/glTF/shadows, but pulls ~300 transitive crates, heavy `target/` cache (8–12 GB), and frequent `0.2x` breaking churn. | Rejected (bloat/churn) |
+| **Godot 4.8 / Unity `6000.5.0f1` GUI Engines** | Turnkey editors, physics, animation trees, and netcode. | Fastest path to a greybox, but introduces third-party engine runtime bloat and non-Rust scripting/build layers. | Rejected (user wants pure Rust, zero bloat) |
 
 ---
 
-## 2. System-by-System Engineering Breakdown (All 14 Mockups)
+## 3. Host Hardware, Verified Crate Stack & Disk-Safe Cargo Profile
+
+### Audited Development Machine
+- **OS / CPU:** Windows, `AMD Ryzen 9 8945HS` (`8C / 16T`)
+- **Memory / GPU:** `15.3 GB` usable system RAM (shared with iGPU), `AMD Radeon 780M` integrated RDNA 3 GPU
+- **Free Disk:** `30.0 GB` free on `C:`
+- **Installed Toolchain:** **`rustc 1.96.0`** / **`cargo 1.96.0`** (`x86_64-pc-windows-msvc` + `wasm32-unknown-unknown`), **`Blender 5.2 LTS`**
+
+### Verified Mutually Compatible Direct Dependencies (`Cargo.toml`)
+
+Every version below is pinned specifically to prevent duplicate `wgpu`, `winit`, `rerecast`, or `glam` copies in the dependency graph:
+
+| Crate | Pinned Version | Role | Compatibility / Trap Notes |
+| :--- | :--- | :--- | :--- |
+| `winit` | **`0.30.13`** | Windowing, raw mouse/keyboard, game loop | Pinned for `egui-winit 0.38.1` (`^0.30.13`). **Do not** use `0.31.0-beta`. |
+| `wgpu` | **`30.0.2`** | Cross-platform Vulkan/DX12 GPU renderer | Pinned for `egui-wgpu 0.38.1` (`^30.0`). **Do not** jump to `31.0.1` yet (would pull duplicate `wgpu`). |
+| `egui` / `egui-wgpu` / `egui-winit` | **`0.38.1`** | Barn Hangar UI, F1 dev inspector, tactical overlays | MSRV `1.95.0` (matches `1.96.0`), Rust edition `2024`. Enable `egui-wgpu` `features = ["winit"]` if using window helpers. |
+| `glam` | **`0.33`** | Vectors, quaternions, `Mat4`, transforms | Pinned to match `rerecast` / `polyanya` (`^0.33`). **Do not** jump to `0.34.3` yet. |
+| `hecs` | **`0.11.2`** | Ultra-lean, zero-bloat ECS world | Stores entities/components with tiny compile time and cache-friendly queries. |
+| `rapier3d` | **`0.36.1`** | 3D physics, swept character controller, debris | Uses **`glamx` (`Pose` / `Vector`)**, not `nalgebra` `Isometry`. Queries run via **`BroadPhaseBvh::as_query_pipeline(...)`** (no persistent `QueryPipeline`!). |
+| `rerecast` | **`0.5`** | Pure-Rust Recast navmesh baker | **Do not** pull `1.0.0` until `polyanya` updates past `^0.5.0`, or switch to custom A\*/funnel over `1.0.0`'s `PolygonNavmesh`. |
+| `polyanya` | **`0.18.0`** (`features = ["recast"]`) | Optimal any-angle runtime pathfinding | Converts `rerecast 0.5` output directly via `RecastFullMesh` -> `Mesh` (`Mesh::path`, `Mesh::path_on_layers`). *(Note: crates.io `detour` is function hooking, **not** Recast Detour!)* |
+| `gltf` | **`1.4.1`** | `.glb` meshes, nodes, transforms, `extras` JSON | Drives Blender 5.2 rigid mech hierarchies & level tag spawning. |
+| `kira` | **`0.12.6`** | Spatial audio, adaptive stems, radio DSP | Supports layered combat tracks & filter effects for Knox's brass-lantern voice. |
+| `bytemuck` | **`1.25.2`** | Zero-copy vertex/uniform buffer casting | `Pod` / `Zeroable` structs sent straight to `wgpu` buffers. |
+| `image` | **`0.25.10`** | Texture decoding (`.png`/`.jpg`/heightmaps) | Loads albedo/ramp/heightmap textures into `wgpu::Texture`. |
+| `pollster` | **`1.0.3`** | Tiny blocking executor for `wgpu` init | Minimal alternative to pulling in `tokio` just for adapter/device creation. |
+| `ron` + `serde` | **`0.12.3`** / **`1.0.230`** | Human-readable tuning & hangar loadout files | Weapons, limb HP, factions, and Knox dialogue lines live in Git-friendly `.ron` files. |
+| `steamworks` + `renet` + `renet_netcode` + `renet_steam` | **`0.13.1`** / **`2.0.1`** / **`2.0.1`** / **`4.0.0`** | Zero-port-forwarding P2P co-op (Milestone 5) | `renet_steam 4.0.0` matches `steamworks 0.13.1`. Standalone (no Bevy!). Confirm single `renet` version via `cargo tree` when adding `renet_steam`. *(Optional direct UDP fallback: `quinn 0.11.12`.)* |
+
+### Disk-Safe Cargo Profile (For `30.0 GB` Free Space on `C:`)
+
+Because Windows MSVC stores debug symbols in external `.pdb` files inside `target/`, controlling `debuginfo` is the single biggest disk-budget lever:
+
+```toml
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only" # Keeps filenames + line numbers for backtraces; shrinks .pdb files drastically
+
+[profile.dev.package."*"]
+opt-level = 2              # Fast Rapier physics, glTF parsing, and navmesh baking even in dev builds
+debug = 0                  # Drop symbol tables on unchanged dependency crates to keep target/ under ~2–3 GB
+```
+
+---
+
+## 4. Custom Engine Architecture & How All 14 Mockups Work
 
 ```mermaid
 flowchart TD
-    Director["PlayerDirector (Possession & Authority Sync)"]
-    Pilot["PilotCharacterBody3D (1.8m · Wall-Run & Grapple)"]
-    Mech["MechChassis3D (7.0m · Modular Rig & Limb Hitboxes)"]
-    Knox["KnoxLanternCore (Persistent Resource · Memory & Banter)"]
-    NavPilot["NavMap A (1.8m Balconies & Interiors)"]
-    NavMech["NavMap B (7.0m Courtyards & Streets)"]
-    AI["LimboAI (LimboHSM + BehaviorTree Combat)"]
-    Cam["CameraRig (SpringArm3D 3P / Diegetic Cockpit 1P)"]
-    PiP["Throttled SubViewport PiP (480x270 UPDATE_ONCE)"]
+    Main["winit Event Loop (60 Hz Fixed Sim + Interpolated Render)"]
+    ECS["hecs World (Single Source of Truth)"]
+    Net["Net Layer (renet + steamworks P2P Host/Client)"]
+    Sim["Fixed Tick: Pilot KCC / Grapple / Weapon Ballistics"]
+    Phys["rapier3d 0.36 (RigidBodySet + BroadPhaseBvh Queries)"]
+    NavP["NavMap A: 1.8m Pilot (rerecast 0.5 + polyanya)"]
+    NavM["NavMap B: 7.0m Mech (rerecast 0.5 + polyanya)"]
+    AI["Knox AI Brain (Rust Enum HSM + Portable Lantern Core)"]
+    Rig["Rigid glTF Hierarchy + Analytic Two-Bone IK (glam)"]
+    Ren["wgpu 30 WGSL Renderer (Shadow / Toon / Outline / Sky / FX)"]
+    UI["Diegetic Post Shader + egui 0.38 HUD & Hangar"]
+    Audio["kira 0.12 (Adaptive Stems + Knox Radio Filter)"]
 
-    Director -->|"On Foot"| Pilot
-    Director -->|"Piloting"| Mech
-    Director -->|"Live Map Hotswap"| PiP
-    Knox -.->|"Docked in Chest Socket"| Mech
-    Knox -.->|"Carried in Hands During Swap"| Pilot
-    Mech --> AI
-    Pilot --> NavPilot
-    AI --> NavMech
-    Mech --> Cam
+    Main --> Net
+    Net --> ECS
+    Main --> Sim
+    Sim --> Phys
+    Sim --> AI
+    AI --> NavP
+    AI --> NavM
+    Sim --> Rig
+    Rig --> Ren
+    ECS --> Ren
+    Ren --> UI
+    ECS --> Audio
 ```
 
 ---
 
-### A. Agile Pilot FPS Movement & Gunplay *(Mockups 01, 12)*
-
-- **Kinematic Controller (`CharacterBody3D`):** Drive wall-running, sliding, double-jumping, and mantling through script-controlled `move_and_slide()` velocity states (`GROUND`, `AIR`, `WALLRUN`, `MANTLE`, `GRAPPLE`).
-- **Wall-Run Detection:** Remember Godot's official rule—`is_on_wall()` and `get_wall_normal()` only update *after* `move_and_slide()` and return `Vector3.ZERO` when not actively pressing into geometry. Pair them with left/right volumetric **`ShapeCast3D`** probes (more forgiving than single rays on uneven colonial stone walls and brick foundry pillars) to enter wall-run cleanly.
-- **Grapple & Mantle Sweeps:**
-  - Grapple target acquisition: forward **`RayCast3D`** checking grappleable anchor layers (chimneys, barn eaves, balcony railings, and friendly/enemy 7m mech chest hatches).
-  - Mantle/vault detection: dual chest-height + head-height `ShapeCast3D` sweeps to detect colonial stone walls and balcony ledges smoothly.
-- **Weapon Feel (`M76 Minuteman Rifle`):** Keep the walnut-and-gunmetal viewmodel on its own tight FOV/clip layer or `SpringArm`-free camera child rig so it never clips into walls; use Godot 4.8's native **`Trail3D`** for high-visibility rail-musket tracers.
+### A. Deterministic Fixed-Timestep Loop
+- Accumulate frame delta `dt` (clamped at `0.1s` to prevent spiral-of-death) and step simulation at a **fixed `60 Hz` (`1/60s`)** tick.
+- Store `prev_transform` and `curr_transform` on rendered entities and linearly/spherically interpolate (`lerp`/`slerp`) by `alpha = accumulator / FIXED_DT` during rendering for buttery 120+ FPS motion while keeping wall-running, grapple impulses, and `renet` co-op inputs deterministic.
 
 ---
 
-### B. 7m Modular Mech Architecture, Limb Loss & Barn Hangar *(Mockups 05, 07, 08, 11, 14)*
+### B. Purpose-Built `wgpu 30` WGSL Render Pipeline *(Mockups 01, 04, 06, 11, 14)*
 
-- **Hard-Surface Rigid Rigging (No Rubbery Metal!):** In **Blender 5.2**, select each rigid armor segment (upper arm, forearm, pauldron, shin, chest cowl) in Object Mode → `Shift`-select the Armature → Pose Mode → select target bone → `Ctrl+P` → **`Bone Relative`**. Unlike organic *Armature Deform* weights, `Bone Relative` gives **100% rigid mechanical tracking** and survives rest-pose edits without snapping offsets.
-- **Modern Godot 4.8 IK Stack (Important API Update):** **`SkeletonIK3D` is deprecated** in Godot 4.6–4.8. Use the native **`SkeletonModifier3D`** family instead:
-  - **`TwoBoneIK3D`** (inherits `IKModifier3D < SkeletonModifier3D`): analytical two-bone arm aiming & ground-adapted foot placement.
-  - **`LookAtModifier3D`**: tracks the *Minuteman*'s tricorn-cowl sensor head or *Royal Dragoon*'s fencing-mask dome toward enemies.
-  - **`PhysicalBoneSimulator3D` + `PhysicalBone3D`**: drives physics recoil/ragdoll transitions on crippled frames (placed *after* IK modifiers in the scene tree).
-- **Modular Limb-Loss & Salvage (`BoneAttachment3D` + `MechLimbResource`):**
-  - Mount interchangeable left arm, right arm, head cowl, shoulder shroud, and primary weapon under **`BoneAttachment3D`** sockets driven by serializable `MechLimbResource` data (`limb_type`, `faction_origin`, `max_hp`, `current_hp`, `weapon_scene`, `mesh_scene`).
-  - When a limb hits `0%` (e.g., *Captured Noble Mk.IV* right arm or left shoulder pauldron), swap the socket off, spawn a detached **`RigidBody3D`** tumbling under Jolt physics, trigger **`GPUParticles3D`** smoke/spark emitters on the torn socket, and update the HUD paper-doll instantly.
-  - **Bonus for Mockup 14 (*"Last Shooting"* Finale):** Because the head and left arm are already detachable socket nodes, staging the iconic **headless, left-armless vertical sacrifice shot** requires zero bespoke hero animation hacks—just detach both sockets, trigger socket sparks, overload the chest Lantern Core emissive material, and rotate the surviving right arm `TwoBoneIK3D` target 90° skyward!
-- **Barn Hangar Loadout UI *(Mockup 05)*:** Because every mech loads directly from a `Dictionary` of `MechLimbResource` items, the Barn Hangar screen simply reads/mutates the same data structure—bolt a white-and-gold *Royal Dragoon* arm straight onto a navy *Minuteman* torso using the exact same code path as live field damage.
+Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*Mockup 06 Left* paired with *Mockup 11*'s bold silhouettes), our entire renderer stays ~2,000 lines of clean Rust + WGSL with **6 focused passes**:
+
+1. **Cascaded Directional Shadow Pass (2 cascades):** Near cascade (`0–35m`, sharp cockpit/courtyard shadows around Knox and brick balconies) + far cascade (`35–160m`, rolling Appalachian ridges).
+2. **Stylized Toon-Lit Opaque Pass:** Single uber-shader using quantized 3-band diffuse shading (`step` / smooth-stepped `N·L` ramp), crisp metallic rim specular, tri-mask faction color tinting (`Minuteman` indigo/buckskin vs. `Royal Dragoon` porcelain/crimson/gold), and distance-tinted autumn atmospheric fog.
+3. **Inverted-Hull Outline Pass:** Second draw of opaque hero/prop meshes with **front-face culling** and small view-distance-clamped vertex extrusion along smoothed normals in dark ink charcoal (`#12151e`), locking in the *Mockup 06 Left* graphic-novel mecha readability.
+4. **Procedural Orbital Crown Sky Pass:** Fullscreen triangle WGSL shader rendering the twilight/overcast gradient, the giant **gilded Orbital Crown ring arching overhead** (*Mockups 01 & 04*), twinkling estate lights, and animated white-gold re-entry drop trails at near-zero VRAM/GPU cost.
+5. **Additive FX, Thruster Trails & Vertical Beam Pass:** Instanced camera-facing billboard quads for sparks, smoke plumes, muzzle flashes, and *Mockup 14*'s colossal golden-blue Rail-Musket sky beam (`Trail3D`-style ribbon geometry updated from ring buffers).
+6. **Diegetic Damage Post Pass + `egui` HUD Pass:** Fullscreen WGSL pass driving cockpit spiderweb cracks, static glitch scanlines, and amber impact vignette directly from `hull_damage_ratio: f32` (*Mockup 02*), followed by crisp `egui 0.38` overlays for the tactical compass, `KNOX` comms card, Barn Hangar loadout, and live overhead map (*Mockups 05, 09, 12*).
 
 ---
 
-### C. Dual `[V]` Camera System: 3rd-Person Scale Cam ↔ Damaged Cockpit *(Mockups 02, 07, 10)*
+### C. Rigid `.glb` Mech Rig, Analytic Two-Bone IK & Limb Loss *(Mockups 05, 07, 08, 11, 14)*
 
-- **3rd-Person Over-the-Shoulder (`SpringArm3D` + `Camera3D`):** Configure `SpringArm3D` `collision_mask` to **environment layers only** (never infantry or debris) so narrow colonial alleys never snap the camera inside the mech's shoulder. Fire a center-screen convergence `RayCast3D` from the `Camera3D` forward so the mech's handheld Rail-Musket always hits what the reticle touches despite parallax offset.
-- **1st-Person Panoramic Cockpit *(Mockup 02)*:** Avoid rendering multiple live 3D `SubViewport` screens inside the cockpit—each active 3D `SubViewport` triggers a full extra render pass (culling, geometry, draw calls), which can hurt frame times on the Radeon 780M iGPU. Instead:
-  - Toggle the `Camera3D` directly to an internal cockpit mount inside the same 3D scene pass.
-  - Overlay a lightweight 3D cockpit frame + crisp 2D **`CanvasItem` `.gdshader`** for spiderwebbed glass cracks, RGB chromatic aberration, and static glitch bands driven by a single uniform (`hull_damage_ratio: float` from `0.0` to `1.0`).
-  - Place physical amber spark `GPUParticles3D` overhead and animate the yellow-and-black `LIBERTY OR EJECT` pull handle as hull drops below `25%`.
-
----
-
-### D. Knox & The Portable Brass "Lantern" AI Core *(Mockups 12, 13, 14)*
-
-- **Decoupled Soul vs. Body (`KnoxLanternCore` Resource):**
-  - Store Knox's personality state, bond level, unlocked barks, callsign, and combat memory in a **persistent `Resource` (`KnoxCoreResource`)** rather than on any mech node.
-  - **4-State Core Transfer Loop *(Mockup 13)*:**
-    1. `DOCKED_ACTIVE` (inside current `MechChassis3D` chest cradle)
-    2. `EJECTED_CARRIED` (held in the pilot's hands as a glowing brass cylinder with its own mini flashlight/emissive lens & voice playback!)
-    3. `INSERTING` (short animated lock-in into a kneeling captured chassis's open round chest hatch)
-    4. `BOOTING_NEW_CHASSIS` (re-binds Knox's `LimboAI` brain to the new frame's weapons/hull integrity—even commenting on the switch from a rugged *Minuteman* to a fancy *Royal Dragoon*!).
-- **Dual-Scale Pathfinding (`NavigationServer3D` — CRITICAL Official Rule):**
-  - Official Godot docs explicitly warn **NOT to stack overlapping `1.8m` and `7.0m` navmeshes inside the same navigation map**, because merging differing actor clearances corrupts pathfinding!
-  - Instead, create **two completely separate navigation maps**:
-    1. **Pilot Map (default `World3D` map):** `agent_radius = 0.4`, `agent_height = 1.8`, `agent_max_climb = 0.4`, `agent_max_slope = 45.0` — lets human bots climb foundry stairs and run narrow 2nd-story balconies.
-    2. **Mech Map (custom `NavigationServer3D.map_create()`):** `map_set_up(rid, Vector3.UP)` → `map_set_active(rid, true)` → assign mech `NavigationRegion3D` regions via `region_set_map(region_rid, mech_map_rid)` with `agent_radius = 1.8`, `agent_height = 7.0`, `agent_max_climb = 0.8`, `agent_max_slope = 35.0` — cleanly restricts 7m mechs to courtyards, streets, and covered bridges without squeezing into barns.
-    3. Assign each `NavigationAgent3D` via `set_navigation_map(map_rid)`. *(Remember: `NavigationServer3D` updates are deferred until the end of the physics frame.)*
-- **AI Decision Brain (`LimboAI v1.9.0`):**
-  - Top-level **`LimboHSM`** driven by the pilot's `[Q]` tactical wheel (`FOLLOW`, `GUARD`, `SUPPRESS`, `HOLD`, `EMBARK`, `LAST_STAND`), with each state wrapping a **`BTState`** ticking a modular `BehaviorTree` (`BTAction`/`BTCondition`/`BTDecorator`).
-  - *(Simpler alternative if you prefer zero C++ GDExtension binaries: **Beehave `v2.9.3`** pure GDScript addon.)*
-- **Radio Voice DSP & Event Barks:**
-  - Route Knox's voice lines through a dedicated `"KnoxRadio"` audio bus containing **`AudioEffectBandPassFilter`** (telephone/radio EQ sweep) + subtle **`AudioEffectDistortion`** (`lofi`/`overdrive` scaled by hull damage!).
+- **Zero Vertex Skinning Required for Mechs:** Export *Minuteman Mk.III* and *Royal Dragoon* from **Blender 5.2** with rigid armor meshes parented via **`Object > Parent > Bone Relative`** to the skeleton. On `.glb` load via `gltf 1.4.1`, each bone/mesh node becomes a plain `hecs` entity with `LocalTransform` + `Parent` + `WorldTransform`—no GPU skinning palette needed for rigid steel plates, making rendering blazingly fast!
+- **Closed-Form Two-Bone IK (~30 lines of `glam`):** Use exact law-of-cosines triangle solving for mech arms (aiming the Rail-Musket straight at the 3rd-person reticle convergence point) and legs (planting feet on uneven Appalachian slopes & stone ramparts).
+- **Modular Limb-Loss & Barn Hangar (`MechLimbSpec` in `.ron`):**
+  - Each socket (`Head`, `LeftArm`, `RightArm`, `LeftPauldron`, `Core`) is a separate child entity holding `LimbHealth { current, max }`, `PartMeshHandle`, and `OriginFaction`.
+  - When HP hits `0`, detach the entity from the mech parent, hand it a **`rapier3d` dynamic `RigidBody`**, impulse it outward with spinning torque, and spawn socket spark/smoke emitters.
+  - The **Barn Hangar (*Mockup 05*)** edits the exact same `Loadout` struct (saved as `.ron` text), letting you bolt a salvaged white-and-gold *Royal Dragoon* right arm onto a navy *Minuteman* torso seamlessly.
+  - **Mockup 14 (*"Last Shooting"* Finale):** Simply detach `Head` and `LeftArm` sockets, overload the chest Lantern Core emissive uniform, and lock the surviving `RightArm` IK target `+90°` straight skyward!
 
 ---
 
-### E. *Battlefield* Combined-Arms Conquest & Live Unit-Switching *(Mockup 09)*
+### D. Agile Pilot FPS Movement (`rapier3d 0.36.1`) *(Mockups 01, 12)*
 
-- **Recommended Scope for Two Friends:** Target **2–4 Player Online Co-Op + 24v24 AI Bots** first rather than 64-player dedicated PvP servers. You get the full chaotic *Concord Valley* combined-arms spectacle (*Mockup 09*) on day one without needing global matchmaking infrastructure or anti-cheat.
-- **Zero-Server Steam Co-Op (`GodotSteam v4.24` + `SteamMultiplayerPeer`):**
-  - Uses Valve's **SteamNetworkingSockets** P2P relay backbone (`create_host(virtual_port)` / `create_client(host_steam_id, virtual_port)`) with **zero port forwarding** and reliable/unreliable ordered channels matching Godot's `@rpc` API.
-- **Pawn Possession & Authority Transfer Caveat:**
-  - Official Godot docs warn that **`Node.set_multiplayer_authority(id)` does NOT auto-replicate** to remote peers and does **not** propagate to newly added child nodes.
-  - Whenever a player ejects, hot-boards a captured chassis, or uses the tactical map to hot-swap into an active 7m frame, execute the swap through an authoritative **server `@rpc("any_peer", "call_local", "reliable")`** on `PlayerDirector` that validates availability, reassigns authority on *both* peers explicitly (or via `MultiplayerSpawner.spawn_function`), and syncs the new owner ID via `MultiplayerSynchronizer`.
-- **Cheap Live Tactical PiP Preview *(Mockup 09)*:**
-  - Give the overhead map's Picture-in-Picture preview card a low-resolution `SubViewport` (`480×270`, shared `world_3d`) set to **`UPDATE_ONCE`** triggered by a timer at **10–15 Hz** (and `UPDATE_DISABLED` whenever the map is closed!). It looks totally live on the HUD while consuming a fraction of the GPU budget on a Radeon 780M.
+- Use `rapier3d::control::KinematicCharacterController` (`autostep`, `snap_to_ground`, `max_slope_climb_angle`, `min_slope_slide_angle`) querying an ephemeral `QueryPipeline` created each tick via **`broad_phase.as_query_pipeline(...)`**.
+- **Wall-Running:** Cast left/right capsule/ray probes perpendicular to view forward; when airborne above minimum speed near a wall with normal `n`, project velocity onto the wall plane (`v - v.dot(n) * n`), reduce gravity by 75%, apply slight camera roll (`±10°`), and push away with `n * jump_kick + UP * boost` on jump.
+- **Grapple & Mantle:** Forward raycast latches onto chimneys, balcony rails, barn eaves, or mech chest hatches with a spring-damper reel acceleration; dual chest/head shape casts detect vaultable stone walls (`1.2m` cover) and balcony ledges (`3.5m` height).
 
 ---
 
-### F. Appalachian Hollows vs. Gilded Orbital Crown Pipeline *(Mockups 01, 04, 06, 11)*
+### E. Dual `[V]` Camera & Throttled Tactical PiP *(Mockups 02, 07, 09, 10)*
 
-- **Modular Architectural Kit (`2m / 3.5m / 7m` Grid):** Because every mech is exactly `7.0m`, build colonial brick rowhouses, timber barns, stone walls (`1.2m` pilot cover), foundry balconies (`3.5m` 2nd-story floor), and covered bridges on clean metric snaps inside Blender 5.2 using **Godot's automatic import node suffixes**:
-  - `-col` / `-convcol` for visible static walls and props.
-  - `-colonly` / `-convcolonly` for simplified invisible collision shells on detailed brick facades.
-  - `-rigid` for destructible crates/barrels.
-  - `-occ` / `-occonly` for `Occluder3D` boxes inside town buildings (major FPS win!).
-  - `loop` / `cycle` on Blender NLA actions for idle/walk/run cycles.
-- **Direct `.blend` vs. `.glb` Strategy:** Godot 4 natively reads `.blend` files by invoking Blender's glTF 2.0 exporter (`filesystem/import/blender/blender_path`, `filesystem/import/blender/enabled`), which is awesome for solo iteration—but **export final checked-in assets as `.glb`** so your friend can open the repo even if their Blender path differs.
-- **Image-to-3D Speedrun (`Tripo 3D v3` / `Meshy` → Blender 5.2):** Feed clean front/side turnaround views from Mockup 11 into Tripo 3D (`POST /v3/mesh/segment` for semantic+geometry part splitting + `glb` download) or Meshy to get rapid 3D blockout proxies, then clean edges, set rigid bone parenting in Blender 5.2, and apply Godot's toon/PBR materials. *(Tripo 3D retains task assets for 7 days, so download `.glb` files into Git LFS immediately.)*
-- **Terrain & Autumn Forests:**
-  - **`Terrain3D v1.1.0-stable`** handles rolling Appalachian hollows, muddy farmyards, riverbanks, and up to 32 texture sets on a GPU clipmap mesh with 10 LOD levels.
-  - **`MultiMeshInstance3D`** draws thousands of pine and autumn maple trees in single draw calls (split the valley into regional chunks with accurate `custom_aabb` so Godot frustum-culls offscreen forests properly!).
-- **Near-Zero-Cost Orbital Crown Skybox (`Sky` + `shader_type sky;`):** Render the giant gilded orbital ring spanning the daytime/twilight sky (*Mockups 01 & 04*) purely inside a procedural sky shader (`if (AT_CUBEMAP_PASS)` uses a cheap gradient for reflections; visible pass renders the ring arc, twinkling station lights, and descending white-gold re-entry trails).
-- **Stylized "Illustrated Gritty" Materials:** Start with `StandardMaterial3D` (`DIFFUSE_TOON` + `SPECULAR_TOON` roughness-tuned bands) chained with a `next_pass` unshaded inverted-hull outline shader—high visual impact at minimal authoring time.
-- **Adaptive Soundtrack & SFX:** Pair **`AudioStreamSynchronized`** (layered Appalachian acoustic/fiddle exploration stems + heavy industrial brass/percussion combat stems locked in sync) inside **`AudioStreamInteractive`** (smooth bar-quantized transitions when dropping from stealth into a mech ambush), plus **`AudioStreamPolyphonic`** for crisp multi-voice rail-musket/impact SFX.
+- **3rd-Person Chase Cam (`7m` scale readability):** Over-the-shoulder boom clamped by a `rapier3d` raycast against **environment collision groups only** (never snapping on allied infantry!). Aim raycast from camera center gives muzzle convergence so the Rail-Musket always fires where the crosshair sits.
+- **1st-Person Panoramic Cockpit:** Switches directly to an internal cockpit camera offset rendering a lightweight low-poly cockpit frame (lever stenciled `LIBERTY OR EJECT`, analog switches, amber spark emitters) + damage-driven WGSL cracked-glass overlay in the **same render pass**—zero expensive multi-viewport overhead on the Radeon 780M.
+- **Overhead Tactical Map PiP *(Mockup 09)*:** Render a secondary `480×270` offscreen `wgpu::Texture` **only while the map screen is open**, throttled to **10 Hz (`0.1s` timer)** and displayed inside `egui`—live visual feel at <3% frame budget.
 
 ---
 
-## 3. Two-Friend Collaboration Workflow & 6-Milestone Roadmap
+### F. Knox's Portable "Lantern" AI Core & Dual-Scale `rerecast` NavMeshes *(Mockups 12, 13, 14)*
 
-### Repository Layout & Git LFS Rules (Zero Merge Collisions)
+- **Persistent Soul vs. Expendable Body:** Store `KnoxCore { memory_flags, bond_level, chassis_history, bark_cooldowns, current_state }` as a global/singleton resource detached from any specific mech entity.
+  - States: `DockedActive(Entity)` → `EjectedCarried` (glowing brass lantern held in pilot viewmodel with mini point light!) → `Inserting(Entity, f32)` → `BootingChassis(Entity)` (Knox even reacts in voice lines when slotted into an enemy *Royal Dragoon* frame!).
+- **Dual-Scale Pure-Rust NavMeshes (`rerecast 0.5` + `polyanya 0.18.0`):**
+  - Bake **two completely separate** `PolygonNavmesh` assets from level geometry (so differing clearances never merge and break routing):
+    1. **`NavMap A` (Pilot `1.8m`):** `radius = 0.4m`, `height = 1.8m`, `max_climb = 0.4m`, `max_slope = 45°` (stairs, interiors, 2nd-story foundry balconies).
+    2. **`NavMap B` (Mech `7.0m`):** `radius = 1.8m`, `height = 7.0m`, `max_climb = 0.8m`, `max_slope = 35°` (courtyards, streets, covered bridges).
+  - Query optimal any-angle routes directly via `polyanya::Mesh::path(...)` converted through `RecastFullMesh`.
+- **Native Rust AI Brain (Zero External AI Crate):** In Rust, **enums + exhaustive `match`** beat heavyweight node-graph plugins. Model Knox's `[Q]` tactical orders (`Follow`, `Guard`, `Suppress`, `Hold`, `Embark`, `LastStand`) as a clean Hierarchical State Machine module (~400 lines) with utility target scoring, cover selection rays, and event-driven combat bark triggers.
+- **Knox Radio Voice (`kira 0.12.6`):** Route voice clips through a dedicated `kira` mixer track applying a band-pass filter and subtle damage-scaled distortion so Knox sounds authentically like a rugged brass-lantern radio unit.
+
+---
+
+### G. Blender 5.2 as Visual Level Editor & Terrain Pipeline
+
+- Export colonial town blocks, foundry courtyards, barns, and *Concord Valley* slices from **Blender 5.2** as `.glb` files using **glTF custom properties (`extras`)** on Blender Empties and meshes:
+  - `{"collider": "trimesh"}` / `{"collider": "convex"}` / `{"collider": "none"}`
+  - `{"spawner": "royal_dragoon", "team": "crown"}`
+  - `{"capture_zone": "B_FOUNDRY", "radius": 18.0}`
+  - `{"knox_socket": "chest_core"}` / `{"limb_socket": "left_arm"}`
+- **`F5` Live Hot-Reload (Huge DX Multiplier):** Pressing `F5` (or optional file-mtime polling in dev builds) re-reads `.wgsl` shaders (with safe fallback on compile error so the game never crashes!), `.ron` weapon/mech specs, and `.glb` scene chunks immediately—giving you near-editor iteration speed with zero custom GUI editor code.
+- **Appalachian Terrain & Autumn Forests:** Single heightmap PNG (`1024×1024` covering a `1 km × 1 km` valley slice) turned into a chunked vertex-grid mesh + matching `rapier3d` `ColliderBuilder::heightfield`, topped with **GPU-instanced** autumn pine and maple tree meshes drawn in ~3–5 draw calls total (no per-tree CPU draw overhead).
+
+---
+
+### H. Co-Op Networking & Possession Hotswapping
+
+- **Milestone 5 Architecture:** Host-authoritative **2–4 player online co-op + 24v24 AI bots** using **`renet 2.0.1` + `renet_steam 4.0.0` (`steamworks 0.13.1`)** over Valve's P2P relay (**zero port forwarding, zero paid dedicated servers**). *(Can develop locally on LAN first via `renet_netcode 2.0.1` loopback before hooking in Steam AppID `480` Spacewar for dev testing!)*
+- **Possession Model:** Maintain a clean `HashMap<PlayerId, ControlledEntity>` table on the host. Whether a player climbs into Knox, ejects onto foot, or uses the *Concord Valley* tactical map to snap to a squadmate/frame (*Mockup 09*), it's just **one authoritative `PlayerControlSwap` packet** reassigning input routing + camera attachment.
+- **Bandwidth Budget:** Unreliable `20–30 Hz` compact entity snapshot deltas (`quantized pos/yaw/pitch + anim state`), reliable channel for discrete events (`LimbDetached`, `CoreTransferred`, `SectorCaptured`, `KnoxBark`).
+
+---
+
+## 5. Calls We Made (Sensible Defaults) & What's Left to the Builder
+
+### Calls We Made (Override Anytime)
+- **Fixed `60 Hz` deterministic simulation tick** with interpolated rendering.
+- **Pinned single-version crate graph** (`wgpu 30.0.2`, `winit 0.30.13`, `glam 0.33`, `rerecast 0.5` + `polyanya 0.18.0`, `rapier3d 0.36.1`) + disk-safe `[profile.dev]` to stay under `~3 GB` in `target/`.
+- **Blender 5.2 + `.glb` `extras` + `F5` live hot-reload** instead of building a custom GUI level editor.
+- **Rigid `Bone Relative` `.glb` hierarchy + closed-form Two-Bone IK** before tackling soft-skinned organic human character animation (boxy/low-poly articulated pilot silhouettes first).
+- **Stylized toon + inverted-hull outlines + procedural WGSL Orbital Crown sky** (*Mockup 06 Left* aesthetic).
+- **2–4P co-op + 24v24 bots** over `renet_steam` (with `renet_netcode` loopback for local dev) before any 64P PvP ambition.
+- **`.ron` text files** for all weapons, limb parts, hangar loadouts, and Knox dialogue lines.
+
+#### Builder Check Resolutions (Added After Fresh Engineer Review)
+- **Windows x64 native primary target** (code stays Linux/Steam Deck-clean via `wgpu`/`winit`; Web/WASM is **not** targeted for v1 because `steamworks` and multi-threaded `rapier3d`/`rerecast` are native-first).
+- **Co-op netcode fidelity:** **Client-side prediction + light reconciliation** for the player's own pilot/mech only; **`20 Hz` interpolated snapshots** for remote players and bots; **cosmetic per-client detached debris** triggered by reliable `LimbDetached { seed, impulse }` events; **session ends cleanly if host leaves** (no host migration in v1).
+- **Bot tiering & ballistics:** Out of 48 combatants, **~4–8 full-fidelity 7m mechs** (per-limb rigid colliders synced to IK pose + limb detachment) + **~40 lightweight infantry** (single capsule collider, throttled AI tick). **Hitscan rays + visible tracer ribbons** for kinetic rifles/rail-muskets; physical projectiles only for slow arcing ordnance.
+- **Destructible mech limbs & gameplay penalties:** `Head` (degrades reticle/comms static), `LeftArm` (drops shield/off-hand), `RightArm` (drops primary weapon, forcing sidearm/eject), `LeftPauldron`/`RightPauldron` (armor buffer), `Core` (critical reactor eject warning).
+- **Offline navmesh baking (`cargo run --bin bake_nav`) & static geometry:** Binary `.nav` files baked offline and loaded instantaneously at runtime (`1.8m` pilot navmesh covers **combat town/interior islands**, not open `1 km²` woods; `7.0m` mech navmesh covers streets/courtyards). Level geometry is **static in v1** (no runtime navmesh carving).
+- **Animation strategy:** Rigid `.glb` transform hierarchies + procedural/code-driven IK & springs first (no GPU vertex skinning shaders until organic human silhouettes demand it).
+- **Lighting budget:** **1 shadowed directional sun (2 cascades) + up to 8 nearest unshadowed local point lights + hemisphere ambient** in a single-pass forward toon shader (no forward+/clustered pass or baked lightmaps).
+- **Mech locomotion & boarding:** Grounded agile walker with **short horizontal boost-dash & thruster hop** (no sustained flight); **brief ~0.4s context-key camera blend** for boarding/ejecting/core transfer plus upward ballistic eject launch.
+- **`F5` hot-reload semantics:** `.wgsl` shaders and `.ron` data reload **in-place**; reloading a `.glb` level **resets the active scene** cleanly while restoring the player spawn/camera transform (no complex live ECS structural diff/rebind).
+
+### Left to the Builder
+- Binary wire codec for `renet` packets (e.g., `postcard` or `bincode` over `serde`).
+- Exact cel-shade lighting band thresholds, outline thickness scaling curve, and autumn color grading LUT.
+- Exact keybind remapping persistence format and audio clip asset sourcing/recording pipeline.
+- Whether to stay on `rerecast 0.5 + polyanya 0.18.0` long-term or upgrade to `rerecast 1.0.0` once `polyanya` bumps its `rerecast` constraint (or write a ~120-line A\*/funnel query directly over `PolygonNavmesh`).
+
+### Open Creative Decisions for You & Your Friend *(Before Starting Milestone 5 / Full Loop)*
+1. **Co-op Knox & Unit-Switching Rules:** Does each co-op player get **their own personal Lantern AI partner**, or does the whole squad share **one Knox**? Can *Battlefield*-style switching jump into **any allied AI bot**, or only your own pilot/mech pair?
+2. **Salvage Acquisition:** Should enemy arms/parts be **auto-unlocked after kills/sorties** or **physically picked up on the battlefield** (and is loadout/Knox progression per-player or shared on the host)?
+3. **Demo vs. Match Loop:** Should Milestones 1–6 start as **quick standalone test scenes** (one sandbox per feature) or wire straight into a **continuous *Battlefield* ticket-bleed match loop** carrying Knox's bond directly into the *Last Shooting* finale?
+
+---
+
+## 6. Cargo Workspace Layout, Collaboration & 6-Milestone Roadmap
 
 ```text
 orbital-rebellion/
-├── .gitattributes          # Git LFS rules for *.glb, *.blend, *.png, *.wav, *.ogg, *.exr
-├── docs/                   # Mockups, design notes, TECHNICAL_BLUEPRINT.md
-├── game/                   # Godot 4.8 project root (keeps website GitHub Pages untouched!)
-│   ├── project.godot       # physics/3d/physics_engine="Jolt Physics"
-│   ├── actors/
-│   │   ├── pilot/          # pilot.tscn, pilot_controller.gd, grapple.gd
-│   │   ├── mechs/          # minuteman.tscn, royal_dragoon.tscn, modular_limb.gd
-│   │   └── knox/           # knox_core_resource.gd, knox_lantern.tscn, ai_trees/
-│   ├── systems/
-│   │   ├── director/       # player_director.gd, possession_sync.gd
-│   │   ├── camera/         # cockpit_overlay.tscn, glass_crack.gdshader
-│   │   └── audio/          # adaptive_music.tres, knox_radio_bus.tres
-│   ├── maps/
-│   │   ├── greybox_courtyard.tscn
-│   │   └── concord_valley/ # Terrain3D regions, modular Colonial kit, Dual NavMaps
-│   └── assets/             # .glb meshes, textures, audio (tracked by Git LFS)
+├── .gitattributes              # Git LFS for *.glb, *.blend, *.png, *.wav, *.ogg, *.exr
+├── docs/                       # Concept mockups + TECHNICAL_BLUEPRINT.md
+├── engine/                     # Lean reusable custom Rust engine crate (~12 modules)
+│   ├── src/
+│   │   ├── app.rs              # winit loop, fixed 60 Hz accumulator, F5 hot-reload
+│   │   ├── gfx/                # wgpu 30 device, shadow/toon/outline/sky/FX/post passes
+│   │   ├── ecs.rs              # hecs helpers, Transform hierarchy propagation
+│   │   ├── physics.rs          # rapier3d 0.36 wrapper, KCC & BroadPhaseBvh queries
+│   │   ├── nav.rs              # dual 1.8m / 7.0m rerecast + polyanya maps
+│   │   ├── assets.rs           # gltf 1.4 loader, extras JSON tag parser, image loader
+│   │   ├── audio.rs            # kira 0.12 mixer + Knox radio DSP bus
+│   │   └── ui.rs               # egui 0.38 integration & F1 inspector
+│   └── shaders/                # toon.wgsl, outline.wgsl, sky_crown.wgsl, cockpit_crack.wgsl
+└── game/                       # Orbital Rebellion game binary crate
+    ├── src/
+    │   ├── pilot.rs            # wall-run, slide, grapple, M76 gunplay
+    │   ├── mech.rs             # 7m sockets, limb attrition, 2-bone IK, [V] cameras
+    │   ├── knox.rs             # portable Lantern Core resource, HSM AI & barks
+    │   ├── director.rs         # Battlefield possession swap, capture zones, finale
+    │   ├── net.rs              # renet_netcode loopback + renet_steam P2P co-op
+    │   └── main.rs
+    └── data/                   # .ron tuning tables (weapons, limbs, Knox lines) & .glb/.png
 ```
 
-Initialize Git LFS before committing game assets:
-```bash
-git lfs track "*.glb" "*.blend" "*.png" "*.wav" "*.ogg" "*.exr"
-git add .gitattributes && git commit -m "Configure Git LFS for game assets"
-```
+### 6-Milestone Vertical Slice Roadmap
 
-### 6-Milestone Vertical Slice Roadmap (Built in Parallel by Two Friends)
-
-| Milestone | Playable Goal | Friend A (Gameplay / Systems) | Friend B (World / Art / Story) |
+| Milestone | Playable Goal | Friend A (Engine / Net / AI) | Friend B (World / Art / Design) |
 | :--- | :--- | :--- | :--- |
-| **1. Weekend Greybox** | Run, wall-run, and grapple in one courtyard; hop in/out of a 7m box-mech; pull a glowing cylinder core out and drop it into a second box-mech. | `CharacterBody3D` pilot controller + grapple + `PlayerDirector` possession + `KnoxCoreResource` stub. | `2m / 3.5m / 7m` colonial foundry courtyard greybox + simple sky ring shader test. |
-| **2. Knox Comes Alive** | Knox autonomously fights a target dummy in the courtyard while you flank on the 2nd-story balcony (*Mockup 12*). | Dual `NavigationServer3D` maps (`1.8m` vs `7.0m`) + `LimboAI` HSM/BT (`FOLLOW`, `GUARD`, `SUPPRESS`, `EMBARK`). | Combat bark script + 15 recorded placeholder voice lines through `"KnoxRadio"` DSP bus. |
-| **3. Original 7m Heroes** | Swap greyboxes for real Bandai-safe *Minuteman Mk.III* and *Royal Dragoon* frames with detachable limbs (*Mockups 11, 13*). | `BoneAttachment3D` limb HP, detached `RigidBody3D` debris, `TwoBoneIK3D` aiming, `[V]` 1P/3P camera toggle. | Mockup 11 → Tripo/Meshy `.glb` → Blender 5.2 rigid bone-parenting + toon-outline material pass. |
-| **4. Attrition & Hangar** | Cockpit cracks/sparks as hull drops (*Mockup 02*); salvage destroyed enemy arms in the Barn Hangar (*Mockup 05*). | Cracked-glass `CanvasItem` `.gdshader`, ejection sequence, `MechLimbResource` hangar UI. | Colonial Barn Hangar interior `.tscn` + walnut `M76` & Rail-Musket models. |
-| **5. Co-Op & Concord Valley** | Play 2-player Steam P2P co-op across an autumn Appalachian town with capture flags and 24v24 bots (*Mockup 09*). | `GodotSteam` `SteamMultiplayerPeer`, replicated possession RPCs, throttled `UPDATE_ONCE` PiP map. | `Terrain3D` valley + `MultiMeshInstance3D` autumn forest + brick mill, bridge & crashed carrier. |
-| **6. "Last Shooting" Vertical Slice** | Polish the vertical slice ending with a playable tribute to Mockup 14's headless, one-armed skyward beam! | Scripted finale sequence (detach head/left arm sockets, throw pilot clear, vertical `Trail3D` beam). | Star-fort rampart setpiece, flagship sky mesh, `AudioStreamInteractive` finale cue. |
+| **1. First Triangle to Greybox Courtyard** | `wgpu` toon + Orbital Crown sky running at 120 FPS; sprint, wall-run & grapple in a Blender-exported colonial courtyard; hop into a 7m box-mech; pull out a glowing cylinder core and drop it into a second box-mech. | `engine/` (`winit` + `wgpu 30` + `hecs` + `rapier3d 0.36` + `F5` reload) + `pilot.rs` + core transfer. | Blender 5.2 courtyard `.glb` (`2m/3.5m/7m` grid + `extras` tags) + `.ron` weapon/mech specs. |
+| **2. Knox Comes Alive** | Knox autonomously fights a target enemy in the courtyard while you flank on the 2nd-story balcony (*Mockup 12*) with `[Q]` orders & radio barks. | Dual `rerecast 0.5`/`polyanya` navmaps (`1.8m` & `7.0m`) + `knox.rs` Rust HSM + `kira` radio filter. | Combat bark `.ron` table + 15 recorded placeholder voice clips. |
+| **3. Original 7m Heroes** | Real Bandai-safe *Minuteman Mk.III* and *Royal Dragoon* frames with rigid limbs, analytic Two-Bone IK, detachable debris, and `[V]` 1P/3P camera (*Mockups 11, 13*). | `gltf` rigid hierarchy + 2-bone `glam` IK + `rapier3d` detached limb debris + `SpringArm` 3P cam. | Mockup 11 → Tripo/Meshy `.glb` → Blender 5.2 `Bone Relative` cleanup & palette masks. |
+| **4. Attrition & Barn Hangar** | Cracked-glass WGSL cockpit sparks as hull drops (*Mockup 02*); salvage enemy arms inside the `egui` Barn Hangar (*Mockup 05*). | `cockpit_crack.wgsl` post pass, eject launch, `egui` Hangar loadout serializer. | Barn Hangar `.glb` interior + walnut `M76` & Rail-Musket models. |
+| **5. Co-Op & Concord Valley** | 2-player online co-op fighting alongside 24v24 AI bots across autumn Appalachian hills with a throttled `480×270` PiP tactical map (*Mockup 09*). | `renet_netcode` -> `renet_steam` P2P co-op, `PlayerControlSwap` RPCs, offscreen PiP pass. | `1024×1024` heightmap + brick mill/bridge/crashed carrier `.glb`s + autumn tree meshes. |
+| **6. "Last Shooting" Vertical Slice** | Scripted campaign-finale demo matching Mockup 14: headless, left-armless vertical golden-blue Rail-Musket pillar into the Orbital flagship! | Socket detach finale sequence, skyward IK lock, instanced ribbon beam & audio swell. | Star-fort rampart `.glb`, flagship dreadnought mesh, finale music stems. |
 
 ---
 
-## 4. Primary Sources & Official Documentation References
+## 7. Verified Primary-Source References
 
-### Engines, Physics & Hardware Specs
-1. Godot 4.8-stable Release Announcement (Dec 10, 2026): https://godotengine.org/article/godot-4-8-putting-all-the-pieces-together/
-2. Godot Engine GitHub Releases (`4.8-stable`, `4.7.2-stable`, MIT License): https://github.com/godotengine/godot/releases/tag/4.8-stable
-3. Godot 4.7 Release Notes: https://godotengine.org/article/godot-4-7-lights-camera-action/
-4. Godot Docs — Using Jolt Physics (`physics/3d/physics_engine`): https://docs.godotengine.org/en/stable/tutorials/physics/using_jolt_physics.html
-5. Epic Games — Unreal Engine 5 Hardware & Software Specifications: https://dev.epicgames.com/documentation/en-us/unreal-engine/hardware-and-software-specifications
-6. Unity 6 (`6000.5`) — System Requirements: https://docs.unity3d.com/6000.5/Documentation/Manual/system-requirements.html
-7. Unity 6 (`6000.5`) — URP Requirements: https://docs.unity3d.com/6000.5/Documentation/Manual/urp-requirements.html
-8. Unity 6 (`6000.5`) — Smart Merge (`UnityYAMLMerge`): https://docs.unity3d.com/6000.5/Documentation/Manual/SmartMerge.html
-9. Unity Official Licensing & Personal Threshold: https://unity.com
-
-### Gameplay, Rigging, Cameras, Shaders & Audio (Godot 4 Docs)
-10. `CharacterBody3D`: https://docs.godotengine.org/en/stable/classes/class_characterbody3d.html
-11. `RayCast3D` / `ShapeCast3D`: https://docs.godotengine.org/en/stable/classes/class_raycast3d.html · https://docs.godotengine.org/en/stable/classes/class_shapecast3d.html
-12. `Skeleton3D` & `BoneAttachment3D`: https://docs.godotengine.org/en/stable/classes/class_skeleton3d.html · https://docs.godotengine.org/en/stable/classes/class_boneattachment3d.html
-13. `SkeletonModifier3D`, `TwoBoneIK3D`, `LookAtModifier3D`, `PhysicalBoneSimulator3D` (`SkeletonIK3D` deprecated): https://docs.godotengine.org/en/stable/classes/class_skeletonmodifier3d.html · https://docs.godotengine.org/en/stable/classes/class_twoboneik3d.html · https://docs.godotengine.org/en/stable/classes/class_lookatmodifier3d.html · https://docs.godotengine.org/en/stable/classes/class_physicalbonesimulator3d.html
-14. `SpringArm3D`, `Camera3D`, `SubViewport`: https://docs.godotengine.org/en/stable/classes/class_springarm3d.html · https://docs.godotengine.org/en/stable/classes/class_camera3d.html · https://docs.godotengine.org/en/stable/classes/class_subviewport.html
-15. `StandardMaterial3D` / `BaseMaterial3D` / `Material.next_pass`: https://docs.godotengine.org/en/stable/classes/class_standardmaterial3d.html · https://docs.godotengine.org/en/stable/classes/class_basematerial3d.html · https://docs.godotengine.org/en/stable/classes/class_material.html
-16. Spatial, CanvasItem & Sky Shader References: https://docs.godotengine.org/en/stable/tutorials/shaders/shader_reference/spatial_shader.html · https://docs.godotengine.org/en/stable/tutorials/shaders/shader_reference/canvas_item_shader.html · https://docs.godotengine.org/en/stable/tutorials/shaders/shader_reference/sky_shader.html
-17. Adaptive Audio (`AudioStreamInteractive`, `AudioStreamSynchronized`, `AudioStreamPolyphonic`) & Radio DSP (`AudioEffectBandPassFilter`, `AudioEffectDistortion`): https://docs.godotengine.org/en/stable/classes/class_audiostreaminteractive.html · https://docs.godotengine.org/en/stable/classes/class_audiostreamsynchronized.html · https://docs.godotengine.org/en/stable/classes/class_audiostreampolyphonic.html · https://docs.godotengine.org/en/stable/classes/class_audioeffectbandpassfilter.html · https://docs.godotengine.org/en/stable/classes/class_audioeffectdistortion.html
-
-### Navigation, AI, Multiplayer, Pipeline & Terrain
-18. Dual-Scale Navigation (`NavigationMesh`, `NavigationServer3D`, `NavigationMaps`, `NavigationLayers`): https://docs.godotengine.org/en/stable/classes/class_navigationmesh.html · https://docs.godotengine.org/en/stable/classes/class_navigationserver3d.html · https://docs.godotengine.org/en/stable/tutorials/navigation/navigation_using_navigationmaps.html · https://docs.godotengine.org/en/stable/tutorials/navigation/navigation_using_navigationlayers.html
-19. LimboAI (`v1.9.0`, C++ GDExtension BT + HSM): https://github.com/limbonaut/limboai
-20. Beehave (`v2.9.3`, pure GDScript BT): https://github.com/bitbrain/beehave
-21. Godot High-Level Multiplayer & `Node.set_multiplayer_authority`: https://docs.godotengine.org/en/stable/tutorials/networking/high_level_multiplayer.html · https://docs.godotengine.org/en/stable/classes/class_multiplayerspawner.html · https://docs.godotengine.org/en/stable/classes/class_multiplayersynchronizer.html
-22. GodotSteam (`v4.24`, Steamworks SDK `1.65`, `SteamMultiplayerPeer`): https://github.com/GodotSteam/GodotSteam · https://godotsteam.com/
-23. Blender 5.2 LTS & Rigid Bone Parenting (`Bone` / `Bone Relative`): https://www.blender.org/download/releases/5-2/ · https://docs.blender.org/manual/en/latest/animation/armatures/skinning/parenting.html
-24. Godot 3D Scene Import Formats & Node Suffixes (`-col`, `-convcol`, `-colonly`, `-rigid`, `-occ`, `loop`): https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/importing_3d_scenes/available_formats.html · https://docs.godotengine.org/en/stable/tutorials/assets_pipeline/importing_3d_scenes/node_type_customization.html
-25. Terrain3D (`v1.1.0-stable`) & `MultiMeshInstance3D`: https://github.com/TokisanGames/Terrain3D · https://docs.godotengine.org/en/stable/classes/class_multimeshinstance3d.html
-26. Git LFS Documentation: https://git-lfs.com/
-27. Tripo 3D API v3 (Mesh Segmentation & Rigging) & Meshy OpenAPI: https://platform.tripo3d.ai/docs · https://docs.meshy.ai/
+1. **Cargo Profiles (`debug = "line-tables-only"`, `[profile.dev.package."*"]`, `strip`):** https://doc.rust-lang.org/cargo/reference/profiles.html
+2. **Windowing & GPU Rendering Triad (`egui` / `egui-wgpu` / `egui-winit` `0.38.1`, `wgpu 30.0.2`, `winit 0.30.13`):**
+   - https://crates.io/crates/egui · https://crates.io/crates/egui-wgpu · https://crates.io/crates/egui-winit
+   - https://crates.io/crates/wgpu · https://crates.io/crates/winit
+3. **Math, ECS, Assets, Audio & Serialization:**
+   - `glam` (`0.33` pin): https://crates.io/crates/glam
+   - `hecs` (`0.11.2`): https://crates.io/crates/hecs
+   - `gltf` (`1.4.1`): https://crates.io/crates/gltf
+   - `kira` (`0.12.6`): https://crates.io/crates/kira
+   - `bytemuck` (`1.25.2`), `image` (`0.25.10`), `pollster` (`1.0.3`), `ron` (`0.12.3`), `serde` (`1.0.230`): https://crates.io/crates/bytemuck · https://crates.io/crates/image · https://crates.io/crates/pollster · https://crates.io/crates/ron · https://crates.io/crates/serde
+4. **3D Physics (`rapier3d 0.36.1` — `glamx` + `BroadPhaseBvh::as_query_pipeline` + `KinematicCharacterController`):** https://crates.io/crates/rapier3d · https://docs.rs/rapier3d/0.36.1/rapier3d/
+5. **Pure-Rust NavMesh & Pathfinding (`rerecast 0.5` + `polyanya 0.18.0` `recast` feature):** https://crates.io/crates/rerecast · https://github.com/janhohenheim/rerecast · https://crates.io/crates/polyanya · https://docs.rs/polyanya/latest/polyanya/
+6. **Standalone Co-Op Networking (`steamworks 0.13.1`, `renet 2.0.1`, `renet_netcode 2.0.1`, `renet_steam 4.0.0`, `quinn 0.11.12`):** https://crates.io/crates/steamworks · https://docs.rs/steamworks/latest/steamworks/networking_sockets/index.html · https://crates.io/crates/renet · https://crates.io/crates/renet_netcode · https://crates.io/crates/renet_steam · https://crates.io/crates/quinn
+7. **Blender 5.2 LTS & Rigid Bone Parenting (`Bone Relative`):** https://www.blender.org/download/releases/5-2/ · https://docs.blender.org/manual/en/latest/animation/armatures/skinning/parenting.html
+8. **Image-to-3D `.glb` Blockout APIs (Tripo 3D v3 & Meshy OpenAPI):** https://platform.tripo3d.ai/docs · https://docs.meshy.ai/
+9. **Git LFS:** https://git-lfs.com/
