@@ -1,6 +1,6 @@
 # Orbital Rebellion — Game Concept Pitch & Visual Mockups
 
-**[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)**
+**[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Read the Full Technical Blueprint & Recommended Stack ->](docs/TECHNICAL_BLUEPRINT.md)**
 
 Fourteen visual concept mockups built across three rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Mobile Suits**, a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted *Gundam* story** culminating in a heroic **"Last Shooting" sacrifice finale**.
 
@@ -123,3 +123,16 @@ flowchart LR
 
 > [!TIP]
 > Combining **cel-shaded/illustrated rendering (Mockup 06 Left)** with the **original Round 3 *Minuteman* & *Royal Dragoon* silhouettes (Mockup 11)** gives a small two-person team a signature, legally bulletproof visual identity that is way faster to build consistently than photorealism.
+
+---
+
+## Recommended Tech Stack & Roadmap
+
+We audited the host machine (`Ryzen 9 8945HS`, `15.3 GB` shared RAM, `Radeon 780M` iGPU, `30 GB` free disk, `Blender 5.2` + `Unity 6000.5.0f1` installed) and researched every engine and subsystem against primary official docs:
+
+- **Engine & Physics:** **Godot 4.8-stable** (~67 MB, MIT) + **Native Jolt Physics 3D** (global default)
+- **3D & Rigging:** **Blender 5.2 LTS** (`Bone Relative` rigid parenting) + Image-to-3D `.glb` blockouts (**Tripo 3D** / **Meshy**)
+- **AI & Terrain:** **LimboAI `v1.9.0`** (`LimboHSM` + `BehaviorTree` across separate `1.8m` & `7.0m` navmaps) + **Terrain3D `v1.1.0-stable`** + chunked `MultiMeshInstance3D`
+- **Co-Op Networking:** **Godot High-Level Multiplayer** + **GodotSteam `v4.24`** (`SteamMultiplayerPeer` P2P relay) + 24v24 AI bots
+
+**[Read the complete engineering breakdown, Mermaid architecture diagram, 6-milestone roadmap, and 27 primary-source references ->](docs/TECHNICAL_BLUEPRINT.md)**

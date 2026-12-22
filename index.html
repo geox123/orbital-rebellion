@@ -610,9 +610,14 @@
             <strong><em>Titanfall 2</em> / <em>Battlefield</em> combined arms</strong> with <strong>original, Bandai-safe 7m tactical mechs</strong> and a <strong>portable brass &ldquo;Lantern&rdquo; AI partner (&ldquo;Knox&rdquo;)</strong>—set in an inverted orbital-elites vs. 1776 Earthbound militia rebellion culminating in a heroic &ldquo;Last Shooting&rdquo; sacrifice.
           </p>
         </div>
-        <a class="repo-link" href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">
-          View GitHub Repo &rarr;
-        </a>
+        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+          <a class="repo-link" href="https://github.com/geox123/orbital-rebellion/blob/main/docs/TECHNICAL_BLUEPRINT.md" target="_blank" rel="noopener" style="background:var(--bg-card);color:var(--brass-bright);border:1px solid rgba(212,168,83,0.45);">
+            Technical Blueprint &rarr;
+          </a>
+          <a class="repo-link" href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">
+            View GitHub Repo &rarr;
+          </a>
+        </div>
       </div>
       <div class="titles-bar">
         <span class="mono">Working Titles:</span>
@@ -695,6 +700,35 @@
         <span class="mono" style="font-size:12px;color:var(--muted);">Click any image for full-screen zoom</span>
       </div>
       <div class="grid" id="gallery-grid"></div>
+    </section>
+
+    <section aria-label="Recommended Tech Stack">
+      <div class="section-head">
+        <h2>Recommended Tech Stack &amp; Build Blueprint</h2>
+        <a class="mono" style="font-size:12px;color:var(--brass-bright);text-decoration:none;" href="https://github.com/geox123/orbital-rebellion/blob/main/docs/TECHNICAL_BLUEPRINT.md" target="_blank" rel="noopener">Read Full Cited Blueprint &rarr;</a>
+      </div>
+      <div class="pillars">
+        <article class="pillar">
+          <span class="tag mono">Engine &amp; Physics</span>
+          <h3>Godot 4.8-stable + Jolt</h3>
+          <p>~67 MB MIT portable engine with native <strong>Jolt Physics 3D</strong>, <code>Trail3D</code> beams/plumes, texture mip streaming for 15.3 GB shared RAM, and plain-text Git-friendly scenes.</p>
+        </article>
+        <article class="pillar">
+          <span class="tag mono">3D &amp; Visual Pipeline</span>
+          <h3>Blender 5.2 + Toon/PBR Hybrid</h3>
+          <p>Image-to-3D <code>.glb</code> blockouts refined with rigid <strong>Bone Relative</strong> parenting, <code>DIFFUSE_TOON</code> + inverted-hull outlines, and a procedural Orbital Crown sky shader.</p>
+        </article>
+        <article class="pillar">
+          <span class="tag mono">AI &amp; Appalachian World</span>
+          <h3>LimboAI + Terrain3D</h3>
+          <p><strong>LimboAI v1.9.0</strong> driving Knox across separate <code>1.8m</code> and <code>7.0m</code> navmaps, paired with <strong>Terrain3D v1.1.0</strong> clipmap valleys and chunked <code>MultiMeshInstance3D</code> forests.</p>
+        </article>
+        <article class="pillar">
+          <span class="tag mono">Co-Op &amp; Scale</span>
+          <h3>GodotSteam P2P + 24v24 Bots</h3>
+          <p>Zero-server online co-op via <strong>SteamNetworkingSockets</strong> (<code>SteamMultiplayerPeer</code>), replicated unit-switching RPCs, and a throttled <code>UPDATE_ONCE</code> PiP map preview.</p>
+        </article>
+      </div>
     </section>
 
     <footer>
