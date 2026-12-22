@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Orbital Rebellion | 6 Core Gameplay Calls</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --bg-elev: #121a2c;
+      --bg-card: #151f33;
+      --border: #25334f;
+      --border-strong: #3a4f78;
+      --brass: #d4a853;
+      --brass-bright: #ecc46e;
+      --brass-dim: rgba(212, 168, 83, 0.14);
+      --text: #e9eef7;
+      --muted: #9aa7c0;
+      --emerald: #4cc9a0;
+      --radius: 12px;
+      --shadow: 0 18px 45px rgba(0, 0, 0, 0.42);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      background:
+        radial-gradient(circle at 15% 0%, rgba(212, 168, 83, 0.08), transparent 42%),
+        radial-gradient(circle at 85% 10%, rgba(76, 201, 160, 0.06), transparent 36%),
+        var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      line-height: 1.55;
+      min-height: 100vh;
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .wrap {
+      max-width: 860px;
+      margin: 0 auto;
+      padding: 28px 18px 60px;
+    }
+
+    .back-link {
+      display: inline-block;
+      color: var(--brass-bright);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 16px;
+    }
+    .back-link:hover { text-decoration: underline; }
+
+    header {
+      padding-bottom: 22px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+
+    .eyebrow {
+      display: inline-block;
+      font-size: 11px;
+      color: var(--brass-bright);
+      background: var(--brass-dim);
+      border: 1px solid rgba(212, 168, 83, 0.35);
+      border-radius: 999px;
+      padding: 4px 12px;
+      margin-bottom: 12px;
+    }
+
+    h1 {
+      font-size: clamp(1.7rem, 4vw, 2.4rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.12;
+    }
+
+    h1 span { color: var(--brass-bright); }
+
+    .intro {
+      margin-top: 10px;
+      color: var(--muted);
+      font-size: 0.98rem;
+      max-width: 680px;
+    }
+
+    .restored-banner {
+      display: none;
+      margin-top: 14px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      background: rgba(76, 201, 160, 0.12);
+      border: 1px solid rgba(76, 201, 160, 0.4);
+      color: var(--emerald);
+      font-size: 13px;
+    }
+    .restored-banner.show { display: block; }
+
+    .cards {
+      display: grid;
+      gap: 16px;
+    }
+
+    .q-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 18px 20px;
+      box-shadow: var(--shadow);
+    }
+
+    .q-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+
+    .q-num {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--brass-bright);
+    }
+
+    .q-title {
+      font-size: 1.12rem;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+
+    .q-desc {
+      color: var(--muted);
+      font-size: 0.92rem;
+      margin-bottom: 14px;
+    }
+
+    .opts {
+      display: grid;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .opt-btn {
+      width: 100%;
+      text-align: left;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 11px 14px;
+      color: var(--text);
+      font-size: 0.94rem;
+      cursor: pointer;
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+
+    .opt-btn:hover { border-color: var(--border-strong); }
+
+    .opt-btn.selected {
+      border-color: var(--brass-bright);
+      background: var(--brass-dim);
+    }
+
+    .opt-text {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+
+    .radio-dot {
+      flex: 0 0 16px;
+      height: 16px;
+      margin-top: 3px;
+      border-radius: 50%;
+      border: 2px solid var(--border-strong);
+      display: grid;
+      place-items: center;
+    }
+
+    .opt-btn.selected .radio-dot {
+      border-color: var(--brass-bright);
+    }
+
+    .opt-btn.selected .radio-dot::after {
+      content: "";
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--brass-bright);
+    }
+
+    .rec-pill {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(212, 168, 83, 0.45);
+      color: var(--brass-bright);
+      white-space: nowrap;
+    }
+
+    input[type="text"], textarea {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 0.9rem;
+    }
+
+    input[type="text"]:focus, textarea:focus {
+      outline: none;
+      border-color: var(--brass-bright);
+    }
+
+    textarea {
+      resize: vertical;
+      min-height: 78px;
+    }
+
+    .summary-card {
+      margin-top: 22px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius);
+      padding: 20px;
+    }
+
+    .summary-card h2 {
+      font-size: 1.15rem;
+      margin-bottom: 10px;
+    }
+
+    .summary-pre {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12.5px;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      margin-bottom: 14px;
+    }
+
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .action-btn {
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 700;
+      padding: 10px 16px;
+      border-radius: 8px;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+
+    .action-btn:hover { transform: translateY(-1px); }
+
+    .btn-primary {
+      background: var(--brass);
+      color: var(--bg);
+    }
+
+    .btn-secondary {
+      background: var(--bg-card);
+      color: var(--brass-bright);
+      border-color: rgba(212, 168, 83, 0.45);
+    }
+
+    .btn-ghost {
+      background: transparent;
+      color: var(--muted);
+      border-color: var(--border);
+      font-weight: 600;
+      font-size: 13px;
+    }
+
+    .toast {
+      font-size: 13px;
+      color: var(--emerald);
+      font-weight: 600;
+    }
+
+    footer {
+      margin-top: 32px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 13px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    footer a { color: var(--brass-bright); text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <a class="back-link" href="index.html">&larr; Back to 14 Concept Mockups</a>
+
+    <header>
+      <div class="eyebrow mono">Quick Co-Op Alignment &middot; ~2 Minutes</div>
+      <h1>Orbital Rebellion: <span>6 Core Gameplay Calls</span></h1>
+      <p class="intro">
+        Tap your picks below (our starting defaults are already selected, so only change what you want). Add any ideas or twists in the notes, then copy your answers or a link with your picks to text back.
+      </p>
+      <div id="restored-banner" class="restored-banner">
+        Loaded shared picks from this link. Feel free to tweak anything and send your version back.
+      </div>
+    </header>
+
+    <main class="cards" id="questions-root"></main>
+
+    <section class="q-card" style="margin-top:16px;">
+      <div class="q-top">
+        <span class="q-num mono">Catch-All</span>
+      </div>
+      <div class="q-title">Anything else on your mind?</div>
+      <p class="q-desc">Weapon ideas, mission settings, AI partner personality, working title favorites, or anything we missed.</p>
+      <textarea id="extra-notes" placeholder="Drop any extra ideas here..."></textarea>
+    </section>
+
+    <section class="summary-card">
+      <h2>Send Your Picks Back</h2>
+      <div class="summary-pre" id="summary-preview"></div>
+      <div class="btn-row">
+        <button type="button" class="action-btn btn-primary" id="copy-text-btn">Copy Answers to Text Back</button>
+        <button type="button" class="action-btn btn-secondary" id="copy-link-btn">Copy Link With My Picks</button>
+        <button type="button" class="action-btn btn-ghost" id="reset-btn">Reset to Defaults</button>
+        <span class="toast" id="toast"></span>
+      </div>
+    </section>
+
+    <footer>
+      <span>No account or sign-in needed. Your picks stay right in the URL when you share the link.</span>
+      <a href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">github.com/geox123/orbital-rebellion</a>
+    </footer>
+  </div>
+
+  <script>
+    const QUESTIONS = [
+      {
+        id: "Q1",
+        title: "Game structure",
+        desc: "How should the whole game fit together? Putting everything into one connected campaign avoids splitting dev time across separate modes.",
+        options: [
+          { label: "One unified co-op campaign of 3 to 5 combined-arms Sectors connected by the Barn Hangar", rec: true },
+          { label: "Separate linear story campaign and standalone 32v32 skirmish mode", rec: false },
+          { label: "Skirmish-only sandbox first, add story later", rec: false }
+        ]
+      },
+      {
+        id: "Q2",
+        title: "Co-op AI partners (Lantern Cores)",
+        desc: "Say we both lose our machines in the same fight and race toward a downed Royal Dragoon. Who is riding inside our chests?",
+        options: [
+          { label: "Each Pilot gets their own Lantern Core AI (Player 1 has Knox, Player 2 has a sister AI unit who banters with Knox)", rec: true },
+          { label: "One shared Knox for the whole squad", rec: false }
+        ]
+      },
+      {
+        id: "Q3",
+        title: "Battlefield-style switching",
+        desc: "When pinned down 200m from your machine on foot, how should switching work?",
+        options: [
+          { label: "Always stay your own Pilot (physically grapple/board and carry your Core; use the overhead map for squad/mech orders and respawn points)", rec: true },
+          { label: "Instant mind-hopping into any allied infantry soldier or active machine on the map (Battlefield 2: Modern Combat style)", rec: false }
+        ]
+      },
+      {
+        id: "Q4",
+        title: "Empty machines and hijacking",
+        desc: "If you disable a Royal Dragoon while Knox is still across the courtyard, does it need a Core to wake up?",
+        options: [
+          { label: "Yes, empty machines are dead iron until a Lantern Core slots into the chest (keeps the AI bond front and center)", rec: true },
+          { label: "No, Pilots can manually drive 'dumb' coreless machines with no AI inside", rec: false }
+        ]
+      },
+      {
+        id: "Q5",
+        title: "Mid-battle salvage vs. Barn Hangar refits",
+        desc: "Your right arm gets blown off next to a wrecked Royal Dragoon. Where do limb swaps happen?",
+        options: [
+          { label: "Grab dropped weapons and swap whole machines via your Core mid-fight; bolt new limbs/reactors on between Sectors in the Barn Hangar", rec: true },
+          { label: "Let players graft severed limbs onto their machine right in the middle of a firefight", rec: false }
+        ]
+      },
+      {
+        id: "Q6",
+        title: "Official in-world name for the 7m machines",
+        desc: "Should we retire 'Mobile Suit' completely so our wording stays 100% original and clear of Bandai trademarks?",
+        options: [
+          { label: "Tactical Frames (short: Frames) for the 7m machines, and Chassis for the replaceable body", rec: true },
+          { label: "Different name (write your idea in the note below)", rec: false }
+        ]
+      }
+    ];
+
+    const state = {
+      picks: QUESTIONS.map(() => 0),
+      notes: QUESTIONS.map(() => ""),
+      extra: ""
+    };
+
+    const root = document.getElementById("questions-root");
+    const extraEl = document.getElementById("extra-notes");
+    const previewEl = document.getElementById("summary-preview");
+    const toastEl = document.getElementById("toast");
+    const bannerEl = document.getElementById("restored-banner");
+
+    function loadFromUrl() {
+      const params = new URLSearchParams(window.location.search);
+      const raw = params.get("s");
+      if (!raw) return;
+      try {
+        const parsed = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(raw)))));
+        if (Array.isArray(parsed.picks) && parsed.picks.length === QUESTIONS.length) {
+          state.picks = parsed.picks.map((v, i) =>
+            Number.isInteger(v) && v >= 0 && v < QUESTIONS[i].options.length ? v : 0
+          );
+        }
+        if (Array.isArray(parsed.notes) && parsed.notes.length === QUESTIONS.length) {
+          state.notes = parsed.notes.map(v => typeof v === "string" ? v : "");
+        }
+        if (typeof parsed.extra === "string") {
+          state.extra = parsed.extra;
+        }
+        bannerEl.classList.add("show");
+      } catch (err) {
+        console.warn("Could not parse shared picks:", err);
+      }
+    }
+
+    function encodeShareUrl() {
+      const json = JSON.stringify(state);
+      const b64 = encodeURIComponent(btoa(unescape(encodeURIComponent(json))));
+      return `${window.location.origin}${window.location.pathname}?s=${b64}`;
+    }
+
+    function buildPlainSummary() {
+      const lines = ["Orbital Rebellion picks:"];
+      QUESTIONS.forEach((q, i) => {
+        const opt = q.options[state.picks[i]].label;
+        const note = state.notes[i].trim();
+        lines.push(`${q.id} (${q.title}): ${opt}${note ? " [Note: " + note + "]" : ""}`);
+      });
+      if (state.extra.trim()) {
+        lines.push("");
+        lines.push(`Extra notes: ${state.extra.trim()}`);
+      }
+      return lines.join("\n");
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function updatePreview() {
+      previewEl.textContent = buildPlainSummary();
+    }
+
+    function renderQuestions() {
+      root.innerHTML = QUESTIONS.map((q, qi) => {
+        const optHtml = q.options.map((o, oi) => {
+          const sel = state.picks[qi] === oi;
+          return `<button type="button" class="opt-btn${sel ? " selected" : ""}" data-q="${qi}" data-o="${oi}">
+            <span class="opt-text">
+              <span class="radio-dot"></span>
+              <span>${escapeHtml(o.label)}</span>
+            </span>
+            ${o.rec ? '<span class="rec-pill mono">Default</span>' : ""}
+          </button>`;
+        }).join("");
+
+        return `<article class="q-card">
+          <div class="q-top"><span class="q-num mono">${q.id}</span></div>
+          <div class="q-title">${escapeHtml(q.title)}</div>
+          <p class="q-desc">${escapeHtml(q.desc)}</p>
+          <div class="opts">${optHtml}</div>
+          <input type="text" data-note="${qi}" placeholder="Add a note or twist (optional)..." value="${escapeHtml(state.notes[qi])}" />
+        </article>`;
+      }).join("");
+
+      root.querySelectorAll(".opt-btn").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const qi = Number(btn.dataset.q);
+          const oi = Number(btn.dataset.o);
+          state.picks[qi] = oi;
+          renderQuestions();
+          updatePreview();
+        });
+      });
+
+      root.querySelectorAll("[data-note]").forEach(inp => {
+        inp.addEventListener("input", e => {
+          state.notes[Number(e.target.dataset.note)] = e.target.value;
+          updatePreview();
+        });
+      });
+    }
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      setTimeout(() => { toastEl.textContent = ""; }, 2200);
+    }
+
+    function copyText(text, msg) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => showToast(msg)).catch(() => fallbackCopy(text, msg));
+      } else {
+        fallbackCopy(text, msg);
+      }
+    }
+
+    function fallbackCopy(text, msg) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      showToast(msg);
+    }
+
+    extraEl.addEventListener("input", e => {
+      state.extra = e.target.value;
+      updatePreview();
+    });
+
+    document.getElementById("copy-text-btn").addEventListener("click", () => {
+      copyText(buildPlainSummary(), "Copied answers!");
+    });
+
+    document.getElementById("copy-link-btn").addEventListener("click", () => {
+      copyText(encodeShareUrl(), "Copied share link!");
+    });
+
+    document.getElementById("reset-btn").addEventListener("click", () => {
+      state.picks = QUESTIONS.map(() => 0);
+      state.notes = QUESTIONS.map(() => "");
+      state.extra = "";
+      extraEl.value = "";
+      bannerEl.classList.remove("show");
+      history.replaceState(null, "", window.location.pathname);
+      renderQuestions();
+      updatePreview();
+      showToast("Reset to defaults.");
+    });
+
+    loadFromUrl();
+    extraEl.value = state.extra;
+    renderQuestions();
+    updatePreview();
+  </script>
+</body>
+</html>

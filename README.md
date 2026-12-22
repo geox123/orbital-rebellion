@@ -1,6 +1,6 @@
 # Orbital Rebellion — Game Concept Pitch & Visual Mockups
 
-**[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Read the Full Technical Blueprint & Recommended Stack ->](docs/TECHNICAL_BLUEPRINT.md)**
+**[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Vote on the 6 Core Gameplay Calls (Interactive Poll) ->](https://geox123.github.io/orbital-rebellion/decisions.html)** · **[Read the Full Technical Blueprint ->](docs/TECHNICAL_BLUEPRINT.md)**
 
 Fourteen visual concept mockups built across three rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Mobile Suits**, a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted *Gundam* story** culminating in a heroic **"Last Shooting" sacrifice finale**.
 
