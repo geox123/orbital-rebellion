@@ -60,14 +60,24 @@ impl KnoxRadioAudio {
             return;
         };
         let sound = synthesize_radio_bark(bark.pitch_hz, bark.duration_sec);
-        let _ = track.play(sound);
+        if let Err(err) = track.play(sound) {
+            eprintln!("[audio] failed to play Knox bark: {err}");
+        }
     }
 }
 
 /// Synthesizes a compact brass-lantern radio transmission (squelch click + cadence tones + tail).
 fn synthesize_radio_bark(pitch_hz: f32, duration_sec: f32) -> StaticSoundData {
-    let base_hz = pitch_hz.clamp(120.0, 420.0);
-    let dur = duration_sec.clamp(0.35, 1.8);
+    let base_hz = if pitch_hz.is_finite() {
+        pitch_hz.clamp(120.0, 420.0)
+    } else {
+        200.0
+    };
+    let dur = if duration_sec.is_finite() {
+        duration_sec.clamp(0.35, 1.8)
+    } else {
+        1.0
+    };
     let total_samples = (dur * SAMPLE_RATE as f32) as usize;
     let mut frames = Vec::with_capacity(total_samples);
 

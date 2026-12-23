@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::Path;
 
-use glam::{U16Vec3, UVec3, Vec2, Vec3, Vec3A};
+use glam::{Quat, U16Vec3, UVec3, Vec2, Vec3, Vec3A};
 use polyanya::RecastFullMesh;
 use rerecast::{
     Aabb3d, AreaType, ConfigBuilder, DetailNavmesh, HeightfieldBuilder, PolygonNavmesh, RegionId,
@@ -132,6 +132,44 @@ impl BakedNavMap {
         self.find_path(from, to).is_some()
     }
 
+    /// Finds a path from `from` to `goal`, falling back to the closest *reachable* polygon
+    /// centroid on this navmap (by horizontal distance to `goal`) when `goal` lies off-mesh
+    /// or on a disconnected elevated island (e.g., a 1.8m-only balcony).
+    pub fn find_path_to_closest_reachable(&self, from: Vec3, goal: Vec3) -> Option<Vec<Vec3>> {
+        let start = self.nearest_point(from).unwrap_or(from);
+        let direct_goal = self.nearest_point(goal).unwrap_or(goal);
+        if let Some(path) = self.find_path(start, direct_goal) {
+            return Some(path);
+        }
+        let mut centroids: Vec<Vec3> = self
+            .detail_mesh
+            .meshes
+            .iter()
+            .filter_map(|sub| {
+                let start_idx = sub.base_vertex_index as usize;
+                let end_idx = start_idx.checked_add(sub.vertex_count as usize)?;
+                let verts = self.detail_mesh.vertices.get(start_idx..end_idx)?;
+                if verts.is_empty() {
+                    return None;
+                }
+                let sum: Vec3 = verts.iter().copied().sum();
+                Some(sum / verts.len() as f32)
+            })
+            .collect();
+        centroids.sort_by(|a, b| {
+            let da = (a.x - goal.x).powi(2) + (a.z - goal.z).powi(2);
+            let db = (b.x - goal.x).powi(2) + (b.z - goal.z).powi(2);
+            da.total_cmp(&db)
+                .then_with(|| (a.y - start.y).abs().total_cmp(&(b.y - start.y).abs()))
+        });
+        for centroid in centroids {
+            if let Some(path) = self.find_path(start, centroid) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(4096);
         out.extend_from_slice(NAV_MAGIC);
@@ -156,8 +194,38 @@ impl BakedNavMap {
         let agent_height = r.read_f32()?;
         let walkable_climb = r.read_f32()?;
         let walkable_slope_deg = r.read_f32()?;
+        for (name, val) in [
+            ("agent_radius", agent_radius),
+            ("agent_height", agent_height),
+            ("walkable_climb", walkable_climb),
+            ("walkable_slope_deg", walkable_slope_deg),
+        ] {
+            if !val.is_finite() || val <= 0.0 {
+                return Err(EngineError::Nav(format!(
+                    "invalid .nav header {name}: {val}"
+                )));
+            }
+        }
+        let expected = NavBakePreset::for_scale(scale);
+        if (agent_height - expected.agent_height).abs() > 1e-3
+            || (agent_radius - expected.agent_radius).abs() > 1e-3
+        {
+            return Err(EngineError::Nav(format!(
+                ".nav clearance mismatch for {:?}: got height={agent_height} radius={agent_radius}",
+                scale
+            )));
+        }
         let poly_mesh = read_poly_mesh(&mut r)?;
+        if poly_mesh.polygon_count() == 0 {
+            return Err(EngineError::Nav(".nav file contains zero polygons".to_string()));
+        }
         let detail_mesh = read_detail_mesh(&mut r)?;
+        if r.pos != bytes.len() {
+            return Err(EngineError::Nav(format!(
+                "unexpected trailing bytes in .nav file: {} unread",
+                bytes.len() - r.pos
+            )));
+        }
         let mesh = build_polyanya_mesh(poly_mesh.clone(), detail_mesh.clone())?;
         Ok(Self {
             scale,
@@ -171,7 +239,7 @@ impl BakedNavMap {
         })
     }
 
-    pub fn save_file(&self, path: impl AsRef<Path>) -> Result<(), EngineError> {
+    pub fn save_file(&self, path: impl AsRef<Path>) -> Result<usize, EngineError> {
         let path = path.as_ref();
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
@@ -181,10 +249,13 @@ impl BakedNavMap {
                 source,
             })?;
         }
-        fs::write(path, self.to_bytes()).map_err(|source| EngineError::Io {
+        let bytes = self.to_bytes();
+        let len = bytes.len();
+        fs::write(path, bytes).map_err(|source| EngineError::Io {
             path: path.display().to_string(),
             source,
-        })
+        })?;
+        Ok(len)
     }
 
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self, EngineError> {
@@ -246,45 +317,7 @@ pub fn scene_colliders_to_trimesh(scene: &SectorScene) -> TriMesh {
                 rotation,
                 half_extents,
             } => {
-                let h = *half_extents;
-                let local_corners = [
-                    Vec3::new(-h.x, -h.y, -h.z), // 0
-                    Vec3::new(h.x, -h.y, -h.z),  // 1
-                    Vec3::new(h.x, -h.y, h.z),   // 2
-                    Vec3::new(-h.x, -h.y, h.z),  // 3
-                    Vec3::new(-h.x, h.y, -h.z),  // 4
-                    Vec3::new(h.x, h.y, -h.z),   // 5
-                    Vec3::new(h.x, h.y, h.z),    // 6
-                    Vec3::new(-h.x, h.y, h.z),   // 7
-                ];
-                let base = vertices.len() as u32;
-                for lc in local_corners {
-                    vertices.push(Vec3A::from(*center + *rotation * lc));
-                }
-                // Outward-facing CCW triangles (top face +Y normal).
-                let tris: [[u32; 3]; 12] = [
-                    // +Y top
-                    [4, 7, 6],
-                    [4, 6, 5],
-                    // -Y bottom
-                    [0, 1, 2],
-                    [0, 2, 3],
-                    // +X right
-                    [1, 5, 6],
-                    [1, 6, 2],
-                    // -X left
-                    [0, 3, 7],
-                    [0, 7, 4],
-                    // +Z front
-                    [3, 2, 6],
-                    [3, 6, 7],
-                    // -Z back
-                    [0, 4, 5],
-                    [0, 5, 1],
-                ];
-                for [a, b, c] in tris {
-                    indices.push(UVec3::new(base + a, base + b, base + c));
-                }
+                push_oriented_box(&mut vertices, &mut indices, *center, *rotation, *half_extents);
             }
             ColliderSpec::Trimesh {
                 vertices: vs,
@@ -307,37 +340,8 @@ pub fn scene_colliders_to_trimesh(scene: &SectorScene) -> TriMesh {
                     max = max.max(v);
                 }
                 let center = (min + max) * 0.5;
-                let h = ((max - min) * 0.5).max(Vec3::splat(0.05));
-                let local_corners = [
-                    Vec3::new(-h.x, -h.y, -h.z),
-                    Vec3::new(h.x, -h.y, -h.z),
-                    Vec3::new(h.x, -h.y, h.z),
-                    Vec3::new(-h.x, -h.y, h.z),
-                    Vec3::new(-h.x, h.y, -h.z),
-                    Vec3::new(h.x, h.y, -h.z),
-                    Vec3::new(h.x, h.y, h.z),
-                    Vec3::new(-h.x, h.y, h.z),
-                ];
-                let base = vertices.len() as u32;
-                for lc in local_corners {
-                    vertices.push(Vec3A::from(center + lc));
-                }
-                for [a, b, c] in [
-                    [4, 7, 6],
-                    [4, 6, 5],
-                    [0, 1, 2],
-                    [0, 2, 3],
-                    [1, 5, 6],
-                    [1, 6, 2],
-                    [0, 3, 7],
-                    [0, 7, 4],
-                    [3, 2, 6],
-                    [3, 6, 7],
-                    [0, 4, 5],
-                    [0, 5, 1],
-                ] {
-                    indices.push(UVec3::new(base + a, base + b, base + c));
-                }
+                let half_extents = ((max - min) * 0.5).max(Vec3::splat(0.05));
+                push_oriented_box(&mut vertices, &mut indices, center, Quat::IDENTITY, half_extents);
             }
         }
     }
@@ -347,6 +351,48 @@ pub fn scene_colliders_to_trimesh(scene: &SectorScene) -> TriMesh {
         vertices,
         indices,
         area_types,
+    }
+}
+
+fn push_oriented_box(
+    vertices: &mut Vec<Vec3A>,
+    indices: &mut Vec<UVec3>,
+    center: Vec3,
+    rotation: Quat,
+    half_extents: Vec3,
+) {
+    let h = half_extents;
+    let local_corners = [
+        Vec3::new(-h.x, -h.y, -h.z),
+        Vec3::new(h.x, -h.y, -h.z),
+        Vec3::new(h.x, -h.y, h.z),
+        Vec3::new(-h.x, -h.y, h.z),
+        Vec3::new(-h.x, h.y, -h.z),
+        Vec3::new(h.x, h.y, -h.z),
+        Vec3::new(h.x, h.y, h.z),
+        Vec3::new(-h.x, h.y, h.z),
+    ];
+    let base = vertices.len() as u32;
+    for lc in local_corners {
+        vertices.push(Vec3A::from(center + rotation * lc));
+    }
+    // Outward-facing CCW triangles (top face +Y normal).
+    const BOX_TRIS: [[u32; 3]; 12] = [
+        [4, 7, 6],
+        [4, 6, 5],
+        [0, 1, 2],
+        [0, 2, 3],
+        [1, 5, 6],
+        [1, 6, 2],
+        [0, 3, 7],
+        [0, 7, 4],
+        [3, 2, 6],
+        [3, 6, 7],
+        [0, 4, 5],
+        [0, 5, 1],
+    ];
+    for [a, b, c] in BOX_TRIS {
+        indices.push(UVec3::new(base + a, base + b, base + c));
     }
 }
 
@@ -569,34 +615,27 @@ impl<'a> ByteReader<'a> {
     }
 }
 
+fn read_u16_vec(r: &mut ByteReader<'_>) -> Result<Vec<u16>, EngineError> {
+    let count = r.read_len(2)?;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        out.push(r.read_u16()?);
+    }
+    Ok(out)
+}
+
 fn read_poly_mesh(r: &mut ByteReader<'_>) -> Result<PolygonNavmesh, EngineError> {
-    let v_len = r.read_len(6)?;
-    let mut vertices = Vec::with_capacity(v_len);
-    for _ in 0..v_len {
+    let vertex_count = r.read_len(6)?;
+    let mut vertices = Vec::with_capacity(vertex_count);
+    for _ in 0..vertex_count {
         vertices.push(U16Vec3::new(r.read_u16()?, r.read_u16()?, r.read_u16()?));
     }
-    let p_len = r.read_len(2)?;
-    let mut polygons = Vec::with_capacity(p_len);
-    for _ in 0..p_len {
-        polygons.push(r.read_u16()?);
-    }
-    let n_len = r.read_len(2)?;
-    let mut polygon_neighbors = Vec::with_capacity(n_len);
-    for _ in 0..n_len {
-        polygon_neighbors.push(r.read_u16()?);
-    }
-    let f_len = r.read_len(2)?;
-    let mut flags = Vec::with_capacity(f_len);
-    for _ in 0..f_len {
-        flags.push(r.read_u16()?);
-    }
-    let reg_len = r.read_len(2)?;
-    let mut regions = Vec::with_capacity(reg_len);
-    for _ in 0..reg_len {
-        regions.push(RegionId::from(r.read_u16()?));
-    }
-    let a_len = r.read_len(1)?;
-    let areas = r.read_bytes(a_len)?.iter().map(|&b| AreaType(b)).collect();
+    let polygons = read_u16_vec(r)?;
+    let polygon_neighbors = read_u16_vec(r)?;
+    let flags = read_u16_vec(r)?;
+    let regions = read_u16_vec(r)?.into_iter().map(RegionId::from).collect();
+    let area_count = r.read_len(1)?;
+    let areas = r.read_bytes(area_count)?.iter().map(|&b| AreaType(b)).collect();
     let max_vertices_per_polygon = r.read_u16()?;
     let min = r.read_vec3()?;
     let max = r.read_vec3()?;
@@ -621,9 +660,9 @@ fn read_poly_mesh(r: &mut ByteReader<'_>) -> Result<PolygonNavmesh, EngineError>
 }
 
 fn read_detail_mesh(r: &mut ByteReader<'_>) -> Result<DetailNavmesh, EngineError> {
-    let m_len = r.read_len(16)?;
-    let mut meshes = Vec::with_capacity(m_len);
-    for _ in 0..m_len {
+    let mesh_count = r.read_len(16)?;
+    let mut meshes = Vec::with_capacity(mesh_count);
+    for _ in 0..mesh_count {
         meshes.push(SubMesh {
             base_vertex_index: r.read_u32()?,
             vertex_count: r.read_u32()?,
@@ -631,19 +670,19 @@ fn read_detail_mesh(r: &mut ByteReader<'_>) -> Result<DetailNavmesh, EngineError
             triangle_count: r.read_u32()?,
         });
     }
-    let v_len = r.read_len(12)?;
-    let mut vertices = Vec::with_capacity(v_len);
-    for _ in 0..v_len {
+    let vertex_count = r.read_len(12)?;
+    let mut vertices = Vec::with_capacity(vertex_count);
+    for _ in 0..vertex_count {
         vertices.push(r.read_vec3()?);
     }
-    let t_len = r.read_len(3)?;
-    let mut triangles = Vec::with_capacity(t_len);
-    for _ in 0..t_len {
+    let triangle_count = r.read_len(3)?;
+    let mut triangles = Vec::with_capacity(triangle_count);
+    for _ in 0..triangle_count {
         let b = r.read_bytes(3)?;
         triangles.push([b[0], b[1], b[2]]);
     }
-    let tf_len = r.read_len(1)?;
-    let triangle_flags = r.read_bytes(tf_len)?.to_vec();
+    let flag_count = r.read_len(1)?;
+    let triangle_flags = r.read_bytes(flag_count)?.to_vec();
     Ok(DetailNavmesh {
         meshes,
         vertices,

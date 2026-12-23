@@ -11,14 +11,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--scene" => {
-                if let Some(v) = args.next() {
-                    scene_path = PathBuf::from(v);
-                }
+                let Some(v) = args.next() else {
+                    return Err("--scene requires a path argument".into());
+                };
+                scene_path = PathBuf::from(v);
             }
             "--out-dir" => {
-                if let Some(v) = args.next() {
-                    out_dir = PathBuf::from(v);
-                }
+                let Some(v) = args.next() else {
+                    return Err("--out-dir requires a path argument".into());
+                };
+                out_dir = PathBuf::from(v);
             }
             other => return Err(format!("unknown flag: {other}").into()),
         }
@@ -34,20 +36,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pilot_out = out_dir.join(format!("{stem}_pilot.nav"));
     let frame_out = out_dir.join(format!("{stem}_frame.nav"));
 
-    maps.pilot.save_file(&pilot_out)?;
-    maps.frame.save_file(&frame_out)?;
+    let pilot_bytes = maps.pilot.save_file(&pilot_out)?;
+    let frame_bytes = maps.frame.save_file(&frame_out)?;
 
     println!(
-        "Baked Pilot (1.8m): {} polys -> {} ({} bytes)",
+        "Baked Pilot (1.8m): {} polys -> {} ({pilot_bytes} bytes)",
         maps.pilot.polygon_count(),
         pilot_out.display(),
-        maps.pilot.to_bytes().len()
     );
     println!(
-        "Baked Frame (7.0m): {} polys -> {} ({} bytes)",
+        "Baked Frame (7.0m): {} polys -> {} ({frame_bytes} bytes)",
         maps.frame.polygon_count(),
         frame_out.display(),
-        maps.frame.to_bytes().len()
     );
     Ok(())
 }

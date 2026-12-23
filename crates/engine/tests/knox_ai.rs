@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use glam::Vec3;
 use orbital_rebellion_engine::{
     BakedNavMap, ChassisPowerState, DualScaleNavMaps, FIXED_DT, FrameModelKind, FrameTuning,
-    HeadlessSimulation, KnoxBarkTrigger, KnoxCoreState, KnoxEvent, KnoxPosture, LimbSocket,
-    NavActorScale, PilotInput, PilotTuning, SectorScene,
+    HeadlessSimulation, KnoxBarkCatalog, KnoxBarkTrigger, KnoxCoreState, KnoxEvent, KnoxPosture,
+    LimbSocket, NavActorScale, PilotInput, PilotTuning, SectorScene,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -33,10 +33,24 @@ fn bakes_and_loads_distinct_1_8m_and_7_0m_binary_navmaps_without_merging_clearan
         "swapped Pilot/Frame .nav files must be rejected"
     );
     assert!(BakedNavMap::from_bytes(b"BAD").is_err());
+    let mut trailing = std::fs::read(&pilot_path).unwrap();
+    trailing.push(0xAA);
+    assert!(
+        BakedNavMap::from_bytes(&trailing).is_err(),
+        ".nav files with trailing unread bytes must be rejected"
+    );
+    let mut bad_header = std::fs::read(&pilot_path).unwrap();
+    bad_header[9..13].copy_from_slice(&f32::NAN.to_le_bytes());
+    assert!(
+        BakedNavMap::from_bytes(&bad_header).is_err(),
+        ".nav files with non-finite header floats must be rejected"
+    );
 
     // 1.8m Pilot reaches OakBalconyDeck (y=3.5), while 7.0m Frame MUST NOT route onto it.
     let courtyard_south = Vec3::new(0.0, 0.05, 10.0);
     let balcony_deck = Vec3::new(16.0, 3.55, -7.0);
+    assert!(maps.pilot.is_reachable(courtyard_south, balcony_deck));
+    assert!(!maps.frame.is_reachable(courtyard_south, balcony_deck));
     let pilot_balcony_path = maps
         .pilot
         .find_path(courtyard_south, balcony_deck)
@@ -235,6 +249,23 @@ fn contextual_knox_barks_trigger_on_flanks_heavy_damage_weapon_swaps_and_chassis
         .unwrap()
         .id;
 
+    // Posture orders while Core is carried by Pilot must not emit active-order events/barks.
+    let _ = sim.drain_knox_events();
+    let _ = sim.drain_knox_barks();
+    sim.step(
+        PilotInput {
+            knox_posture: Some(KnoxPosture::Guard),
+            ..PilotInput::default()
+        },
+        FIXED_DT,
+    );
+    assert!(sim.drain_knox_events().is_empty());
+    assert!(sim.drain_knox_barks().is_empty());
+
+    // Invalid RON bark tuning with NaN pitch is rejected at parse time.
+    let bad_ron = r#"(callsign: "KNOX", entries: [(trigger: Follow, lines: ["ok"], pitch_hz: NaN, duration_sec: 1.0, cooldown_sec: 1.0)])"#;
+    assert!(KnoxBarkCatalog::from_ron_str(bad_ron).is_err());
+
     // 1. ChassisTransfer(Minuteman) on first Core slot.
     sim.set_frame_pose(minuteman_id, Vec3::new(-6.0, 0.05, 8.0), 0.0);
     sim.set_pilot_pose(Vec3::new(-6.0, 0.05, 10.2), 0.0, 0.0);
@@ -406,6 +437,15 @@ fn destroying_unmanned_chassis_auto_recalls_lantern_core_intact_to_pilot_to_boot
     assert!(sim.drain_knox_barks().iter().any(|b| {
         b.trigger == KnoxBarkTrigger::ChassisDestroyedRecall
     }));
+
+    // Destroyed wreck must NOT hijack nearby_frame interaction prompts after auto-recall.
+    let wreck_pos = destroyed_frame.position;
+    sim.set_pilot_pose(wreck_pos + Vec3::new(0.0, 0.05, 2.0), 0.0, 0.0);
+    settle(&mut sim, 2);
+    assert!(
+        sim.nearby_frame().is_none_or(|f| f.id != minuteman_id),
+        "destroyed wreck must not be offered by nearby_frame()"
+    );
 
     // Pilot walks to inert RoyalDragoon and boots it with the recalled Lantern Core.
     let dragoon_pos = sim.frames().into_iter().find(|f| f.id == dragoon_id).unwrap().position;

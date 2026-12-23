@@ -25,7 +25,7 @@ use orbital_rebellion_engine::{
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
 };
-use watcher::{AssetWatcher, ChangedAssets};
+use watcher::{AssetWatcher, ChangedAssets, WatchedPaths};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
@@ -196,9 +196,8 @@ impl ApplicationHandler for App {
             }
         };
         let nav_maps = DualScaleNavMaps::load_files(&self.paths.pilot_nav, &self.paths.frame_nav)
-            .map_err(|e| {
+            .inspect_err(|e| {
                 eprintln!("[nav] failed to load baked .nav maps ({e}); Knox using direct steering");
-                e
             })
             .ok();
         let minuteman =
@@ -263,16 +262,16 @@ impl ApplicationHandler for App {
             pitch: prev_snap.pitch,
             roll: prev_snap.roll,
         };
-        let watcher = AssetWatcher::new(
-            self.paths.sky_shader.clone(),
-            self.paths.toon_shader.clone(),
-            self.paths.cockpit_shader.clone(),
-            self.paths.pilot_tuning.clone(),
-            self.paths.frame_tuning.clone(),
-            self.paths.weapons_tuning.clone(),
-            self.paths.knox_barks.clone(),
-            self.paths.courtyard_scene.clone(),
-        );
+        let watcher = AssetWatcher::new(WatchedPaths {
+            sky_shader: self.paths.sky_shader.clone(),
+            toon_shader: self.paths.toon_shader.clone(),
+            cockpit_shader: self.paths.cockpit_shader.clone(),
+            pilot_tuning: self.paths.pilot_tuning.clone(),
+            frame_tuning: self.paths.frame_tuning.clone(),
+            weapons_tuning: self.paths.weapons_tuning.clone(),
+            knox_barks: self.paths.knox_barks.clone(),
+            courtyard_scene: self.paths.courtyard_scene.clone(),
+        });
 
         self.state = Some(AppState {
             window,
