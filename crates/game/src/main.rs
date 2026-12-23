@@ -572,18 +572,7 @@ impl ApplicationHandler for App {
         if let Some(nav) = nav_maps {
             sim.set_nav_maps(nav);
         }
-        if self.sector == ActiveSector::ConcordValley {
-            sim.enable_skirmish(&scene, SkirmishConfig::default());
-        }
-        if self.sector == ActiveSector::CoastalStarFort
-            && let Some(proto_id) = sim
-                .frames()
-                .iter()
-                .find(|f| f.kind == FrameModelKind::Prototype)
-                .map(|f| f.id)
-        {
-            sim.enable_star_fort_finale(proto_id, FinaleConfig::default());
-        }
+        configure_sector_mode(&mut sim, self.sector, &scene);
         let knox_audio = KnoxRadioAudio::new();
         let prev_snap = sim.snapshot();
         let prev_frames = sim.frames();
@@ -1070,6 +1059,14 @@ impl ApplicationHandler for App {
                     for f_ev in state.sim.drain_finale_events() {
                         match f_ev {
                             FinaleEvent::KnoxSubtitle { text } => {
+                                let bark = KnoxBarkEvent {
+                                    trigger: orbital_rebellion_engine::KnoxBarkTrigger::HeavyDamage,
+                                    callsign: "KNOX".to_string(),
+                                    subtitle: text.clone(),
+                                    pitch_hz: 195.0,
+                                    duration_sec: 3.4,
+                                };
+                                state.knox_audio.play_bark(&bark);
                                 state.finale_subtitle = Some(text);
                             }
                             FinaleEvent::FinaleCompleted => {
@@ -1083,7 +1080,14 @@ impl ApplicationHandler for App {
                         }
                     }
                     if let Some(fin) = state.sim.finale_snapshot() {
-                        state.knox_audio.set_music_intensity(1.0, if fin.credits_complete { 0.25 } else { 1.0 });
+                        let climax = match fin.phase {
+                            orbital_rebellion_engine::FinalePhase::BastionHoldout { .. } => {
+                                0.35 + 0.65 * fin.holdout_progress
+                            }
+                            orbital_rebellion_engine::FinalePhase::EndCredits { .. } => 0.25,
+                            _ => 1.0,
+                        };
+                        state.knox_audio.set_music_intensity(1.0, climax);
                     }
                     state.knox_posture_queued = None;
                     state.cycle_knox_posture_queued = false;
@@ -2581,6 +2585,26 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
     }
 }
 
+fn configure_sector_mode(sim: &mut HeadlessSimulation, sector: ActiveSector, scene: &SectorScene) {
+    match sector {
+        ActiveSector::ConcordValley => {
+            sim.enable_skirmish(scene, SkirmishConfig::default());
+        }
+        ActiveSector::CoastalStarFort => {
+            sim.enable_skirmish(scene, SkirmishConfig::default());
+            if let Some(proto_id) = sim
+                .frames()
+                .iter()
+                .find(|f| f.kind == FrameModelKind::Prototype)
+                .map(|f| f.id)
+            {
+                sim.enable_star_fort_finale(proto_id, FinaleConfig::default());
+            }
+        }
+        ActiveSector::Courtyard | ActiveSector::BarnHangar => {}
+    }
+}
+
 fn deploy_sector_from_hangar(
     state: &mut AppState,
     paths: &AssetPaths,
@@ -2605,18 +2629,7 @@ fn deploy_sector_from_hangar(
     {
         sim.set_nav_maps(nav);
     }
-    if next_sector == ActiveSector::ConcordValley {
-        sim.enable_skirmish(&scene, SkirmishConfig::default());
-    }
-    if next_sector == ActiveSector::CoastalStarFort
-        && let Some(proto_id) = sim
-            .frames()
-            .iter()
-            .find(|f| f.kind == FrameModelKind::Prototype)
-            .map(|f| f.id)
-    {
-        sim.enable_star_fort_finale(proto_id, FinaleConfig::default());
-    }
+    configure_sector_mode(&mut sim, next_sector, &scene);
     let active_profile = state
         .story_campaign
         .as_ref()

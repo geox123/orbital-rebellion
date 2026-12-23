@@ -496,67 +496,90 @@ impl HeadlessSimulation {
             self.finale_sacrifice_protected = true;
         }
         if let Some(landing) = actions.launch_pilot_to {
-            if let Ok(mut pilot) = self.ecs.get::<&mut PilotComponent>(self.pilot_entity) {
-                pilot.active_frame_id = None;
-                pilot.feet_pos = landing;
-                pilot.velocity = Vec3::new(0.0, 6.5, 4.5);
-                pilot.grounded = false;
-                pilot.traversal = TraversalState::Airborne;
-            }
-            if let Some(frame) = self.frames.iter_mut().find(|f| f.id == fid) {
-                frame.occupied_by_pilot = false;
-                frame.position = crate::finale::BASTION_PEDESTAL_POS;
-                frame.yaw = 0.0;
-            }
-            self.knox.transition_to_carried(LanternCoreId(1));
-            self.emit_knox_bark(KnoxBarkTrigger::ChassisDestroyedRecall);
+            self.launch_pilot_for_finale(fid, landing);
         }
-        if actions.detach_head_and_left_arm
-            && let Some(idx) = self.frames.iter().position(|f| f.id == fid)
-        {
-            for sock in [LimbSocket::Head, LimbSocket::LeftArm] {
-                if !self.frame_combats[idx].limb(sock).severed {
-                    self.damage_frame_limb(fid, sock, 9999.0);
-                }
+        if actions.detach_head_and_left_arm {
+            self.detach_finale_sacrifice_sockets(fid);
+        }
+        if actions.lock_right_arm_vertical {
+            self.lock_frame_right_arm_vertical(fid);
+        }
+        if actions.fire_skyward_beam {
+            self.fire_finale_skyward_beam(&mut director, fid);
+        }
+        self.finale = Some(director);
+    }
+
+    fn launch_pilot_for_finale(&mut self, fid: u32, landing: Vec3) {
+        if let Ok(mut pilot) = self.ecs.get::<&mut PilotComponent>(self.pilot_entity) {
+            pilot.active_frame_id = None;
+            pilot.feet_pos = landing;
+            pilot.velocity = Vec3::new(0.0, 2.0, 0.0);
+            pilot.grounded = false;
+            pilot.traversal = TraversalState::Airborne;
+        }
+        if let Some(idx) = self.frames.iter().position(|f| f.id == fid) {
+            self.frames[idx].occupied_by_pilot = false;
+            self.frames[idx].position = crate::finale::BASTION_PEDESTAL_POS;
+            self.frames[idx].velocity = Vec3::ZERO;
+            self.frames[idx].yaw = 0.0;
+            self.frame_combats[idx].position = crate::finale::BASTION_PEDESTAL_POS;
+            self.frame_combats[idx].yaw = 0.0;
+        }
+    }
+
+    fn detach_finale_sacrifice_sockets(&mut self, fid: u32) {
+        let Some(idx) = self.frames.iter().position(|f| f.id == fid) else {
+            return;
+        };
+        for sock in [LimbSocket::Head, LimbSocket::LeftArm] {
+            if !self.frame_combats[idx].limb(sock).severed {
+                self.damage_frame_limb(fid, sock, crate::finale::FORCE_SEVER_DAMAGE);
             }
         }
-        if actions.lock_right_arm_vertical
-            && let Some(idx) = self.frames.iter().position(|f| f.id == fid)
-        {
-            let combat = &mut self.frame_combats[idx];
-            let dims = FrameRigDimensions::for_kind(combat.kind);
-            let right_dims = FrameRigDimensions::for_kind(combat.limb(LimbSocket::RightArm).origin_kind);
-            let tilt_rot = combat.tilt_rotation();
-            let shoulder = combat.position + tilt_rot * dims.right_shoulder;
-            let l1 = right_dims.upper_arm_len(ArmSide::Right);
-            let l2 = right_dims.forearm_len(ArmSide::Right);
-            let target = shoulder + Vec3::Y * ((l1 + l2) * 0.96);
-            let (elbow, wrist) = solve_two_bone_ik(shoulder, target, Vec3::NEG_Z * 0.25 + Vec3::X * 0.25, l1, l2);
-            combat.smoothed_aim_dir = Vec3::Y;
-            combat.right_arm_pose = ArmPoseSnapshot {
-                shoulder,
-                elbow,
-                wrist,
-                aim_dir: Vec3::Y,
-            };
-        }
-        if actions.fire_skyward_beam
-            && let Some(idx) = self.frames.iter().position(|f| f.id == fid)
-        {
-            let origin = self.frame_combats[idx].right_arm_pose.wrist;
-            let apex = origin + Vec3::Y * crate::finale::SKYWARD_BEAM_HEIGHT_M;
-            director.active_skyward_beam = Some(crate::finale::SkywardBeamSnapshot {
-                origin,
-                apex,
-                intensity: 1.0,
-            });
-            self.finale_events.push(crate::finale::FinaleEvent::LastShootingFired {
+    }
+
+    fn lock_frame_right_arm_vertical(&mut self, fid: u32) {
+        let Some(idx) = self.frames.iter().position(|f| f.id == fid) else {
+            return;
+        };
+        let combat = &mut self.frame_combats[idx];
+        let dims = FrameRigDimensions::for_kind(combat.kind);
+        let right_dims =
+            FrameRigDimensions::for_kind(combat.limb(LimbSocket::RightArm).origin_kind);
+        let tilt_rot = combat.tilt_rotation();
+        let shoulder = combat.position + tilt_rot * dims.right_shoulder;
+        let l1 = right_dims.upper_arm_len(ArmSide::Right);
+        let l2 = right_dims.forearm_len(ArmSide::Right);
+        let target = shoulder + Vec3::Y * ((l1 + l2) * 0.96);
+        let (elbow, wrist) =
+            solve_two_bone_ik(shoulder, target, Vec3::NEG_Z * 0.25 + Vec3::X * 0.25, l1, l2);
+        combat.smoothed_aim_dir = Vec3::Y;
+        combat.right_arm_pose = ArmPoseSnapshot {
+            shoulder,
+            elbow,
+            wrist,
+            aim_dir: Vec3::Y,
+        };
+    }
+
+    fn fire_finale_skyward_beam(&mut self, director: &mut crate::finale::StarFortFinaleDirector, fid: u32) {
+        let Some(idx) = self.frames.iter().position(|f| f.id == fid) else {
+            return;
+        };
+        let origin = self.frame_combats[idx].right_arm_pose.wrist;
+        let apex = origin + Vec3::Y * crate::finale::SKYWARD_BEAM_HEIGHT_M;
+        director.active_skyward_beam = Some(crate::finale::SkywardBeamSnapshot {
+            origin,
+            apex,
+            intensity: 1.0,
+        });
+        self.finale_events
+            .push(crate::finale::FinaleEvent::LastShootingFired {
                 frame_id: fid,
                 origin,
                 apex,
             });
-        }
-        self.finale = Some(director);
     }
 
     pub fn set_nav_maps(&mut self, nav: DualScaleNavMaps) {
@@ -1112,6 +1135,14 @@ impl HeadlessSimulation {
     /// Applies hitscan/combat damage to a specific Tactical Frame socket, honoring off-hand shield
     /// mitigation, pauldron damage absorption, limb severance penalties, debris spawning, and Core downing.
     pub fn damage_frame_limb(&mut self, frame_id: u32, socket: LimbSocket, raw_damage: f32) {
+        if socket == LimbSocket::RightArm
+            && self
+                .finale
+                .as_ref()
+                .is_some_and(|d| d.prototype_frame_id == frame_id)
+        {
+            return;
+        }
         let Some(frame_idx) = self.frames.iter().position(|f| f.id == frame_id) else {
             return;
         };
@@ -1200,8 +1231,19 @@ impl HeadlessSimulation {
         }
         let origin_kind = limb_before.origin_kind;
         let max_armor = limb_before.max_durability;
+        let min_durability = if socket == LimbSocket::Core
+            && self.finale_sacrifice_protected
+            && self
+                .finale
+                .as_ref()
+                .is_some_and(|d| d.prototype_frame_id == frame_id)
+        {
+            1.0
+        } else {
+            0.0
+        };
         let limb_mut = self.frame_combats[frame_idx].limb_mut(socket);
-        limb_mut.durability = (limb_mut.durability - effective_damage).max(0.0);
+        limb_mut.durability = (limb_mut.durability - effective_damage).max(min_durability);
         let remaining = limb_mut.durability;
         self.frame_combat_events.push(FrameCombatEvent::LimbDamaged {
             frame_id,
@@ -1298,6 +1340,14 @@ impl HeadlessSimulation {
 
     fn down_frame(&mut self, frame_idx: usize) {
         let frame_id = self.frames[frame_idx].id;
+        if self.finale_sacrifice_protected
+            && self
+                .finale
+                .as_ref()
+                .is_some_and(|d| d.prototype_frame_id == frame_id)
+        {
+            return;
+        }
         let frame_kind = self.frames[frame_idx].kind;
         let frame_pos = self.frames[frame_idx].position;
         let frame_yaw = self.frames[frame_idx].yaw;
@@ -1361,6 +1411,7 @@ impl HeadlessSimulation {
                 launch_velocity,
             });
         } else if !is_irreplaceable_loss
+            && !self.finale_sacrifice_protected
             && !was_occupied
             && let Some(core) = docked_core
         {
@@ -2338,6 +2389,14 @@ impl HeadlessSimulation {
 
     fn try_boot_or_embark_frame(&mut self, pilot: &mut PilotComponent, frame_idx: usize) -> bool {
         if self.frame_combats[frame_idx].downed {
+            return false;
+        }
+        let target_id = self.frames[frame_idx].id;
+        if self
+            .finale
+            .as_ref()
+            .is_some_and(|d| d.is_boarding_locked() && d.prototype_frame_id == target_id)
+        {
             return false;
         }
         let mut slotted_kind = None;

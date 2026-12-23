@@ -54,7 +54,7 @@ def build_coastal_star_fort():
     # Dark stormy Atlantic sea below the granite seawall
     add_box("StormAtlanticSea", (0.0, 0.0, -5.0), (260.0, 260.0, 0.5), mat_sea)
 
-    # Wide walkable star-fort bastion terrace (120m x 120m core + wide diamond star wings)
+    # Wide walkable star-fort bastion terrace (96m x 96m core + wide diamond star wings)
     # Guarantees continuous connected polygons for both 1.8m Pilot and 7.0m Frame navmeshes.
     add_box("BastionMainTerrace", (0.0, 0.0, -0.5), (96.0, 96.0, 1.0), mat_granite, "cuboid")
     add_box(

@@ -2,6 +2,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_HOLDOUT_DURATION_SEC: f32 = 12.0;
+pub const FORCE_SEVER_DAMAGE: f32 = 9999.0;
 pub const PILOT_THROW_PHASE_SEC: f32 = 1.6;
 pub const BATTERED_DETACH_PHASE_SEC: f32 = 1.6;
 pub const VERTICAL_LOCK_PHASE_SEC: f32 = 1.4;
