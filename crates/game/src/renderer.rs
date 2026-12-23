@@ -13,10 +13,12 @@ const SUN_DIR: [f32; 3] = [-0.42, 0.58, -0.70];
 const FOG_COLOR: [f32; 3] = [0.76, 0.64, 0.50];
 const OUTLINE_WIDTH: f32 = 0.022;
 
+#[derive(Clone, Copy)]
 pub struct CameraView {
     pub eye: Vec3,
     pub yaw: f32,
     pub pitch: f32,
+    pub roll: f32,
 }
 
 #[repr(C)]
@@ -246,14 +248,7 @@ impl GpuRenderer {
         Ok(())
     }
 
-    pub fn render_frame(
-        &mut self,
-        camera: CameraView,
-        time_sec: f32,
-        egui_output: egui::FullOutput,
-        egui_ctx: &egui::Context,
-        pixels_per_point: f32,
-    ) -> FrameStatus {
+    pub fn view_proj_matrix(&self, camera: CameraView) -> Mat4 {
         let aspect = (self.config.width as f32 / self.config.height.max(1) as f32).max(0.1);
         let proj = glam::camera::rh::proj::directx::perspective(
             72.0_f32.to_radians(),
@@ -263,9 +258,21 @@ impl GpuRenderer {
         );
         let (sin_y, cos_y) = camera.yaw.sin_cos();
         let (sin_p, cos_p) = camera.pitch.sin_cos();
-        let forward = Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p);
-        let view = glam::camera::rh::view::look_to_mat4(camera.eye, forward, Vec3::Y);
-        let view_proj = proj * view;
+        let forward = Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p).normalize_or(Vec3::NEG_Z);
+        let up = glam::Quat::from_axis_angle(forward, camera.roll) * Vec3::Y;
+        let view = glam::camera::rh::view::look_to_mat4(camera.eye, forward, up);
+        proj * view
+    }
+
+    pub fn render_frame(
+        &mut self,
+        camera: CameraView,
+        time_sec: f32,
+        egui_output: egui::FullOutput,
+        egui_ctx: &egui::Context,
+        pixels_per_point: f32,
+    ) -> FrameStatus {
+        let view_proj = self.view_proj_matrix(camera);
         let uniforms = pack_uniforms(view_proj, camera.eye, time_sec);
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));

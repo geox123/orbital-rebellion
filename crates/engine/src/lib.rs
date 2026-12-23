@@ -2,10 +2,15 @@
 
 pub mod scene;
 pub mod sim;
+pub mod traversal;
 pub mod tuning;
 
-pub use scene::{ColliderSpec, SceneCollider, SceneMesh, SceneVertex, SectorScene};
+pub use scene::{
+    ColliderSpec, GrappleAnchor, GrappleAnchorKind, SceneCollider, SceneMesh, SceneVertex,
+    SectorScene,
+};
 pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
+pub use traversal::TraversalState;
 pub use tuning::PilotTuning;
 
 #[derive(Debug, thiserror::Error)]

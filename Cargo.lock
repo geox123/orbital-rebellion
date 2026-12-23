@@ -1980,7 +1980,6 @@ dependencies = [
  "glam 0.33.12",
  "orbital-rebellion-engine",
  "pollster",
- "thiserror 2.0.21",
  "wgpu",
  "winit",
 ]

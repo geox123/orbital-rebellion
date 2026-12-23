@@ -7,8 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use glam::{Mat4, Vec3, Vec4};
 use orbital_rebellion_engine::{
     FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot, PilotTuning, SectorScene,
+    TraversalState,
 };
 use renderer::{CameraView, FrameStatus, GpuRenderer};
 use watcher::{AssetWatcher, ChangedAssets};
@@ -56,6 +58,7 @@ struct AppState {
     cursor_captured: bool,
     pending_look: (f32, f32),
     jump_queued: bool,
+    grapple_queued: bool,
 
     prev_snap: PilotSnapshot,
     accumulator: f32,
@@ -161,6 +164,7 @@ impl ApplicationHandler for App {
             cursor_captured: false,
             pending_look: (0.0, 0.0),
             jump_queued: false,
+            grapple_queued: false,
             prev_snap,
             accumulator: 0.0,
             last_frame: Instant::now(),
@@ -194,6 +198,15 @@ impl ApplicationHandler for App {
                     set_cursor_capture(&state.window, &mut state.cursor_captured, true);
                 }
             }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                if state.cursor_captured {
+                    state.grapple_queued = true;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
@@ -202,6 +215,8 @@ impl ApplicationHandler for App {
                                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                             } else if code == KeyCode::Space && !event.repeat {
                                 state.jump_queued = true;
+                            } else if code == KeyCode::KeyF && !event.repeat {
+                                state.grapple_queued = true;
                             } else if code == KeyCode::KeyR && !event.repeat {
                                 state.sim.respawn_pilot();
                                 state.prev_snap = state.sim.snapshot();
@@ -242,6 +257,7 @@ impl ApplicationHandler for App {
                     state.sim.step(input, FIXED_DT);
                     state.pending_look = (0.0, 0.0);
                     state.jump_queued = false;
+                    state.grapple_queued = false;
                     state.accumulator -= FIXED_DT;
                 }
 
@@ -250,6 +266,19 @@ impl ApplicationHandler for App {
                 let eye = state.prev_snap.eye_position.lerp(curr.eye_position, alpha);
                 let yaw = state.prev_snap.yaw + (curr.yaw - state.prev_snap.yaw) * alpha;
                 let pitch = state.prev_snap.pitch + (curr.pitch - state.prev_snap.pitch) * alpha;
+                let roll = state.prev_snap.roll + (curr.roll - state.prev_snap.roll) * alpha;
+                let camera = CameraView {
+                    eye,
+                    yaw,
+                    pitch,
+                    roll,
+                };
+                let view_proj = state.renderer.view_proj_matrix(camera);
+                let grapple_hint = if curr.grapple_target.is_some() {
+                    None
+                } else {
+                    state.sim.best_grapple_candidate().map(|a| a.position)
+                };
 
                 let toast_text = state.toast.as_ref().and_then(|(msg, at)| {
                     if at.elapsed() < Duration::from_secs(3) {
@@ -270,6 +299,8 @@ impl ApplicationHandler for App {
                         state.fps_smooth,
                         state.cursor_captured,
                         toast_text.as_deref(),
+                        view_proj,
+                        grapple_hint,
                     );
                 });
                 state
@@ -279,7 +310,7 @@ impl ApplicationHandler for App {
                 let time_sec = state.start_time.elapsed().as_secs_f32();
                 let ppp = state.window.scale_factor() as f32;
                 match state.renderer.render_frame(
-                    CameraView { eye, yaw, pitch },
+                    camera,
                     time_sec,
                     egui_output,
                     &state.egui_ctx,
@@ -354,6 +385,10 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
         sprint: state.keys.contains(&KeyCode::ShiftLeft)
             || state.keys.contains(&KeyCode::ShiftRight),
         jump: state.jump_queued,
+        crouch: state.keys.contains(&KeyCode::ControlLeft)
+            || state.keys.contains(&KeyCode::ControlRight)
+            || state.keys.contains(&KeyCode::KeyC),
+        grapple: state.grapple_queued,
         look_delta_x: state.pending_look.0,
         look_delta_y: state.pending_look.1,
     }
@@ -434,14 +469,48 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
     state.toast = Some((msg, Instant::now()));
 }
 
+struct HudParams<'a> {
+    snap: PilotSnapshot,
+    fps: f32,
+    cursor_captured: bool,
+    toast: Option<&'a str>,
+    view_proj: Mat4,
+    grapple_hint: Option<Vec3>,
+}
+
+fn project_world_to_screen(view_proj: Mat4, world: Vec3, rect: egui::Rect) -> Option<egui::Pos2> {
+    let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
+    if clip.w <= 0.1 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    if ndc.z < 0.0 || ndc.z > 1.0 {
+        return None;
+    }
+    let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
+    let sy = rect.top() + (1.0 - (ndc.y * 0.5 + 0.5)) * rect.height();
+    Some(egui::pos2(sx, sy))
+}
+
 fn draw_pilot_hud(
     ui: &mut egui::Ui,
     snap: PilotSnapshot,
     fps: f32,
     cursor_captured: bool,
     toast: Option<&str>,
+    view_proj: Mat4,
+    grapple_hint: Option<Vec3>,
 ) {
+    let params = HudParams {
+        snap,
+        fps,
+        cursor_captured,
+        toast,
+        view_proj,
+        grapple_hint,
+    };
     let ctx = ui.ctx().clone();
+    let snap = params.snap;
     let speed = (snap.velocity.x * snap.velocity.x + snap.velocity.z * snap.velocity.z).sqrt();
     let heading_deg = (-snap.yaw.to_degrees()).rem_euclid(360.0);
     let cardinal = match ((heading_deg + 22.5) / 45.0) as u32 % 8 {
@@ -455,7 +524,17 @@ fn draw_pilot_hud(
         _ => "NW",
     };
 
-    // Minimal Pilot crosshair.
+    let state_label = match snap.traversal {
+        TraversalState::Grounded if snap.sprinting => "SPRINT",
+        TraversalState::Grounded => "GROUND",
+        TraversalState::Sliding => "SLIDE",
+        TraversalState::WallRunning { .. } => "WALL-RUN",
+        TraversalState::Mantling => "MANTLE",
+        TraversalState::Grappling { .. } => "GRAPPLE",
+        TraversalState::Airborne => "AIR",
+    };
+
+    // Minimal Pilot crosshair + projected grapple reticle/tether.
     let rect = ctx.content_rect();
     let center = rect.center();
     let painter = ctx.layer_painter(egui::LayerId::new(
@@ -467,6 +546,33 @@ fn draw_pilot_hud(
     painter.line_segment([center + egui::vec2(3.0, 0.0), center + egui::vec2(8.0, 0.0)], stroke);
     painter.line_segment([center + egui::vec2(0.0, -8.0), center + egui::vec2(0.0, -3.0)], stroke);
     painter.line_segment([center + egui::vec2(0.0, 3.0), center + egui::vec2(0.0, 8.0)], stroke);
+
+    let amber = egui::Color32::from_rgb(245, 198, 92);
+    if let Some(target) = snap.grapple_target {
+        if let Some(screen) = project_world_to_screen(params.view_proj, target, rect) {
+            let wrist = egui::pos2(rect.right() - 120.0, rect.bottom() - 40.0);
+            painter.line_segment([wrist, screen], egui::Stroke::new(2.6, amber));
+            painter.circle_filled(screen, 5.0, amber);
+        }
+    } else if let Some(hint) = params.grapple_hint
+        && let Some(screen) = project_world_to_screen(params.view_proj, hint, rect)
+    {
+        let r = 10.0;
+        let pts = vec![
+            screen + egui::vec2(0.0, -r),
+            screen + egui::vec2(r, 0.0),
+            screen + egui::vec2(0.0, r),
+            screen + egui::vec2(-r, 0.0),
+        ];
+        painter.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.8, amber)));
+        painter.text(
+            screen + egui::vec2(0.0, 14.0),
+            egui::Align2::CENTER_TOP,
+            "[F/RMB] GRAPPLE",
+            egui::FontId::proportional(11.0),
+            amber,
+        );
+    }
 
     // Top-center compass readout.
     egui::Area::new(egui::Id::unique("compass"))
@@ -499,17 +605,18 @@ fn draw_pilot_hud(
                     );
                     ui.label(format!(
                         "SPD {:4.1} m/s  |  {}  |  {:4.0} FPS",
-                        speed,
-                        if snap.grounded {
-                            if snap.sprinting { "SPRINT" } else { "GROUND" }
-                        } else {
-                            "AIR"
-                        },
-                        fps
+                        speed, state_label, params.fps
                     ));
                     ui.label(format!(
-                        "POS ({:+.1}, {:+.1}, {:+.1})",
-                        snap.position.x, snap.position.y, snap.position.z
+                        "POS ({:+.1}, {:+.1}, {:+.1})  |  DBL-JMP {}",
+                        snap.position.x,
+                        snap.position.y,
+                        snap.position.z,
+                        if snap.double_jump_available {
+                            "READY"
+                        } else {
+                            "SPENT"
+                        }
                     ));
                 });
         });
@@ -518,10 +625,10 @@ fn draw_pilot_hud(
     egui::Area::new(egui::Id::unique("controls"))
         .anchor(egui::Align2::LEFT_BOTTOM, [14.0, -14.0])
         .show(&ctx, |ui| {
-            let prompt = if cursor_captured {
-                "WASD Move  ·  Shift Sprint  ·  Space Jump  ·  R Respawn  ·  Esc Release Cursor  ·  F5 Reload"
+            let prompt = if params.cursor_captured {
+                "WASD Move  ·  Shift Sprint  ·  Space Jump/Wall-Kick  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  R Respawn  ·  Esc Cursor  ·  F5 Reload"
             } else {
-                "Click window to look  ·  WASD Move  ·  Shift Sprint  ·  Space Jump  ·  R Respawn  ·  F5 Reload"
+                "Click window to look  ·  WASD Move  ·  Shift Sprint  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  R Respawn  ·  F5 Reload"
             };
             egui::Frame::new()
                 .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 150))
@@ -532,7 +639,7 @@ fn draw_pilot_hud(
                 });
         });
 
-    if let Some(msg) = toast {
+    if let Some(msg) = params.toast {
         egui::Area::new(egui::Id::unique("toast"))
             .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -48.0])
             .show(&ctx, |ui| {

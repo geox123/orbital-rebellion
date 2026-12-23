@@ -45,10 +45,26 @@ pub struct SceneCollider {
     pub spec: ColliderSpec,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GrappleAnchorKind {
+    Rooftop,
+    Balcony,
+    Chimney,
+    TacticalFrameHatch,
+}
+
+#[derive(Clone, Debug)]
+pub struct GrappleAnchor {
+    pub name: String,
+    pub kind: GrappleAnchorKind,
+    pub position: Vec3,
+}
+
 #[derive(Clone, Debug)]
 pub struct SectorScene {
     pub meshes: Vec<SceneMesh>,
     pub colliders: Vec<SceneCollider>,
+    pub grapple_anchors: Vec<GrappleAnchor>,
     pub pilot_spawn: Vec3,
     pub pilot_spawn_yaw: f32,
     pub has_pilot_spawn: bool,
@@ -63,6 +79,7 @@ impl SectorScene {
         let mut scene_out = Self {
             meshes: Vec::new(),
             colliders: Vec::new(),
+            grapple_anchors: Vec::new(),
             pilot_spawn: Vec3::new(0.0, 0.05, 12.0),
             pilot_spawn_yaw: 0.0,
             has_pilot_spawn: false,
@@ -119,6 +136,31 @@ fn visit_node(
         let forward = rot * Vec3::NEG_Z;
         out.pilot_spawn_yaw = (-forward.x).atan2(-forward.z);
         out.has_pilot_spawn = true;
+    }
+
+    if let Some(anchor_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("grapple_anchor"))
+        .and_then(Value::as_str)
+    {
+        let kind = match anchor_tag {
+            "rooftop" => Some(GrappleAnchorKind::Rooftop),
+            "balcony" => Some(GrappleAnchorKind::Balcony),
+            "chimney" => Some(GrappleAnchorKind::Chimney),
+            "frame_hatch" => Some(GrappleAnchorKind::TacticalFrameHatch),
+            other => {
+                eprintln!("[scene] unknown grapple_anchor tag {other:?} on node {node_name:?}");
+                None
+            }
+        };
+        if let Some(kind) = kind {
+            let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+            out.grapple_anchors.push(GrappleAnchor {
+                name: node_name.clone(),
+                kind,
+                position: translation,
+            });
+        }
     }
 
     let collider_tag = extras

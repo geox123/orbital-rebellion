@@ -87,6 +87,7 @@ def add_octagonal_well(material_stone, material_water, material_timber):
     water.name = "WellWater"
     water.rotation_euler = (0.0, 0.0, math.pi / 8.0)
     water.data.materials.append(material_water)
+    attach_collider_tag(water, "none")
 
     # Timber posts and peaked roof canopy above the well (visual landmark)
     add_box("WellPostWest", (-1.42, 0.0, 1.95), (0.16, 0.16, 1.85), material_timber, "cuboid")
@@ -121,6 +122,16 @@ def add_ramp(name, x_center, y_start, y_end, width, z_top, material):
     obj.data.materials.append(material)
     attach_collider_tag(obj, "trimesh")
     return obj
+
+
+def add_grapple_anchor(name, location, kind):
+    anchor = bpy.data.objects.new(name, None)
+    anchor.empty_display_type = "SPHERE"
+    anchor.empty_display_size = 0.25
+    anchor.location = location
+    anchor["grapple_anchor"] = kind
+    bpy.context.collection.objects.link(anchor)
+    return anchor
 
 
 def build_courtyard():
@@ -187,7 +198,9 @@ def build_courtyard():
     # 3.5m high oak balcony along the east courtyard side + sloped timber ramp
     # Deck occupies x=[13.0, 19.6], Blender y=[2.0, 12.0], top at z=3.5
     add_box("OakBalconyDeck", (16.3, 7.0, 3.32), (6.6, 10.0, 0.36), mat_oak, "cuboid")
-    add_box("BalconyRailWest", (13.12, 7.0, 4.05), (0.20, 10.0, 0.95), mat_oak, "cuboid")
+    # Split west rail leaving a 2.8m open breach (Blender y=[5.6, 8.4], glTF z=[-8.4, -5.6]) for double-jump + mantle.
+    add_box("BalconyRailWestSouth", (13.12, 3.8, 4.05), (0.20, 3.6, 0.95), mat_oak, "cuboid")
+    add_box("BalconyRailWestNorth", (13.12, 10.2, 4.05), (0.20, 3.6, 0.95), mat_oak, "cuboid")
     add_box("BalconyRailNorth", (16.3, 11.88, 4.05), (6.6, 0.20, 0.95), mat_oak, "cuboid")
     for px in (13.3, 19.3):
         for py in (2.3, 7.0, 11.7):
@@ -195,6 +208,25 @@ def build_courtyard():
 
     # Sloped ramp from floor (y=-5.0, z=0) up to balcony south edge (y=2.0, z=3.5)
     add_ramp("BalconyRamp", 14.6, -5.0, 2.0, 2.8, 3.5, mat_oak)
+
+    # West Foundry Wall-Run Alley (opposite WallWest at x=-20.0 -> 5.1m wide canyon) + rooftop eave & chimney.
+    add_box("FoundryAlleyWall", (-14.5, 8.0, 2.75), (0.8, 14.0, 5.5), mat_brick, "cuboid")
+    add_box("FoundryAlleyCap", (-14.5, 8.0, 5.60), (1.05, 14.2, 0.22), mat_trim, "cuboid")
+    add_box("FoundryRoofEave", (-17.25, 13.5, 5.32), (5.5, 3.4, 0.36), mat_oak, "cuboid")
+    add_box("FoundryChimney", (-18.4, 14.4, 6.95), (1.4, 1.4, 3.1), mat_brick, "cuboid")
+    add_box("FoundryChimneyCap", (-18.4, 14.4, 8.56), (1.65, 1.65, 0.16), mat_trim, "cuboid")
+
+    # Inert 7m Tactical Frame Boarding Cradle (north-east courtyard pad) for grapple hatch testing.
+    add_box("FrameCradleLegWest", (9.65, 14.2, 1.98), (0.80, 1.10, 3.96), mat_iron, "cuboid")
+    add_box("FrameCradleLegEast", (11.35, 14.2, 1.98), (0.80, 1.10, 3.96), mat_iron, "cuboid")
+    add_box("FrameHatchDeck", (10.5, 14.0, 4.10), (2.4, 2.2, 0.30), mat_trim, "cuboid")
+    add_box("FrameTorsoBlock", (10.5, 14.8, 5.60), (2.2, 1.2, 2.70), mat_iron, "cuboid")
+
+    # Grapple anchor empties (glTF maps Blender (x, y, z) -> (x, z, -y)).
+    add_grapple_anchor("Anchor_FoundryRooftop", (-14.0, 12.2, 5.85), "rooftop")
+    add_grapple_anchor("Anchor_FoundryChimney", (-18.4, 13.55, 8.75), "chimney")
+    add_grapple_anchor("Anchor_OakBalcony", (13.0, 6.21, 3.70), "balcony")
+    add_grapple_anchor("Anchor_FrameHatch", (10.5, 13.0, 4.45), "frame_hatch")
 
     # Corner autumn maple canopies outside/peeking above walls for warm Appalachian framing
     for idx, (tx, ty, tz, rad) in enumerate([
@@ -208,6 +240,7 @@ def build_courtyard():
         canopy.scale = (1.15, 1.0, 0.85)
         bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
         canopy.data.materials.append(mat_foliage)
+        attach_collider_tag(canopy, "none")
         add_box(f"MapleTrunk_{idx}", (tx, ty, tz * 0.5), (0.55, 0.55, tz), mat_oak, "cuboid")
 
     # PilotSpawn empty at glTF (0.0, 0.05, 12.0) facing -Z (north).
