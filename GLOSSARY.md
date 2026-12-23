@@ -57,7 +57,7 @@ The **Continental Militia**'s rugged, older-generation **Tactical Frame** scaven
 _Avoid_: Rebel Gundam, Militia Suit
 
 **Royal Dragoon**:
-The **Orbital Crown**'s pristine, Roman-inspired porcelain-white, crimson, and gold **Tactical Frame** featuring a galea-style plumed crest, horizontal brow visor, *lorica*-segmented pauldrons, and Hussar half-cape.
+The **Orbital Crown**'s factory-new, futuristic porcelain-white, satin-graphite, crimson, and brushed-gold **Tactical Frame** line (including **Vanguard**, **Spectre**, **Aegis**, and **Arbalest** variants), featuring sleek horizontal visors and low-profile aero brow crests.
 _Avoid_: Crown Enforcer, White Gundam, Noble Mech
 
 ### Gear & Salvage

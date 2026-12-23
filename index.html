@@ -461,6 +461,11 @@
       color: var(--brass-bright);
     }
 
+    .card-round.r5 {
+      border-color: rgba(167, 139, 250, 0.55);
+      color: #c4b5fd;
+    }
+
     .card-round.r4 {
       border-color: rgba(240, 101, 88, 0.55);
       color: #ff9c92;
@@ -607,7 +612,7 @@
 <body>
   <div class="wrap">
     <header>
-      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 18 Visual Mockups</div>
+      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 20 Visual Mockups</div>
       <div class="hero-top">
         <div>
           <h1>Orbital <span>Rebellion</span></h1>
@@ -640,8 +645,9 @@
       <div class="section-head">
         <h2>Interactive Mockup Viewer</h2>
         <div class="tabs" role="tablist" aria-label="Filter mockup round">
-          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (18)</button>
-          <button class="tab-btn" data-filter="r4" role="tab" aria-selected="false">Round 4: Roman Lineage &amp; 8 Variants (4)</button>
+          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (20)</button>
+          <button class="tab-btn" data-filter="r5" role="tab" aria-selected="false">Round 5: Futuristic Crown Evolution (2)</button>
+          <button class="tab-btn" data-filter="r4" role="tab" aria-selected="false">Round 4: Lineage &amp; Militia 4-Pack (4)</button>
           <button class="tab-btn" data-filter="r3" role="tab" aria-selected="false">Round 3: AI Partner &amp; Original Design (4)</button>
           <button class="tab-btn" data-filter="r2" role="tab" aria-selected="false">Round 2: 7m Scale &amp; Battlefield (4)</button>
           <button class="tab-btn" data-filter="r1" role="tab" aria-selected="false">Round 1: Core Pitch &amp; Lore (6)</button>
@@ -650,8 +656,8 @@
 
       <div class="stage" id="carousel-stage">
         <div class="stage-media" id="stage-media">
-          <img id="stage-img" src="docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg" alt="Mockup preview" />
-          <span class="stage-badge mono" id="stage-badge">ROUND 4 &middot; 15</span>
+          <img id="stage-img" src="docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg" alt="Mockup preview" />
+          <span class="stage-badge mono" id="stage-badge">ROUND 5 &middot; 20</span>
           <button class="nav-btn nav-prev" id="prev-btn" aria-label="Previous mockup">&lsaquo;</button>
           <button class="nav-btn nav-next" id="next-btn" aria-label="Next mockup">&rsaquo;</button>
           <button class="zoom-btn mono" id="zoom-btn">Full-Screen Zoom &#x2922;</button>
@@ -705,7 +711,7 @@
 
     <section aria-label="All Concept Mockups">
       <div class="section-head">
-        <h2>All 18 Concept Mockups</h2>
+        <h2>All 20 Concept Mockups</h2>
         <span class="mono" style="font-size:12px;color:var(--muted);">Click any image for full-screen zoom</span>
       </div>
       <div class="grid" id="gallery-grid"></div>
@@ -761,6 +767,30 @@
 
   <script>
     const MOCKUPS = [
+      {
+        id: "20",
+        round: "r5",
+        roundLabel: "Round 5 · 20",
+        src: "docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg",
+        title: "Same Chassis DNA: Gen-IV Vanguard vs. Gen-II Minuteman (7.0m)",
+        bullets: [
+          "1:1 industrial evolution sharing identical shoulder mounts, hip/knee actuators, helmet jawlines, and sternum core socket (ARCH-FRAME-7).",
+          "Factory-new gloss porcelain-white, satin graphite, crimson stripe, and brushed-gold Orbital Crown Vanguard Mk.IV.",
+          "Beat-up, rusted, peeling-paint Continental Militia Minuteman Mk.II with exposed copper wiring, brass Lantern Core, and walnut Rail-Musket."
+        ]
+      },
+      {
+        id: "19",
+        round: "r5",
+        roundLabel: "Round 5 · 19",
+        src: "docs/mockups/19_orbital_crown_futuristic_4_variants.jpg",
+        title: "Orbital Crown Gen-IV Futuristic Lineup (4 Variants)",
+        bullets: [
+          "Sleek high-budget aerospace evolutions directly mirroring the 4 Round 4 Continental Militia frames (no medieval knight flourishes or vertical face slits).",
+          "Vanguard Mk.IV (Balanced Assault) · Spectre Mk.IV (Integrated Thruster Recon).",
+          "Aegis Mk.IV (Energy-Edged Composite Shield Breacher) · Arbalest Mk.IV (Shoulder-Optic Rail-Lance Sniper)."
+        ]
+      },
       {
         id: "15",
         round: "r4",

@@ -2,7 +2,7 @@
 
 **[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Vote on the 6 Core Gameplay Calls (Interactive Poll) ->](https://geox123.github.io/orbital-rebellion/decisions.html)** · **[Read the Full Technical Blueprint ->](docs/TECHNICAL_BLUEPRINT.md)**
 
-Eighteen visual concept mockups built across four rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Tactical Frames** (pristine Roman **Orbital Crown** Gen-IV vs. older, rusted, exposed-wire **Continental Militia** Gen-II), a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted orbital-elites story** culminating in a heroic **"Last Shooting" sacrifice finale**.
+Twenty visual concept mockups built across five rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Tactical Frames** (sleek futuristic **Orbital Crown** Gen-IV evolutions sharing the exact chassis DNA of the rusted, salvaged **Continental Militia** Gen-II lineup), a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted orbital-elites story** culminating in a heroic **"Last Shooting" sacrifice finale**.
 
 ## The Pitch at a Glance
 
@@ -13,6 +13,26 @@ Eighteen visual concept mockups built across four rounds of brainstorming: **fas
 
 > [!IMPORTANT]
 > **Why the Portable "Lantern" AI Core unlocks the whole pitch:** Instead of choosing between *"use a mech until it breaks"* and *"build a deep BT-style bond with your AI"*, separating the **soul (the brass Lantern cylinder)** from the **body (any 7m frame on the field)** lets you burn through ten wrecked chassis in a campaign and still make the finale sacrifice hurt.
+
+---
+
+## Round 5: Shared Industrial Chassis DNA & Futuristic Orbital Crown Lineup
+
+- **Direction Lock:** Keeps the grounded Round 4 **Continental Militia** lineup (`18`) as the core chassis DNA and evolves the **Orbital Crown** into sleeker, factory-new aerospace **Gen-IV** versions of those *exact four silhouettes* (no medieval knight flourishes, no vertical face slits).
+
+| [![19 — Orbital Crown Gen-IV futuristic 4-variant lineup](docs/mockups/19_orbital_crown_futuristic_4_variants.jpg)](docs/mockups/19_orbital_crown_futuristic_4_variants.jpg) | [![20 — 1:1 Direct Chassis DNA comparison: Vanguard Mk.IV vs. Minuteman Mk.II](docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg)](docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg) |
+| :---: | :---: |
+| **19 · Orbital Crown Gen-IV (Futuristic 4-Variant Lineup)** | **20 · Same Chassis DNA: Vanguard vs. Minuteman** |
+
+### 19. Orbital Crown Gen-IV Futuristic Lineup *(4 Variants)*
+![19 — Orbital Crown Gen-IV futuristic lineup](docs/mockups/19_orbital_crown_futuristic_4_variants.jpg)
+
+- **`VANGUARD MK.IV`** (Balanced Assault) · **`SPECTRE MK.IV`** (Integrated Thruster Recon) · **`AEGIS MK.IV`** (Composite Shield Breacher) · **`ARBALEST MK.IV`** (Shoulder-Optic Rail-Lance Sniper)
+
+### 20. Same Chassis DNA *(Gen-IV Futuristic vs. Gen-II Salvaged)*
+![20 — Same chassis DNA comparison sheet](docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg)
+
+- Side-by-side proof of the shared **`ARCH-FRAME-7`** skeleton: identical shoulder mounts, hip/knee actuators, helmet jawlines, and sternum core socket—separating orbital wealth from Appalachian field salvage at a single glance.
 
 ---
 
