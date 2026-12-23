@@ -1,6 +1,7 @@
 //! Headless simulation, scene loading, and Pilot tuning for Orbital Rebellion.
 
 pub mod combat;
+pub mod finale;
 pub mod frame;
 pub mod frame_combat;
 pub mod hangar;
@@ -18,6 +19,11 @@ pub mod variants;
 pub use combat::{
     CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
     TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
+};
+pub use finale::{
+    BASTION_PEDESTAL_POS, DEFAULT_HOLDOUT_DURATION_SEC, FinaleConfig, FinaleEvent, FinalePhase,
+    FinaleSnapshot, KNOX_LAST_SHOOTING_BARK, KNOX_THROW_BARK, RUBBLE_SAFETY_POS,
+    SKYWARD_BEAM_HEIGHT_M, SkywardBeamSnapshot,
 };
 pub use frame::{
     ArmRigGeometry, BaseRigLineage, CameraMode, ChassisPowerState, Faction, FrameCameraSnapshot,

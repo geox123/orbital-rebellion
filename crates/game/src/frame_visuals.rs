@@ -23,6 +23,7 @@ pub fn build_frame_visuals(
     hazards: &[SocketSparkSmokeSnapshot],
     variants: &FrameVariantCatalog,
     skip_frame_id: Option<u32>,
+    overloaded_frame_id: Option<u32>,
     time_sec: f32,
 ) {
     frame_draws.clear();
@@ -83,6 +84,26 @@ pub fn build_frame_visuals(
                 tilt_rot,
                 Vec3::new(0.46, 0.24, 0.14),
                 chassis_style.accent_tint,
+            );
+        }
+        if overloaded_frame_id == Some(combat.frame_id) {
+            // Blazing golden-blue overloaded chest Lantern Core corona during Last Shooting.
+            let pulse = 1.0 + (time_sec * 18.0).sin() * 0.22;
+            append_oriented_box(
+                outlined_verts,
+                outlined_indices,
+                combat.position + tilt_rot * Vec3::new(0.0, 4.10, -0.88),
+                tilt_rot,
+                Vec3::new(0.88 * pulse, 0.88 * pulse, 0.42 * pulse),
+                [0.62, 0.90, 1.0, 1.0],
+            );
+            append_oriented_box(
+                outlined_verts,
+                outlined_indices,
+                combat.position + tilt_rot * Vec3::new(0.0, 4.10, -0.96),
+                tilt_rot,
+                Vec3::new(0.52 * pulse, 0.52 * pulse, 0.28 * pulse),
+                [1.0, 0.88, 0.36, 1.0],
             );
         }
 

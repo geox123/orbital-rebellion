@@ -112,5 +112,34 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
         sky = vec3<f32>(0.24, 0.25, 0.32);
     }
 
+    // Coastal Star-Fort climax storm sky + descending Orbital Crown flagship reactor overhead.
+    let storm_factor = clamp(frame.fog_color.w, 0.0, 2.0);
+    if (storm_factor > 0.01) {
+        let storm_t = clamp(storm_factor, 0.0, 1.0);
+        let flash = max(storm_factor - 1.15, 0.0);
+        let lightning = pow(max(sin(time * 3.7) * sin(time * 9.3), 0.0), 16.0) * 0.55;
+        let storm_zenith = vec3<f32>(0.05, 0.07, 0.12);
+        let storm_horizon = vec3<f32>(0.32, 0.14, 0.09);
+        var storm_sky = mix(storm_zenith, storm_horizon, pow(1.0 - clamp(elev, 0.0, 1.0), 2.0));
+        storm_sky += vec3<f32>(0.55, 0.70, 0.95) * lightning;
+
+        // Colossal descending Orbital Crown flagship dreadnought hull overhead.
+        if (dir.y > 0.52) {
+            let hull_mask = smoothstep(0.52, 0.62, dir.y);
+            let radial = length(dir.xz);
+            let rib = smoothstep(0.75, 0.96, abs(sin(atan2(dir.x, dir.z) * 14.0)));
+            let hull_col = mix(vec3<f32>(0.08, 0.09, 0.12), vec3<f32>(0.28, 0.24, 0.18), rib * 0.55);
+            storm_sky = mix(storm_sky, hull_col, hull_mask * 0.92);
+
+            // Exposed blazing golden-crimson ventral reactor core directly at zenith (dir.y -> 1.0).
+            let core_glow = exp(-pow(radial / 0.16, 2.0));
+            let core_hot = exp(-pow(radial / 0.055, 2.0));
+            let reactor_tint = mix(vec3<f32>(1.0, 0.36, 0.18), vec3<f32>(1.0, 0.92, 0.64), core_hot);
+            let impact_boost = mix(reactor_tint, vec3<f32>(0.65, 0.88, 1.0), clamp(flash * 0.8, 0.0, 0.7));
+            storm_sky += impact_boost * (core_glow * 1.15 + flash * 1.8 * core_glow);
+        }
+        sky = mix(sky, storm_sky, storm_t);
+    }
+
     return vec4<f32>(sky, 1.0);
 }

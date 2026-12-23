@@ -94,6 +94,35 @@ pub fn append_remote_pilots(out: &mut DynamicMeshes, poses: &[(Vec3, f32)]) {
     }
 }
 
+/// Appends the colossal vertical golden-blue Rail-Musket pillar beam for the Star-Fort finale.
+pub fn append_skyward_rail_beam(
+    out: &mut DynamicMeshes,
+    beam: orbital_rebellion_engine::SkywardBeamSnapshot,
+    time_sec: f32,
+) {
+    let center = (beam.origin + beam.apex) * 0.5;
+    let half_h = (beam.apex.y - beam.origin.y).abs() * 0.5;
+    let pulse = 1.0 + (time_sec * 24.0).sin() * 0.14;
+    // Outer golden sheath
+    append_oriented_box(
+        &mut out.tracer_verts,
+        &mut out.tracer_indices,
+        center,
+        Quat::IDENTITY,
+        Vec3::new(1.55 * pulse, half_h, 1.55 * pulse),
+        [0.98, 0.78, 0.28, 0.85],
+    );
+    // Inner blazing cyan-white core
+    append_oriented_box(
+        &mut out.tracer_verts,
+        &mut out.tracer_indices,
+        center,
+        Quat::IDENTITY,
+        Vec3::new(0.72 * pulse, half_h, 0.72 * pulse),
+        [0.62, 0.92, 1.0, 1.0],
+    );
+}
+
 pub struct ViewmodelState<'a> {
     pub camera: CameraView,
     pub weapon: WeaponState,

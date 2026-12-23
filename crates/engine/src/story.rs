@@ -43,6 +43,7 @@ impl StoryStage {
         match self {
             Self::Mission1FoundryAwakening => Some(DeploymentSector::Courtyard),
             Self::Mission2ConcordDefense => Some(DeploymentSector::ConcordValley),
+            Self::Mission3CoastalStarFort => Some(DeploymentSector::CoastalStarFort),
             _ => None,
         }
     }

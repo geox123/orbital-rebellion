@@ -86,15 +86,17 @@ pub enum DeploymentSector {
     #[default]
     Courtyard,
     ConcordValley,
+    CoastalStarFort,
 }
 
 impl DeploymentSector {
-    pub const ALL: [Self; 2] = [Self::Courtyard, Self::ConcordValley];
+    pub const ALL: [Self; 3] = [Self::Courtyard, Self::ConcordValley, Self::CoastalStarFort];
 
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Courtyard => "COLONIAL COURTYARD",
             Self::ConcordValley => "CONCORD VALLEY",
+            Self::CoastalStarFort => "COASTAL STAR-FORT",
         }
     }
 }

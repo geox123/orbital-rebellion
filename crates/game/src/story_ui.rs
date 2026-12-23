@@ -29,6 +29,58 @@ pub fn draw_overdrive_gauge(ctx: &egui::Context, od: ReactorOverdriveState) {
         });
 }
 
+/// Renders the Coastal Star-Fort finale subtitle banner and End-Credits completion screen.
+pub fn draw_finale_overlay(
+    ctx: &egui::Context,
+    finale: &orbital_rebellion_engine::FinaleSnapshot,
+    subtitle: Option<&str>,
+) {
+    if let Some(line) = subtitle {
+        egui::Area::new(egui::Id::unique("finale_subtitle"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -128.0])
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(12, 16, 26, 232))
+                    .stroke(egui::Stroke::new(
+                        1.5,
+                        egui::Color32::from_rgb(248, 212, 118),
+                    ))
+                    .corner_radius(5.0)
+                    .inner_margin(egui::Margin::symmetric(18, 10))
+                    .show(ui, |ui| {
+                        ui.colored_label(egui::Color32::from_rgb(252, 228, 152), line);
+                    });
+            });
+    }
+    if matches!(finale.phase, orbital_rebellion_engine::FinalePhase::EndCredits { .. }) {
+        egui::Area::new(egui::Id::unique("finale_end_credits"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(10, 12, 20, 238))
+                    .stroke(egui::Stroke::new(
+                        2.0,
+                        egui::Color32::from_rgb(132, 206, 250),
+                    ))
+                    .corner_radius(6.0)
+                    .inner_margin(egui::Margin::symmetric(34, 24))
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.heading(
+                                egui::RichText::new("ORBITAL REBELLION")
+                                    .color(egui::Color32::from_rgb(248, 214, 122)),
+                            );
+                            ui.label("THE SKY BELONGS TO ALL OF US");
+                            ui.separator();
+                            ui.label("IN MEMORY OF KNOX — LANTERN CORE 01");
+                            ui.label("LIBERTY PROTOTYPE XF-01 — COASTAL STAR-FORT");
+                            ui.small("THANK YOU FOR PLAYING");
+                        });
+                    });
+            });
+    }
+}
+
 /// Renders the Solo Story Mode HUD card, Knox bond dialogue, and Mission Failed retry overlay.
 pub fn draw_story_hud(ctx: &egui::Context, campaign: &StoryCampaignState) -> StoryUiResult {
     let mut res = StoryUiResult::default();

@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use audio::KnoxRadioAudio;
 use combat_visuals::{
-    DynamicMeshes, ViewmodelState, append_infantry_bots, append_remote_pilots, build_combat_visuals,
+    DynamicMeshes, ViewmodelState, append_infantry_bots, append_remote_pilots,
+    append_skyward_rail_beam, build_combat_visuals,
 };
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
@@ -25,12 +26,13 @@ use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, BarnHangarProfile, CameraMode, ChassisPowerState,
     ClientConnectionState, ClientNetSession, ClientSessionCore, CombatEvent, DeploymentSector,
     DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction,
-    FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype,
-    FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation, HostNetSession,
-    HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture,
-    KnoxSnapshot, LimbSocket, MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput, PilotSnapshot,
-    PilotTuning, PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent,
-    StoryCampaignState, StoryEvent, TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
+    FinaleConfig, FinaleEvent, FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind,
+    FramePrototype, FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation,
+    HostNetSession, HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent,
+    KnoxPosture, KnoxSnapshot, LimbSocket, MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput,
+    PilotSnapshot, PilotTuning, PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig,
+    SkirmishEvent, StoryCampaignState, StoryEvent, TacticalCommand, TraversalState, WeaponCatalog,
+    WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -62,6 +64,9 @@ struct AssetPaths {
     concord_pilot_nav: PathBuf,
     concord_frame_nav: PathBuf,
     barn_hangar_scene: PathBuf,
+    star_fort_scene: PathBuf,
+    star_fort_pilot_nav: PathBuf,
+    star_fort_frame_nav: PathBuf,
     hangar_save_file: PathBuf,
     story_save_file: PathBuf,
     minuteman_model: PathBuf,
@@ -91,6 +96,9 @@ impl AssetPaths {
             concord_pilot_nav: root.join("assets/nav/concord_valley_pilot.nav"),
             concord_frame_nav: root.join("assets/nav/concord_valley_frame.nav"),
             barn_hangar_scene: root.join("assets/scenes/barn_hangar.glb"),
+            star_fort_scene: root.join("assets/scenes/coastal_star_fort.glb"),
+            star_fort_pilot_nav: root.join("assets/nav/coastal_star_fort_pilot.nav"),
+            star_fort_frame_nav: root.join("assets/nav/coastal_star_fort_frame.nav"),
             hangar_save_file: root.join("saves/barn_hangar_profile.ron"),
             story_save_file: root.join("saves/story_campaign.ron"),
             minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
@@ -108,6 +116,10 @@ impl AssetPaths {
                 Some((&self.concord_pilot_nav, &self.concord_frame_nav)),
             ),
             ActiveSector::BarnHangar => (&self.barn_hangar_scene, None),
+            ActiveSector::CoastalStarFort => (
+                &self.star_fort_scene,
+                Some((&self.star_fort_pilot_nav, &self.star_fort_frame_nav)),
+            ),
         }
     }
 }
@@ -123,6 +135,7 @@ enum ActiveSector {
     Courtyard,
     ConcordValley,
     BarnHangar,
+    CoastalStarFort,
 }
 
 enum GameNetRuntime {
@@ -371,6 +384,7 @@ struct AppState {
     game_mode: GameMode,
     story_campaign: Option<StoryCampaignState>,
     overdrive_queued: bool,
+    finale_subtitle: Option<String>,
 }
 
 struct App {
@@ -412,6 +426,7 @@ impl ApplicationHandler for App {
             ActiveSector::Courtyard => "Orbital Rebellion — Colonial Courtyard Slice",
             ActiveSector::ConcordValley => "Orbital Rebellion — Concord Valley Skirmish (24v24)",
             ActiveSector::BarnHangar => "Orbital Rebellion — Barn Hangar Foundry Refit",
+            ActiveSector::CoastalStarFort => "Orbital Rebellion — Coastal Star-Fort Climax",
         };
         let attrs = Window::default_attributes()
             .with_title(title)
@@ -560,6 +575,15 @@ impl ApplicationHandler for App {
         if self.sector == ActiveSector::ConcordValley {
             sim.enable_skirmish(&scene, SkirmishConfig::default());
         }
+        if self.sector == ActiveSector::CoastalStarFort
+            && let Some(proto_id) = sim
+                .frames()
+                .iter()
+                .find(|f| f.kind == FrameModelKind::Prototype)
+                .map(|f| f.id)
+        {
+            sim.enable_star_fort_finale(proto_id, FinaleConfig::default());
+        }
         let knox_audio = KnoxRadioAudio::new();
         let prev_snap = sim.snapshot();
         let prev_frames = sim.frames();
@@ -639,6 +663,7 @@ impl ApplicationHandler for App {
             game_mode: self.game_mode,
             story_campaign,
             overdrive_queued: false,
+            finale_subtitle: None,
         });
     }
 
@@ -1042,6 +1067,24 @@ impl ApplicationHandler for App {
                             state.toast = Some((reason, Instant::now()));
                         }
                     }
+                    for f_ev in state.sim.drain_finale_events() {
+                        match f_ev {
+                            FinaleEvent::KnoxSubtitle { text } => {
+                                state.finale_subtitle = Some(text);
+                            }
+                            FinaleEvent::FinaleCompleted => {
+                                state.finale_subtitle = None;
+                                if let Some(ref mut camp) = state.story_campaign {
+                                    let _ = camp.advance_stage();
+                                    let _ = camp.save_ron(&self.paths.story_save_file);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(fin) = state.sim.finale_snapshot() {
+                        state.knox_audio.set_music_intensity(1.0, if fin.credits_complete { 0.25 } else { 1.0 });
+                    }
                     state.knox_posture_queued = None;
                     state.cycle_knox_posture_queued = false;
                     state.overdrive_queued = false;
@@ -1247,6 +1290,10 @@ impl ApplicationHandler for App {
                     &frames,
                     skip_frame_id,
                 );
+                let finale_snap = active_sim.finale_snapshot();
+                let overloaded_frame_id = finale_snap
+                    .filter(|f| f.core_overloaded)
+                    .map(|f| f.prototype_frame_id);
                 build_frame_visuals(
                     &mut state.frame_draws,
                     &mut state.dynamic_meshes.outlined_verts,
@@ -1258,8 +1305,16 @@ impl ApplicationHandler for App {
                     &hazards,
                     state.sim.frame_variants(),
                     skip_frame_id,
+                    overloaded_frame_id,
                     time_sec,
                 );
+                if let Some(ref fin) = finale_snap
+                    && let Some(beam) = fin.active_skyward_beam
+                {
+                    append_skyward_rail_beam(&mut state.dynamic_meshes, beam, time_sec);
+                }
+                let storm_flagship_factor =
+                    finale_snap.map_or(0.0, |f| f.storm_flagship_factor);
                 let mut skirmish_snap = active_sim.skirmish_snapshot();
                 if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
                     && let Some(net_snap) = &c_core.latest_snapshot
@@ -1487,6 +1542,13 @@ impl ApplicationHandler for App {
                             state.sim.frame_tuning(),
                         );
                     }
+                    if let Some(ref fin) = finale_snap {
+                        story_ui::draw_finale_overlay(
+                            ui.ctx(),
+                            fin,
+                            state.finale_subtitle.as_deref(),
+                        );
+                    }
                     if let Some(ref badge) = net_hud_badge {
                         egui::Area::new(egui::Id::unique("net_status_badge"))
                             .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
@@ -1616,6 +1678,7 @@ impl ApplicationHandler for App {
                     time_sec,
                     frame_draws: &state.frame_draws,
                     cockpit_overlay,
+                    storm_flagship_factor,
                     egui_output,
                     egui_ctx: &state.egui_ctx,
                     pixels_per_point: ppp,
@@ -2526,6 +2589,7 @@ fn deploy_sector_from_hangar(
     let next_sector = match target {
         DeploymentSector::Courtyard => ActiveSector::Courtyard,
         DeploymentSector::ConcordValley => ActiveSector::ConcordValley,
+        DeploymentSector::CoastalStarFort => ActiveSector::CoastalStarFort,
     };
     let (scene_path, nav_paths) = paths.sector_paths(next_sector);
     let scene = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
@@ -2543,6 +2607,15 @@ fn deploy_sector_from_hangar(
     }
     if next_sector == ActiveSector::ConcordValley {
         sim.enable_skirmish(&scene, SkirmishConfig::default());
+    }
+    if next_sector == ActiveSector::CoastalStarFort
+        && let Some(proto_id) = sim
+            .frames()
+            .iter()
+            .find(|f| f.kind == FrameModelKind::Prototype)
+            .map(|f| f.id)
+    {
+        sim.enable_star_fort_finale(proto_id, FinaleConfig::default());
     }
     let active_profile = state
         .story_campaign
@@ -2592,6 +2665,7 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMo
                     sector = Some(match val.as_str() {
                         "concord_valley" | "concord" => ActiveSector::ConcordValley,
                         "barn_hangar" | "hangar" => ActiveSector::BarnHangar,
+                        "star_fort" | "coastal_star_fort" => ActiveSector::CoastalStarFort,
                         _ => ActiveSector::Courtyard,
                     });
                 }

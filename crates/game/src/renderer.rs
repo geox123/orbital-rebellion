@@ -46,6 +46,7 @@ pub struct RenderFrameParams<'a> {
     pub time_sec: f32,
     pub frame_draws: &'a [FrameDrawCall],
     pub cockpit_overlay: Option<CockpitOverlayState>,
+    pub storm_flagship_factor: f32,
     pub egui_output: egui::FullOutput,
     pub egui_ctx: &'a egui::Context,
     pub pixels_per_point: f32,
@@ -85,13 +86,20 @@ struct FramePrototypeGpuMeshes {
     parts: [FrameGpuMesh; 8],
 }
 
-fn pack_uniforms(view_proj: Mat4, eye: Vec3, time_sec: f32) -> FrameUniforms {
+fn pack_uniforms(view_proj: Mat4, eye: Vec3, time_sec: f32, storm_flagship_factor: f32) -> FrameUniforms {
+    let t = storm_flagship_factor.clamp(0.0, 1.0);
+    let fog = [
+        FOG_COLOR[0] * (1.0 - t) + 0.14 * t,
+        FOG_COLOR[1] * (1.0 - t) + 0.16 * t,
+        FOG_COLOR[2] * (1.0 - t) + 0.22 * t,
+        storm_flagship_factor,
+    ];
     FrameUniforms {
         view_proj: view_proj.to_cols_array_2d(),
         inv_view_proj: view_proj.inverse().to_cols_array_2d(),
         camera_pos_time: [eye.x, eye.y, eye.z, time_sec],
         sun_dir_outline: [SUN_DIR[0], SUN_DIR[1], SUN_DIR[2], OUTLINE_WIDTH],
-        fog_color: [FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 0.0],
+        fog_color: fog,
     }
 }
 
@@ -253,7 +261,7 @@ impl GpuRenderer {
 
         let depth_view = create_depth_view(&device, width, height);
 
-        let initial_uniforms = pack_uniforms(Mat4::IDENTITY, Vec3::ZERO, 0.0);
+        let initial_uniforms = pack_uniforms(Mat4::IDENTITY, Vec3::ZERO, 0.0, 0.0);
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("frame_uniforms"),
             contents: bytemuck::bytes_of(&initial_uniforms),
@@ -468,7 +476,7 @@ impl GpuRenderer {
         let (sin_p, cos_p) = camera.pitch.sin_cos();
         let forward = Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p).normalize_or(Vec3::NEG_Z);
         let view = glam::camera::rh::view::look_to_mat4(camera.eye, forward, Vec3::Y);
-        let uniforms = pack_uniforms(proj * view, camera.eye, time_sec);
+        let uniforms = pack_uniforms(proj * view, camera.eye, time_sec, 0.0);
         self.queue
             .write_buffer(&self.pip_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
@@ -664,9 +672,10 @@ impl GpuRenderer {
             egui_output,
             egui_ctx,
             pixels_per_point,
+            storm_flagship_factor,
         } = params;
         let view_proj = self.view_proj_matrix(camera);
-        let uniforms = pack_uniforms(view_proj, camera.eye, time_sec);
+        let uniforms = pack_uniforms(view_proj, camera.eye, time_sec, storm_flagship_factor);
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 

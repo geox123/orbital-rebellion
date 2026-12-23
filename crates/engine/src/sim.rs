@@ -154,6 +154,8 @@ pub struct HeadlessSimulation {
     story_irreplaceable_frame_id: Option<u32>,
     finale_sacrifice_protected: bool,
     story_events: Vec<crate::story::StoryEvent>,
+    finale: Option<crate::finale::StarFortFinaleDirector>,
+    finale_events: Vec<crate::finale::FinaleEvent>,
     weapons: WeaponCatalog,
     controller: KinematicCharacterController,
     frame_controller: KinematicCharacterController,
@@ -293,6 +295,8 @@ impl HeadlessSimulation {
             story_irreplaceable_frame_id: None,
             finale_sacrifice_protected: false,
             story_events: Vec::new(),
+            finale: None,
+            finale_events: Vec::new(),
             weapons,
             controller,
             frame_controller,
@@ -459,6 +463,100 @@ impl HeadlessSimulation {
 
     pub fn drain_story_events(&mut self) -> Vec<crate::story::StoryEvent> {
         std::mem::take(&mut self.story_events)
+    }
+
+    pub fn enable_star_fort_finale(
+        &mut self,
+        proto_frame_id: u32,
+        config: crate::finale::FinaleConfig,
+    ) {
+        self.story_irreplaceable_frame_id = Some(proto_frame_id);
+        self.finale_sacrifice_protected = false;
+        self.finale = Some(crate::finale::StarFortFinaleDirector::new(
+            proto_frame_id,
+            config,
+        ));
+    }
+
+    pub fn finale_snapshot(&self) -> Option<crate::finale::FinaleSnapshot> {
+        self.finale.as_ref().map(|d| d.snapshot())
+    }
+
+    pub fn drain_finale_events(&mut self) -> Vec<crate::finale::FinaleEvent> {
+        std::mem::take(&mut self.finale_events)
+    }
+
+    fn step_finale(&mut self, dt: f32) {
+        let Some(mut director) = self.finale.take() else {
+            return;
+        };
+        let fid = director.prototype_frame_id;
+        let actions = director.advance(dt, &mut self.finale_events);
+        if actions.protect_sacrifice {
+            self.finale_sacrifice_protected = true;
+        }
+        if let Some(landing) = actions.launch_pilot_to {
+            if let Ok(mut pilot) = self.ecs.get::<&mut PilotComponent>(self.pilot_entity) {
+                pilot.active_frame_id = None;
+                pilot.feet_pos = landing;
+                pilot.velocity = Vec3::new(0.0, 6.5, 4.5);
+                pilot.grounded = false;
+                pilot.traversal = TraversalState::Airborne;
+            }
+            if let Some(frame) = self.frames.iter_mut().find(|f| f.id == fid) {
+                frame.occupied_by_pilot = false;
+                frame.position = crate::finale::BASTION_PEDESTAL_POS;
+                frame.yaw = 0.0;
+            }
+            self.knox.transition_to_carried(LanternCoreId(1));
+            self.emit_knox_bark(KnoxBarkTrigger::ChassisDestroyedRecall);
+        }
+        if actions.detach_head_and_left_arm
+            && let Some(idx) = self.frames.iter().position(|f| f.id == fid)
+        {
+            for sock in [LimbSocket::Head, LimbSocket::LeftArm] {
+                if !self.frame_combats[idx].limb(sock).severed {
+                    self.damage_frame_limb(fid, sock, 9999.0);
+                }
+            }
+        }
+        if actions.lock_right_arm_vertical
+            && let Some(idx) = self.frames.iter().position(|f| f.id == fid)
+        {
+            let combat = &mut self.frame_combats[idx];
+            let dims = FrameRigDimensions::for_kind(combat.kind);
+            let right_dims = FrameRigDimensions::for_kind(combat.limb(LimbSocket::RightArm).origin_kind);
+            let tilt_rot = combat.tilt_rotation();
+            let shoulder = combat.position + tilt_rot * dims.right_shoulder;
+            let l1 = right_dims.upper_arm_len(ArmSide::Right);
+            let l2 = right_dims.forearm_len(ArmSide::Right);
+            let target = shoulder + Vec3::Y * ((l1 + l2) * 0.96);
+            let (elbow, wrist) = solve_two_bone_ik(shoulder, target, Vec3::NEG_Z * 0.25 + Vec3::X * 0.25, l1, l2);
+            combat.smoothed_aim_dir = Vec3::Y;
+            combat.right_arm_pose = ArmPoseSnapshot {
+                shoulder,
+                elbow,
+                wrist,
+                aim_dir: Vec3::Y,
+            };
+        }
+        if actions.fire_skyward_beam
+            && let Some(idx) = self.frames.iter().position(|f| f.id == fid)
+        {
+            let origin = self.frame_combats[idx].right_arm_pose.wrist;
+            let apex = origin + Vec3::Y * crate::finale::SKYWARD_BEAM_HEIGHT_M;
+            director.active_skyward_beam = Some(crate::finale::SkywardBeamSnapshot {
+                origin,
+                apex,
+                intensity: 1.0,
+            });
+            self.finale_events.push(crate::finale::FinaleEvent::LastShootingFired {
+                frame_id: fid,
+                origin,
+                apex,
+            });
+        }
+        self.finale = Some(director);
     }
 
     pub fn set_nav_maps(&mut self, nav: DualScaleNavMaps) {
@@ -1797,6 +1895,7 @@ impl HeadlessSimulation {
                 .ecs
                 .get::<&mut PilotComponent>(self.pilot_entity)
                 .expect("pilot entity exists") = pilot;
+            self.step_finale(dt);
             self.tick += 1;
             return;
         }
@@ -1815,6 +1914,7 @@ impl HeadlessSimulation {
         self.step_unoccupied_frames(dt);
         self.step_knox_autonomous(pilot.feet_pos, pilot.grounded, dt);
         self.step_skirmish(pilot.feet_pos, dt);
+        self.step_finale(dt);
 
         // Handle Lantern Core extraction or Frame embark before weapon pickup if closer/no pickup.
         if input.extract_core
