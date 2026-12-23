@@ -31,15 +31,19 @@ struct ToonOut {
     @location(2) base_color: vec4<f32>,
 };
 
-@vertex
-fn vs_toon(in: VertexIn) -> ToonOut {
-    var out: ToonOut;
-    let world_pos = object.model * vec4<f32>(in.position, 1.0);
-    let normal_mat = mat3x3<f32>(
+fn object_normal_mat() -> mat3x3<f32> {
+    return mat3x3<f32>(
         object.model[0].xyz,
         object.model[1].xyz,
         object.model[2].xyz,
     );
+}
+
+@vertex
+fn vs_toon(in: VertexIn) -> ToonOut {
+    var out: ToonOut;
+    let world_pos = object.model * vec4<f32>(in.position, 1.0);
+    let normal_mat = object_normal_mat();
     out.clip_pos = frame.view_proj * world_pos;
     out.world_pos = world_pos.xyz;
     out.world_normal = normalize(normal_mat * in.normal);
@@ -87,11 +91,7 @@ fn fs_toon(in: ToonOut) -> @location(0) vec4<f32> {
 fn vs_outline(in: VertexIn) -> @builtin(position) vec4<f32> {
     let base_width = frame.sun_dir_outline.w;
     let world_pos = object.model * vec4<f32>(in.position, 1.0);
-    let normal_mat = mat3x3<f32>(
-        object.model[0].xyz,
-        object.model[1].xyz,
-        object.model[2].xyz,
-    );
+    let normal_mat = object_normal_mat();
     let dist = length(frame.camera_pos_time.xyz - world_pos.xyz);
     // Distance-scaled extrusion using averaged corner normals so hard-edged boxes stay watertight.
     let extrude = clamp(base_width * (0.65 + dist * 0.032), 0.012, 0.075);

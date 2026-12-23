@@ -306,7 +306,7 @@ fn powered_frame_walks_boost_dashes_thruster_hops_and_ejects_pilot_upward() {
         "expected thruster hop to lift Frame >1.0m: pre={pre_hop_y}, peak={peak_y}"
     );
 
-    // 4. Eject launches Pilot upward clear of the 7m Chassis.
+    // 4. Eject mid-hop launches Pilot upward clear of the 7m Chassis AND Frame settles back to ground.
     let frame_before_eject = sim.active_frame().unwrap().position;
     let _ = sim.drain_frame_events();
     sim.step(
@@ -332,6 +332,34 @@ fn powered_frame_walks_boost_dashes_thruster_hops_and_ejects_pilot_upward() {
         sim.drain_frame_events()
             .iter()
             .any(|e| matches!(e, FrameEvent::PilotEjected { frame_id: id, .. } if *id == frame_id))
+    );
+    // [V] while on foot must NOT toggle camera_mode.
+    let cam_before = sim.snapshot().camera_mode;
+    sim.step(
+        PilotInput {
+            toggle_camera: true,
+            ..PilotInput::default()
+        },
+        FIXED_DT,
+    );
+    assert_eq!(sim.snapshot().camera_mode, cam_before);
+    // Unoccupied Frame settles cleanly back to courtyard floor.
+    for _ in 0..90 {
+        sim.step(PilotInput::default(), FIXED_DT);
+    }
+    let settled_frame = sim.frames().into_iter().find(|f| f.id == frame_id).unwrap();
+    assert!(
+        settled_frame.grounded && settled_frame.position.y < 0.25,
+        "expected ejected Frame to land cleanly, got y={} grounded={}",
+        settled_frame.position.y,
+        settled_frame.grounded
+    );
+    // Reloading scene while Core is docked in an unoccupied Frame returns the Core to the Pilot.
+    let scene = SectorScene::load_glb(repo_path("assets/scenes/colonial_courtyard.glb")).unwrap();
+    sim.reload_scene(&scene);
+    assert!(
+        sim.snapshot().has_lantern_core,
+        "reload_scene must return docked Lantern Core from unoccupied Frame to Pilot"
     );
 }
 
@@ -369,23 +397,44 @@ fn camera_v_toggle_clamps_3p_chase_ignores_infantry_converges_aim_and_tracks_hul
         clamped_cam.position.z
     );
 
-    // Open courtyard with TargetDummy_WellNorth directly in front: 3P camera must NOT clamp on Infantry/dummy.
+    // Open courtyard with TargetDummy_WellNorth directly along the rear 3P chase boom (behind Frame).
     let north_dummy = sim
         .dummies()
         .into_iter()
         .find(|d| d.name == "TargetDummy_WellNorth")
         .unwrap();
-    sim.set_frame_pose(frame_id, north_dummy.position + Vec3::new(0.0, 0.0, 12.0), 0.0);
+    sim.set_frame_pose(frame_id, north_dummy.position + Vec3::new(2.2, 0.0, -4.0), 0.0);
     let open_cam = sim
         .compute_frame_camera(frame_id, 0.0, -0.1, CameraMode::ThirdPersonChase)
         .unwrap();
     assert!(
         !open_cam.clamped,
-        "expected 3P chase camera to ignore Infantry/target dummies in open courtyard"
+        "expected 3P chase camera to ignore Infantry/target dummies directly in the rear chase boom"
     );
-    let to_aim = (open_cam.aim_point - open_cam.weapon_muzzle).normalize();
+
+    // Frame parked right beside WallEast (x = +20.0): shoulder offset (+2.2m right) must clamp inside wall.
+    sim.set_frame_pose(frame_id, Vec3::new(18.9, 0.05, 8.0), 0.0);
+    let shoulder_cam = sim
+        .compute_frame_camera(frame_id, 0.0, 0.0, CameraMode::ThirdPersonChase)
+        .unwrap();
     assert!(
-        open_cam.weapon_aim_dir.dot(to_aim) > 0.999,
+        shoulder_cam.clamped,
+        "expected right-shoulder offset sweep to clamp against WallEast"
+    );
+    assert!(
+        shoulder_cam.position.x < 20.0,
+        "expected clamped shoulder camera inside WallEast (x<20.0), got {}",
+        shoulder_cam.position.x
+    );
+
+    // Open-sky aim convergence check.
+    sim.set_frame_pose(frame_id, Vec3::new(-4.0, 0.05, 4.0), 0.0);
+    let aim_cam = sim
+        .compute_frame_camera(frame_id, 0.0, -0.08, CameraMode::ThirdPersonChase)
+        .unwrap();
+    let to_aim = (aim_cam.aim_point - aim_cam.weapon_muzzle).normalize();
+    assert!(
+        aim_cam.weapon_aim_dir.dot(to_aim) > 0.999,
         "expected weapon muzzle aim line to converge on center-reticle aim_point"
     );
 

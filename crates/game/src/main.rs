@@ -56,8 +56,8 @@ impl AssetPaths {
             frame_tuning: root.join("assets/tuning/frame.ron"),
             weapons_tuning: root.join("assets/tuning/weapons.ron"),
             courtyard_scene: root.join("assets/scenes/colonial_courtyard.glb"),
-            minuteman_model: root.join("assets/models/minuteman_7m_rigged.glb"),
-            royal_dragoon_model: root.join("assets/models/royal_dragoon_7m_rigged.glb"),
+            minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
+            royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
         }
     }
 }
@@ -91,6 +91,7 @@ struct AppState {
     cam_blend: Option<(CameraView, f32)>,
 
     prev_snap: PilotSnapshot,
+    prev_frames: Vec<FrameSnapshot>,
     accumulator: f32,
     last_frame: Instant,
     start_time: Instant,
@@ -215,6 +216,7 @@ impl ApplicationHandler for App {
 
         let sim = HeadlessSimulation::with_catalogs(&scene, tuning, weapons, frame_tuning);
         let prev_snap = sim.snapshot();
+        let prev_frames = sim.frames();
         let initial_cam = CameraView {
             eye: prev_snap.eye_position,
             yaw: prev_snap.yaw,
@@ -256,6 +258,7 @@ impl ApplicationHandler for App {
             last_rendered_cam: initial_cam,
             cam_blend: None,
             prev_snap,
+            prev_frames,
             accumulator: 0.0,
             last_frame: Instant::now(),
             start_time: Instant::now(),
@@ -325,13 +328,14 @@ impl ApplicationHandler for App {
                                 state.toggle_camera_queued = true;
                             } else if code == KeyCode::KeyG && !event.repeat {
                                 state.extract_core_queued = true;
-                            } else if code == KeyCode::KeyK && !event.repeat {
+                            } else if cfg!(debug_assertions) && code == KeyCode::KeyK && !event.repeat {
                                 if let Some(active) = state.sim.active_frame() {
                                     state.sim.damage_frame(active.id, 80.0);
                                 }
                             } else if code == KeyCode::Backspace && !event.repeat {
                                 state.sim.respawn_pilot();
                                 state.prev_snap = state.sim.snapshot();
+                                state.prev_frames = state.sim.frames();
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
                                     sky_shader: true,
@@ -371,6 +375,7 @@ impl ApplicationHandler for App {
                 state.accumulator += dt;
                 while state.accumulator >= FIXED_DT {
                     state.prev_snap = state.sim.snapshot();
+                    state.prev_frames = state.sim.frames();
                     let input = build_pilot_input(state);
                     state.sim.step(input, FIXED_DT);
                     for ev in state.sim.drain_events() {
@@ -457,11 +462,25 @@ impl ApplicationHandler for App {
                 let pitch = (base_pitch + recoil_pitch).clamp(-1.54, 1.54);
                 let roll = state.prev_snap.roll + (curr.roll - state.prev_snap.roll) * alpha;
 
-                let active_frame = state.sim.active_frame();
+                let raw_frames = state.sim.frames();
+                let frames: Vec<FrameSnapshot> = raw_frames
+                    .iter()
+                    .map(|f| {
+                        let mut interp = *f;
+                        if let Some(prev) = state.prev_frames.iter().find(|pf| pf.id == f.id) {
+                            interp.position = prev.position.lerp(f.position, alpha);
+                            interp.yaw = lerp_angle(prev.yaw, f.yaw, alpha);
+                        }
+                        interp
+                    })
+                    .collect();
+                let active_frame = curr
+                    .active_frame_id
+                    .and_then(|id| frames.iter().find(|f| f.id == id).copied());
                 let target_camera = if let Some(frame) = active_frame {
                     let eye = state
                         .sim
-                        .compute_frame_camera(frame.id, yaw, pitch, curr.camera_mode)
+                        .compute_frame_camera_at(frame.position, yaw, pitch, curr.camera_mode)
                         .map(|c| c.position)
                         .unwrap_or(frame.position + Vec3::Y * 5.45);
                     CameraView {
@@ -485,24 +504,27 @@ impl ApplicationHandler for App {
                     state.last_cam_key = cam_key;
                     state.cam_blend = Some((state.last_rendered_cam, 0.0));
                 }
-                let camera = if let Some((from, mut elapsed)) = state.cam_blend {
+                let (camera, blend_t) = if let Some((from, mut elapsed)) = state.cam_blend {
                     elapsed += dt;
                     let t = (elapsed / CAMERA_BLEND_SEC).clamp(0.0, 1.0);
                     let s = t * t * (3.0 - 2.0 * t);
                     if t >= 1.0 {
                         state.cam_blend = None;
-                        target_camera
+                        (target_camera, 1.0)
                     } else {
                         state.cam_blend = Some((from, elapsed));
-                        CameraView {
-                            eye: from.eye.lerp(target_camera.eye, s),
-                            yaw: lerp_angle(from.yaw, target_camera.yaw, s),
-                            pitch: from.pitch + (target_camera.pitch - from.pitch) * s,
-                            roll: from.roll + (target_camera.roll - from.roll) * s,
-                        }
+                        (
+                            CameraView {
+                                eye: from.eye.lerp(target_camera.eye, s),
+                                yaw: lerp_angle(from.yaw, target_camera.yaw, s),
+                                pitch: from.pitch + (target_camera.pitch - from.pitch) * s,
+                                roll: from.roll + (target_camera.roll - from.roll) * s,
+                            },
+                            t,
+                        )
                     }
                 } else {
-                    target_camera
+                    (target_camera, 1.0)
                 };
                 state.last_rendered_cam = camera;
 
@@ -519,8 +541,10 @@ impl ApplicationHandler for App {
                     state.sim.nearby_weapon_pickup()
                 };
                 let nearby_frame = state.sim.nearby_frame();
-                let frames = state.sim.frames();
-                let skip_frame_id = if curr.camera_mode == CameraMode::FirstPersonCockpit {
+                let show_cockpit = curr.camera_mode == CameraMode::FirstPersonCockpit
+                    && curr.active_frame_id.is_some()
+                    && blend_t >= 0.55;
+                let skip_frame_id = if show_cockpit {
                     curr.active_frame_id
                 } else {
                     None
@@ -540,7 +564,7 @@ impl ApplicationHandler for App {
                         },
                     })
                     .collect();
-                let cockpit_overlay = if curr.camera_mode == CameraMode::FirstPersonCockpit {
+                let cockpit_overlay = if show_cockpit {
                     active_frame.map(|f| CockpitOverlayState {
                         hull_damage_ratio: f.hull_damage_ratio,
                         critical_eject_warning: f.critical_eject_warning,
@@ -797,6 +821,7 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
             Ok(scene) => {
                 state.renderer.upload_scene(&scene);
                 state.sim.reload_scene(&scene);
+                state.prev_frames = state.sim.frames();
                 succeeded.courtyard_scene = true;
                 reloaded.push("colonial_courtyard.glb");
             }
@@ -986,7 +1011,7 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                                 "CD"
                             }
                         ));
-                        let hull_ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
+                        let hull_ratio = (1.0 - frame.hull_damage_ratio).clamp(0.0, 1.0);
                         ui.add(
                             egui::ProgressBar::new(hull_ratio)
                                 .desired_width(185.0)
@@ -1058,36 +1083,55 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(245, 224, 178),
-                        egui::RichText::new(&params.weapon_spec.display_name).strong(),
-                    );
-                    let ammo_color = if snap.weapon.ammo_in_mag == 0 {
-                        egui::Color32::from_rgb(242, 88, 74)
-                    } else {
-                        egui::Color32::from_rgb(252, 246, 232)
-                    };
-                    ui.horizontal(|ui| {
+                    if let Some(_frame) = params.active_frame {
                         ui.colored_label(
-                            ammo_color,
-                            egui::RichText::new(format!("{:02}", snap.weapon.ammo_in_mag))
-                                .size(22.0)
+                            egui::Color32::from_rgb(245, 224, 178),
+                            egui::RichText::new("FRAME RAIL-MUSKET").strong(),
+                        );
+                        let ready = snap.weapon.fire_cooldown <= 0.0;
+                        ui.colored_label(
+                            if ready {
+                                egui::Color32::from_rgb(252, 246, 232)
+                            } else {
+                                egui::Color32::from_rgb(232, 170, 74)
+                            },
+                            egui::RichText::new(if ready { "READY" } else { "CYCLING" })
+                                .size(20.0)
                                 .strong(),
                         );
-                        ui.label(
-                            egui::RichText::new(format!("/ {:03}", snap.weapon.reserve_ammo))
-                                .size(15.0)
-                                .color(egui::Color32::from_rgb(198, 192, 178)),
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(245, 224, 178),
+                            egui::RichText::new(&params.weapon_spec.display_name).strong(),
                         );
-                    });
-                    if snap.weapon.reload_remaining > 0.0 {
-                        let dur = params.weapon_spec.reload_duration.max(0.01);
-                        let progress = (1.0 - snap.weapon.reload_remaining / dur).clamp(0.0, 1.0);
-                        ui.add(
-                            egui::ProgressBar::new(progress)
-                                .desired_width(140.0)
-                                .text("RELOADING"),
-                        );
+                        let ammo_color = if snap.weapon.ammo_in_mag == 0 {
+                            egui::Color32::from_rgb(242, 88, 74)
+                        } else {
+                            egui::Color32::from_rgb(252, 246, 232)
+                        };
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                ammo_color,
+                                egui::RichText::new(format!("{:02}", snap.weapon.ammo_in_mag))
+                                    .size(22.0)
+                                    .strong(),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("/ {:03}", snap.weapon.reserve_ammo))
+                                    .size(15.0)
+                                    .color(egui::Color32::from_rgb(198, 192, 178)),
+                            );
+                        });
+                        if snap.weapon.reload_remaining > 0.0 {
+                            let dur = params.weapon_spec.reload_duration.max(0.01);
+                            let progress =
+                                (1.0 - snap.weapon.reload_remaining / dur).clamp(0.0, 1.0);
+                            ui.add(
+                                egui::ProgressBar::new(progress)
+                                    .desired_width(140.0)
+                                    .text("RELOADING"),
+                            );
+                        }
                     }
                 });
         });
@@ -1148,11 +1192,15 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
         .anchor(egui::Align2::LEFT_BOTTOM, [14.0, -14.0])
         .show(&ctx, |ui| {
             let prompt = if params.active_frame.is_some() {
-                "WASD Walk  ·  Shift Dash  ·  Space Hop  ·  LMB Rail-Musket  ·  V Cam  ·  X Eject  ·  K Hull Dmg (Dbg)  ·  F5 Assets"
+                if cfg!(debug_assertions) {
+                    "WASD Walk  ·  Shift Dash  ·  Space Hop  ·  LMB Rail-Musket  ·  V Cam  ·  X Eject  ·  K Hull Dmg (Dbg)  ·  F5 Assets"
+                } else {
+                    "WASD Walk  ·  Shift Dash  ·  Space Hop  ·  LMB Rail-Musket  ·  V Cam  ·  X Eject  ·  F5 Assets"
+                }
             } else if params.cursor_captured {
                 "WASD Move  ·  LMB Fire  ·  R Reload  ·  E Swap/Embark  ·  G Extract Core  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  F5 Assets"
             } else {
-                "Click to lock  ·  E Swap/Embark  ·  G Extract Core  ·  V Cam  ·  X Eject  ·  K Hull Dmg  ·  Backspace Respawn  ·  F5 Assets"
+                "Click to lock  ·  E Swap/Embark  ·  G Extract Core  ·  V Cam  ·  X Eject  ·  Backspace Respawn  ·  F5 Assets"
             };
             egui::Frame::new()
                 .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 150))

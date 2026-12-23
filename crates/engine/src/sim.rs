@@ -26,6 +26,7 @@ const AIR_ACCEL: f32 = 10.0;
 const SLIDE_COOLDOWN_SEC: f32 = 0.35;
 const WALL_RUN_MIN_CLEARANCE: f32 = 0.20;
 const GRAPPLE_MAX_DURATION_SEC: f32 = 2.2;
+const GROUP_ENVIRONMENT: Group = Group::GROUP_1;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PilotInput {
@@ -288,8 +289,7 @@ impl HeadlessSimulation {
             let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
             frame.max_hull = new_max;
             frame.hull = new_max * ratio;
-            frame.hull_damage_ratio = (1.0 - ratio).clamp(0.0, 1.0);
-            frame.critical_eject_warning = frame.hull <= new_max * tuning.critical_hull_ratio;
+            sync_frame_hull_ratios(frame, tuning.critical_hull_ratio);
         }
         self.frame_tuning = tuning;
     }
@@ -361,19 +361,17 @@ impl HeadlessSimulation {
         };
         let damage = damage.max(0.0);
         frame.hull = (frame.hull - damage).max(0.0);
-        frame.hull_damage_ratio = (1.0 - frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
-        let critical = frame.hull <= frame.max_hull * crit_ratio;
-        frame.critical_eject_warning = critical;
+        sync_frame_hull_ratios(frame, crit_ratio);
         self.frame_events.push(FrameEvent::HullDamaged {
             frame_id,
             damage,
             remaining_hull: frame.hull,
-            critical,
+            critical: frame.critical_eject_warning,
         });
     }
 
     /// Computes either the collision-clamped 3P chase camera or 1P cockpit camera for a Frame.
-    /// Third-person collision sweeps against fixed world geometry only, ignoring Infantry/dummies.
+    /// Third-person collision sweeps against environment collision groups only, ignoring Infantry/dummies.
     pub fn compute_frame_camera(
         &self,
         frame_id: u32,
@@ -382,25 +380,57 @@ impl HeadlessSimulation {
         mode: CameraMode,
     ) -> Option<FrameCameraSnapshot> {
         let frame = self.frames.iter().find(|f| f.id == frame_id)?;
+        self.compute_frame_camera_at(frame.position, yaw, pitch, mode)
+    }
+
+    /// Computes the Frame camera using an explicit (e.g., render-interpolated) Frame base position.
+    pub fn compute_frame_camera_at(
+        &self,
+        frame_pos: Vec3,
+        yaw: f32,
+        pitch: f32,
+        mode: CameraMode,
+    ) -> Option<FrameCameraSnapshot> {
         let ft = &self.frame_tuning;
-        let (sin_y, cos_y) = yaw.sin_cos();
-        let forward = Vec3::new(-sin_y, 0.0, -cos_y);
-        let right = Vec3::new(cos_y, 0.0, -sin_y);
+        let (forward, right) = yaw_basis(yaw);
         let look_dir = look_direction(yaw, pitch);
-        let weapon_muzzle = frame.position + Vec3::Y * 4.2 + right * 2.1 + forward * 1.4;
+        let weapon_muzzle = frame_pos + Vec3::Y * 4.2 + right * 2.1 + forward * 1.4;
 
         let (position, clamped) = match mode {
             CameraMode::FirstPersonCockpit => (
-                frame.position + Vec3::Y * ft.cockpit_eye_height + forward * 0.55,
+                frame_pos + Vec3::Y * ft.cockpit_eye_height + forward * 0.55,
                 false,
             ),
             CameraMode::ThirdPersonChase => {
-                let anchor =
-                    frame.position + Vec3::Y * ft.chase_offset_up + right * ft.chase_offset_right;
-                let back = -look_dir;
                 let dispatcher = DefaultQueryDispatcher;
-                let queries = self.query_pipeline(&dispatcher);
+                let queries = self.environment_query_pipeline(&dispatcher);
                 let probe = Ball::new(0.25);
+
+                // First sweep horizontally from centerline out to the right-shoulder anchor so walls
+                // beside the Frame never push the chase boom start inside or behind geometry.
+                let center_anchor = frame_pos + Vec3::Y * ft.chase_offset_up;
+                let shoulder_opts =
+                    rapier3d::parry::query::details::ShapeCastOptions::with_max_time_of_impact(
+                        ft.chase_offset_right,
+                    );
+                let center_start = Pose::from_translation(Vector::new(
+                    center_anchor.x,
+                    center_anchor.y,
+                    center_anchor.z,
+                ));
+                let (anchor, shoulder_clamped) = if let Some((_handle, hit)) = queries.cast_shape(
+                    &center_start,
+                    Vector::new(right.x, right.y, right.z),
+                    &probe,
+                    shoulder_opts,
+                ) {
+                    let dist = (hit.time_of_impact - 0.15).max(0.0);
+                    (center_anchor + right * dist, true)
+                } else {
+                    (center_anchor + right * ft.chase_offset_right, false)
+                };
+
+                let back = -look_dir;
                 let start = Pose::from_translation(Vector::new(anchor.x, anchor.y, anchor.z));
                 let opts =
                     rapier3d::parry::query::details::ShapeCastOptions::with_max_time_of_impact(
@@ -412,7 +442,7 @@ impl HeadlessSimulation {
                     let dist = (hit.time_of_impact - 0.15).max(0.5);
                     (anchor + back * dist, true)
                 } else {
-                    (anchor + back * ft.chase_distance, false)
+                    (anchor + back * ft.chase_distance, shoulder_clamped)
                 }
             }
         };
@@ -509,15 +539,17 @@ impl HeadlessSimulation {
         }
         self.grapple_anchors = scene.grapple_anchors.clone();
         self.rebuild_scene_colliders(scene);
-        // Ensure Pilot never stays stranded inside a reloaded Frame or loses a docked Core.
+        // Ensure Pilot never stays stranded inside a reloaded Frame or loses any docked Lantern Core.
         {
             let mut pilot = self
                 .ecs
                 .get::<&mut PilotComponent>(self.pilot_entity)
                 .expect("pilot entity exists");
-            if let Some(active_id) = pilot.active_frame_id.take()
-                && let Some(ChassisPowerState::Powered { core }) =
-                    self.frames.iter().find(|f| f.id == active_id).map(|f| f.power)
+            pilot.active_frame_id = None;
+            if pilot.carried_core.is_none()
+                && let Some(ChassisPowerState::Powered { core }) = self.frames.iter().find_map(|f| {
+                    matches!(f.power, ChassisPowerState::Powered { .. }).then_some(f.power)
+                })
             {
                 pilot.carried_core = Some(core);
             }
@@ -586,6 +618,22 @@ impl HeadlessSimulation {
         )
     }
 
+    fn environment_query_pipeline<'a>(
+        &'a self,
+        dispatcher: &'a DefaultQueryDispatcher,
+    ) -> QueryPipeline<'a> {
+        self.physics.broad_phase.as_query_pipeline(
+            dispatcher,
+            &self.physics.bodies,
+            &self.physics.colliders,
+            QueryFilter::only_fixed().groups(InteractionGroups::new(
+                Group::ALL,
+                GROUP_ENVIRONMENT,
+                InteractionTestMode::And,
+            )),
+        )
+    }
+
     pub fn best_grapple_candidate(&self) -> Option<GrappleAnchor> {
         let pilot = self
             .ecs
@@ -614,9 +662,7 @@ impl HeadlessSimulation {
             .clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
 
         // Compute horizontal wish direction relative to yaw (yaw = 0 faces -Z).
-        let (sin_y, cos_y) = pilot.yaw.sin_cos();
-        let forward = Vec3::new(-sin_y, 0.0, -cos_y);
-        let right = Vec3::new(cos_y, 0.0, -sin_y);
+        let (forward, right) = yaw_basis(pilot.yaw);
         let mut wish = forward * input.move_forward + right * input.move_right;
         let has_move = wish.length_squared() > 1e-6;
         if has_move {
@@ -624,7 +670,7 @@ impl HeadlessSimulation {
         }
         let sprinting = input.sprint && input.move_forward > 0.1;
 
-        if input.toggle_camera {
+        if input.toggle_camera && pilot.active_frame_id.is_some() {
             pilot.camera_mode = match pilot.camera_mode {
                 CameraMode::ThirdPersonChase => CameraMode::FirstPersonCockpit,
                 CameraMode::FirstPersonCockpit => CameraMode::ThirdPersonChase,
@@ -643,6 +689,9 @@ impl HeadlessSimulation {
             self.tick += 1;
             return;
         }
+
+        // Let unoccupied airborne Frames settle cleanly onto the courtyard floor.
+        self.step_unoccupied_frames(dt);
 
         // Handle Lantern Core extraction or Frame embark before weapon pickup if closer/no pickup.
         if input.extract_core
@@ -1123,8 +1172,12 @@ impl HeadlessSimulation {
 
         if input.eject {
             let ft = self.frame_tuning.clone();
-            let frame_pos = self.frames[frame_idx].position;
-            self.frames[frame_idx].occupied_by_pilot = false;
+            let frame = &mut self.frames[frame_idx];
+            let frame_pos = frame.position;
+            frame.occupied_by_pilot = false;
+            frame.velocity.x = 0.0;
+            frame.velocity.z = 0.0;
+            frame.dash_remaining = 0.0;
             pilot.active_frame_id = None;
             pilot.feet_pos = frame_pos + Vec3::Y * 5.8 - forward * 0.8;
             let launch_velocity = Vec3::Y * ft.eject_up_velocity - forward * ft.eject_back_velocity;
@@ -1241,6 +1294,36 @@ impl HeadlessSimulation {
             }
         }
         pilot.fire_held_last_tick = input.fire;
+    }
+
+    fn step_unoccupied_frames(&mut self, dt: f32) {
+        let ft = self.frame_tuning.clone();
+        let half_center_offset = ft.capsule_half_height + ft.capsule_radius;
+        let capsule = Capsule::new_y(ft.capsule_half_height, ft.capsule_radius);
+        for i in 0..self.frames.len() {
+            let mut frame = self.frames[i];
+            if frame.occupied_by_pilot || (frame.grounded && frame.velocity.y.abs() < 1e-3) {
+                continue;
+            }
+            frame.velocity.x = 0.0;
+            frame.velocity.z = 0.0;
+            frame.velocity.y -= ft.gravity * dt;
+            let center = frame.position + Vec3::Y * half_center_offset;
+            let start_pose = Pose::from_translation(Vector::new(center.x, center.y, center.z));
+            let desired = Vector::new(0.0, frame.velocity.y * dt, 0.0);
+            let dispatcher = DefaultQueryDispatcher;
+            let queries = self.query_pipeline(&dispatcher);
+            let moved =
+                self.frame_controller
+                    .move_shape(dt, &queries, &capsule, &start_pose, desired, |_| {});
+            let applied = Vec3::new(moved.translation.x, moved.translation.y, moved.translation.z);
+            frame.position += applied;
+            frame.grounded = moved.grounded;
+            if frame.grounded && frame.velocity.y < 0.0 {
+                frame.velocity.y = 0.0;
+            }
+            self.frames[i] = frame;
+        }
     }
 
     fn step_fx_timers(&mut self, dt: f32) {
@@ -1453,6 +1536,11 @@ impl HeadlessSimulation {
         }
 
         for sc in &scene.colliders {
+            let env_groups = InteractionGroups::new(
+                GROUP_ENVIRONMENT,
+                Group::ALL,
+                InteractionTestMode::And,
+            );
             let collider = match &sc.spec {
                 ColliderSpec::Cuboid {
                     center,
@@ -1461,6 +1549,7 @@ impl HeadlessSimulation {
                 } => {
                     let q = normalize_quat(*rotation);
                     ColliderBuilder::cuboid(half_extents.x, half_extents.y, half_extents.z)
+                        .collision_groups(env_groups)
                         .position(Pose::from_parts(
                             Vector::new(center.x, center.y, center.z),
                             Rotation::from_xyzw(q.x, q.y, q.z, q.w),
@@ -1471,7 +1560,7 @@ impl HeadlessSimulation {
                     let pts: Vec<Vector> =
                         vertices.iter().map(|v| Vector::new(v.x, v.y, v.z)).collect();
                     match ColliderBuilder::convex_hull(&pts) {
-                        Some(builder) => builder.build(),
+                        Some(builder) => builder.collision_groups(env_groups).build(),
                         None => continue,
                     }
                 }
@@ -1479,7 +1568,7 @@ impl HeadlessSimulation {
                     let pts: Vec<Vector> =
                         vertices.iter().map(|v| Vector::new(v.x, v.y, v.z)).collect();
                     match ColliderBuilder::trimesh(pts, indices.clone()) {
-                        Ok(builder) => builder.build(),
+                        Ok(builder) => builder.collision_groups(env_groups).build(),
                         Err(_) => continue,
                     }
                 }
@@ -1499,4 +1588,18 @@ fn normalize_quat(q: Quat) -> Quat {
     } else {
         Quat::IDENTITY
     }
+}
+
+fn yaw_basis(yaw: f32) -> (Vec3, Vec3) {
+    let (sin_y, cos_y) = yaw.sin_cos();
+    (
+        Vec3::new(-sin_y, 0.0, -cos_y),
+        Vec3::new(cos_y, 0.0, -sin_y),
+    )
+}
+
+fn sync_frame_hull_ratios(frame: &mut FrameSnapshot, critical_hull_ratio: f32) {
+    let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
+    frame.hull_damage_ratio = (1.0 - ratio).clamp(0.0, 1.0);
+    frame.critical_eject_warning = frame.hull <= frame.max_hull * critical_hull_ratio;
 }
