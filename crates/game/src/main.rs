@@ -94,6 +94,25 @@ impl AssetPaths {
             royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
         }
     }
+    fn sector_paths(&self, sector: ActiveSector) -> (&std::path::Path, Option<(&std::path::Path, &std::path::Path)>) {
+        match sector {
+            ActiveSector::Courtyard => (
+                &self.courtyard_scene,
+                Some((&self.pilot_nav, &self.frame_nav)),
+            ),
+            ActiveSector::ConcordValley => (
+                &self.concord_scene,
+                Some((&self.concord_pilot_nav, &self.concord_frame_nav)),
+            ),
+            ActiveSector::BarnHangar => (&self.barn_hangar_scene, None),
+        }
+    }
+}
+
+fn apply_active_loadout(sim: &mut HeadlessSimulation, profile: &BarnHangarProfile) {
+    if let Some(first_id) = sim.frames().first().map(|f| f.id) {
+        let _ = sim.apply_chassis_loadout(first_id, &profile.active_loadout);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -397,23 +416,7 @@ impl ApplicationHandler for App {
             }
         };
 
-        let (scene_path, pilot_nav_path, frame_nav_path) = match self.sector {
-            ActiveSector::Courtyard => (
-                &self.paths.courtyard_scene,
-                &self.paths.pilot_nav,
-                &self.paths.frame_nav,
-            ),
-            ActiveSector::ConcordValley => (
-                &self.paths.concord_scene,
-                &self.paths.concord_pilot_nav,
-                &self.paths.concord_frame_nav,
-            ),
-            ActiveSector::BarnHangar => (
-                &self.paths.barn_hangar_scene,
-                &self.paths.pilot_nav,
-                &self.paths.frame_nav,
-            ),
-        };
+        let (scene_path, nav_paths) = self.paths.sector_paths(self.sector);
         let scene = match SectorScene::load_glb(scene_path) {
             Ok(s) => s,
             Err(e) => {
@@ -460,11 +463,13 @@ impl ApplicationHandler for App {
                 KnoxBarkCatalog::embedded_default()
             }
         };
-        let nav_maps = DualScaleNavMaps::load_files(pilot_nav_path, frame_nav_path)
-            .inspect_err(|e| {
-                eprintln!("[nav] failed to load baked .nav maps ({e}); Knox using direct steering");
-            })
-            .ok();
+        let nav_maps = nav_paths.and_then(|(pilot_nav_path, frame_nav_path)| {
+            DualScaleNavMaps::load_files(pilot_nav_path, frame_nav_path)
+                .inspect_err(|e| {
+                    eprintln!("[nav] failed to load baked .nav maps ({e}); Knox using direct steering");
+                })
+                .ok()
+        });
         let minuteman =
             match FramePrototype::load_glb(FrameModelKind::Minuteman, &self.paths.minuteman_model) {
                 Ok(p) => p,
@@ -523,9 +528,7 @@ impl ApplicationHandler for App {
             .unwrap_or_else(|_| {
                 BarnHangarProfile::starter(FrameModelKind::Minuteman, sim.frame_variants())
             });
-        if let Some(first_id) = sim.frames().first().map(|f| f.id) {
-            let _ = sim.apply_chassis_loadout(first_id, &hangar_profile.active_loadout);
-        }
+        apply_active_loadout(&mut sim, &hangar_profile);
         let knox_barks_for_net = knox_barks.clone();
         let nav_maps_for_net = nav_maps.clone();
         sim.update_knox_barks(knox_barks);
@@ -1433,11 +1436,7 @@ impl ApplicationHandler for App {
                 });
                 if hangar_res.loadout_changed {
                     let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
-                    if let Some(first_id) = state.sim.frames().first().map(|f| f.id) {
-                        let _ = state
-                            .sim
-                            .apply_chassis_loadout(first_id, &state.hangar_profile.active_loadout);
-                    }
+                    apply_active_loadout(&mut state.sim, &state.hangar_profile);
                 }
                 if hangar_res.close_requested {
                     state.hangar_ui_open = false;
@@ -2391,20 +2390,11 @@ fn deploy_sector_from_hangar(
     paths: &AssetPaths,
     target: DeploymentSector,
 ) -> Result<(), String> {
-    let (next_sector, scene_path, p_nav, f_nav) = match target {
-        DeploymentSector::Courtyard => (
-            ActiveSector::Courtyard,
-            &paths.courtyard_scene,
-            &paths.pilot_nav,
-            &paths.frame_nav,
-        ),
-        DeploymentSector::ConcordValley | DeploymentSector::CoastalStarFort => (
-            ActiveSector::ConcordValley,
-            &paths.concord_scene,
-            &paths.concord_pilot_nav,
-            &paths.concord_frame_nav,
-        ),
+    let next_sector = match target {
+        DeploymentSector::Courtyard => ActiveSector::Courtyard,
+        DeploymentSector::ConcordValley => ActiveSector::ConcordValley,
     };
+    let (scene_path, nav_paths) = paths.sector_paths(next_sector);
     let scene = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
     let mut sim = HeadlessSimulation::with_all_catalogs(
         &scene,
@@ -2413,15 +2403,16 @@ fn deploy_sector_from_hangar(
         state.sim.frame_tuning().clone(),
         state.sim.frame_variants().clone(),
     );
-    if let Ok(nav) = DualScaleNavMaps::load_files(p_nav, f_nav) {
+    if let Some((p_nav, f_nav)) = nav_paths
+        && let Ok(nav) = DualScaleNavMaps::load_files(p_nav, f_nav)
+    {
         sim.set_nav_maps(nav);
     }
     if next_sector == ActiveSector::ConcordValley {
         sim.enable_skirmish(&scene, SkirmishConfig::default());
     }
-    if let Some(first_id) = sim.frames().first().map(|f| f.id) {
-        let _ = sim.apply_chassis_loadout(first_id, &state.hangar_profile.active_loadout);
-    }
+    apply_active_loadout(&mut sim, &state.hangar_profile);
+    state.hangar_profile.clear_sector_harvest_log();
     state.renderer.upload_scene(&scene);
     state.prev_snap = sim.snapshot();
     state.prev_frames = sim.frames();

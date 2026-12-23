@@ -21,7 +21,7 @@ pub use combat::{
 pub use frame::{
     ArmRigGeometry, BaseRigLineage, CameraMode, ChassisPowerState, Faction, FrameCameraSnapshot,
     FrameEvent, FrameModelKind, FramePartKind, FramePrototype, FrameRigParts, FrameRole,
-    FrameSnapshot, FrameTuning, LanternCoreId, RigJointPivots,
+    FrameSnapshot, FrameTuning, LanternCoreId, MobilityMultipliers, RigJointPivots,
 };
 pub use frame_combat::{
     ActiveGraftSnapshot, ArmPoseSnapshot, ArmSide, DroppedFrameWeaponSnapshot, FrameCombatEvent,
@@ -30,8 +30,9 @@ pub use frame_combat::{
     socket_local_offset, solve_two_bone_ik,
 };
 pub use hangar::{
-    BarnHangarProfile, ChassisLoadout, DeploymentSector, EffectiveFrameStats, ReactorKind,
-    SalvagedPart, SocketPartConfig,
+    BarnHangarProfile, ChassisLoadout, DeploymentSector, EffectiveFrameStats, REPAIR_SCRAP_COST,
+    ReactorKind, ReactorModifiers, SALVAGE_SCRAP_REWARD, SalvagedPart, SalvagedPartId,
+    SocketPartConfig,
 };
 pub use knox::{
     KnoxBarkCatalog, KnoxBarkEntry, KnoxBarkEvent, KnoxBarkKey, KnoxBarkTrigger, KnoxCoreState,
@@ -71,8 +72,10 @@ pub enum EngineError {
         #[source]
         source: std::io::Error,
     },
-    #[error("failed to parse RON tuning: {0}")]
+    #[error("RON serialization/parse error: {0}")]
     Ron(String),
+    #[error("entity not found: {0}")]
+    NotFound(String),
     #[error("failed to load glTF scene: {0}")]
     Gltf(String),
     #[error("navigation mesh error: {0}")]

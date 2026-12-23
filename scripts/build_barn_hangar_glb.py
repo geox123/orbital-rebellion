@@ -80,7 +80,7 @@ def build_barn_hangar():
     for lx, ly in [(-5.5, -5.5), (5.5, -5.5), (-5.5, 5.5), (5.5, 5.5)]:
         add_box(f"LanternBrazier_{int(lx)}_{int(ly)}", (lx, ly, 1.4), (0.55, 0.55, 0.7), mat_lantern)
 
-    # Barn roof rafters (open center skylight strip so sky ring glints through shutters)
+    # Barn roof rafters (open center skylight strip so Crown Ring glints through shutters)
     add_box("RoofWest", (-9.0, 0.0, 12.8), (14.0, 28.0, 0.6), mat_timber)
     add_box("RoofEast", (9.0, 0.0, 12.8), (14.0, 28.0, 0.6), mat_timber)
 

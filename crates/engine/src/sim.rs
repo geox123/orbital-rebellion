@@ -6,6 +6,7 @@ use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier3d::parry::query::DefaultQueryDispatcher;
 use rapier3d::prelude::*;
 
+use crate::EngineError;
 use crate::combat::{
     CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
     TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
@@ -376,9 +377,7 @@ impl HeadlessSimulation {
             dash_remaining: 0.0,
             hop_cooldown: 0.0,
             occupied_by_pilot: false,
-            walk_speed_mult: 1.0,
-            dash_speed_mult: 1.0,
-            dash_cooldown_mult: 1.0,
+            mobility: crate::frame::MobilityMultipliers::default(),
         };
         let combat = FrameCombatSnapshot::new_from_variant(id, variant, position, yaw);
         (snap, combat)
@@ -389,24 +388,27 @@ impl HeadlessSimulation {
         &mut self,
         frame_id: u32,
         loadout: &crate::hangar::ChassisLoadout,
-    ) -> Result<(), String> {
+    ) -> Result<(), EngineError> {
         let Some(idx) = self.frames.iter().position(|f| f.id == frame_id) else {
-            return Err(format!("frame {frame_id} not found"));
+            return Err(EngineError::NotFound(format!("frame {frame_id}")));
         };
-        let (armor_mult, walk_mult, dash_mult, cd_mult) = loadout.reactor.modifiers();
-        let core_cfg = loadout.socket(LimbSocket::Core);
-        let max_core = core_cfg.max_durability * armor_mult;
-        let core_dur = (core_cfg.durability * armor_mult).clamp(0.0, max_core);
+        let mods = loadout.reactor.modifiers();
+        let (core_dur, max_core) =
+            loadout.effective_socket_durability(loadout.socket(LimbSocket::Core));
+        let core_dur = core_dur.clamp(0.0, max_core);
 
         let frame = &mut self.frames[idx];
         frame.kind = loadout.base_kind;
         frame.max_hull = max_core;
         frame.hull = core_dur;
         frame.hull_damage_ratio = (1.0 - core_dur / max_core.max(1.0)).clamp(0.0, 1.0);
-        frame.critical_eject_warning = core_dur <= max_core * 0.25;
-        frame.walk_speed_mult = walk_mult;
-        frame.dash_speed_mult = dash_mult;
-        frame.dash_cooldown_mult = cd_mult;
+        frame.critical_eject_warning =
+            core_dur <= max_core * self.frame_tuning.critical_hull_ratio;
+        frame.mobility = crate::frame::MobilityMultipliers {
+            walk: mods.walk_speed_mult,
+            dash: mods.dash_speed_mult,
+            dash_cooldown: mods.dash_cooldown_mult,
+        };
 
         let combat = &mut self.frame_combats[idx];
         combat.kind = loadout.base_kind;
@@ -418,22 +420,15 @@ impl HeadlessSimulation {
         combat.has_offhand_shield = left_spec.has_offhand_shield;
 
         for cfg in loadout.sockets {
-            let max_d = if cfg.socket == LimbSocket::Core {
-                max_core
-            } else {
-                cfg.max_durability
-            };
-            let dur = if cfg.socket == LimbSocket::Core {
-                core_dur
-            } else {
-                cfg.durability.clamp(0.0, max_d)
-            };
+            let (dur, max_d) = loadout.effective_socket_durability(cfg);
+            let dur = dur.clamp(0.0, max_d);
             let limb = combat.limb_mut(cfg.socket);
             limb.origin_kind = cfg.origin_kind;
             limb.max_durability = max_d;
             limb.durability = dur;
             limb.severed = dur <= 0.0;
         }
+        combat.optics_comms_degraded = combat.limb(LimbSocket::Head).severed;
         Ok(())
     }
 
@@ -2311,9 +2306,9 @@ impl HeadlessSimulation {
         frame.hop_cooldown = (frame.hop_cooldown - dt).max(0.0);
         frame.yaw = pilot.yaw;
 
-        let walk_spd = variant.walk_speed * frame.walk_speed_mult;
-        let dash_spd = variant.dash_speed * frame.dash_speed_mult;
-        let dash_cd = variant.dash_cooldown * frame.dash_cooldown_mult;
+        let walk_spd = variant.walk_speed * frame.mobility.walk;
+        let dash_spd = variant.dash_speed * frame.mobility.dash;
+        let dash_cd = variant.dash_cooldown * frame.mobility.dash_cooldown;
 
         if input.sprint && frame.dash_cooldown <= 0.0 && frame.dash_remaining <= 0.0 {
             let dash_dir = if has_move { wish } else { forward };

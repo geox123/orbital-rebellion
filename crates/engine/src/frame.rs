@@ -522,6 +522,24 @@ impl FramePrototype {
 }
 
 /// Read-only snapshot of a Tactical Frame in the Courtyard.
+/// Per-Frame mobility scaling factors derived from the installed reactor.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MobilityMultipliers {
+    pub walk: f32,
+    pub dash: f32,
+    pub dash_cooldown: f32,
+}
+
+impl Default for MobilityMultipliers {
+    fn default() -> Self {
+        Self {
+            walk: 1.0,
+            dash: 1.0,
+            dash_cooldown: 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FrameSnapshot {
     pub id: u32,
@@ -539,9 +557,7 @@ pub struct FrameSnapshot {
     pub dash_remaining: f32,
     pub hop_cooldown: f32,
     pub occupied_by_pilot: bool,
-    pub walk_speed_mult: f32,
-    pub dash_speed_mult: f32,
-    pub dash_cooldown_mult: f32,
+    pub mobility: MobilityMultipliers,
 }
 
 /// Computed camera pose and converged weapon aim line for a piloted Tactical Frame.
