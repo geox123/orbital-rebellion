@@ -518,7 +518,7 @@ fn visit_node(
             }
             compute_smooth_outline_normals(&mut vertices);
 
-            for tri in indices.chunks_exact(3) {
+            for tri in indices.as_chunks::<3>().0 {
                 tri_indices.push([tri_base + tri[0], tri_base + tri[1], tri_base + tri[2]]);
             }
 
@@ -577,7 +577,7 @@ fn visit_node(
 }
 
 fn recompute_flat_normals(vertices: &mut [SceneVertex], indices: &[u32]) {
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
         if i2 >= vertices.len() {
             continue;

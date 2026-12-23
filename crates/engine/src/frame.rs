@@ -784,7 +784,7 @@ fn partition_rig_meshes(
     let mut part_indices: [Vec<u32>; 8] = std::array::from_fn(|_| Vec::new());
     let mut remap: [HashMap<u32, u32>; 8] = std::array::from_fn(|_| HashMap::new());
 
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let (i0, i1, i2) = (tri[0], tri[1], tri[2]);
         let g0 = vertex_parts
             .get(i0 as usize)
