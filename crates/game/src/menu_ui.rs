@@ -189,13 +189,15 @@ pub fn draw_title_menu(ctx: &egui::Context, story_save: Option<StorySaveSummary>
     action
 }
 
-/// Draws the Multiplayer Skirmish modal placeholder ready for Ticket #17 Steam / Room Code controls.
+/// Draws the Multiplayer Skirmish modal placeholder while Steam / Room Code controls are in progress.
 pub fn draw_multiplayer_modal(ctx: &egui::Context) -> MultiplayerModalAction {
     let mut action = MultiplayerModalAction::None;
     draw_dim_scrim(ctx, "mp_modal_scrim");
 
-    egui::Area::new(egui::Id::unique("multiplayer_modal"))
+    let area = egui::Area::new(egui::Id::unique("multiplayer_modal"))
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .movable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(modal_bg())
@@ -214,7 +216,7 @@ pub fn draw_multiplayer_modal(ctx: &egui::Context) -> MultiplayerModalAction {
                         ui.add_space(6.0);
                         ui.label(
                             egui::RichText::new(
-                                "Steam Friends & Room Code controls arrive in Ticket #17.",
+                                "Steam Friends and Room Code controls are coming next.",
                             )
                             .color(PARCHMENT),
                         );
@@ -232,6 +234,7 @@ pub fn draw_multiplayer_modal(ctx: &egui::Context) -> MultiplayerModalAction {
                     });
                 });
         });
+    ctx.move_to_top(area.response.layer_id);
 
     action
 }
@@ -241,8 +244,10 @@ pub fn draw_pause_menu(ctx: &egui::Context, room_code: Option<&str>) -> PauseAct
     let mut action = PauseAction::None;
     draw_dim_scrim(ctx, "pause_menu_scrim");
 
-    egui::Area::new(egui::Id::unique("pause_menu_panel"))
+    let area = egui::Area::new(egui::Id::unique("pause_menu_panel"))
+        .order(egui::Order::Foreground)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .movable(false)
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(modal_bg())
@@ -289,17 +294,39 @@ pub fn draw_pause_menu(ctx: &egui::Context, room_code: Option<&str>) -> PauseAct
                     }
                 });
         });
+    ctx.move_to_top(area.response.layer_id);
 
     action
 }
 
+/// Draws a transient status/error toast above menus, pause overlays, and active HUD.
+pub fn draw_toast(ctx: &egui::Context, msg: &str) {
+    egui::Area::new(egui::Id::unique("toast"))
+        .order(egui::Order::Tooltip)
+        .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -48.0])
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(36, 28, 20, 215))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(228, 186, 102)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(14, 6))
+                .show(ui, |ui| {
+                    ui.colored_label(egui::Color32::from_rgb(252, 232, 180), msg);
+                });
+        });
+}
+
 fn draw_dim_scrim(ctx: &egui::Context, id: &str) {
     let rect = ctx.content_rect();
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Middle,
-        egui::Id::unique(id),
-    ));
-    painter.rect_filled(rect, 0.0, dim_scrim());
+    egui::Area::new(egui::Id::unique(id))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.min)
+        .movable(false)
+        .interactable(true)
+        .show(ctx, |ui| {
+            let (allocated, _) = ui.allocate_exact_size(rect.size(), egui::Sense::click());
+            ui.painter().rect_filled(allocated, 0.0, dim_scrim());
+        });
 }
 
 fn menu_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
@@ -321,4 +348,86 @@ fn menu_button_secondary(ui: &mut egui::Ui, label: &str) -> egui::Response {
                 egui::Color32::from_rgb(112, 98, 72),
             )),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click_at(ctx: &egui::Context, pos: egui::Pos2, mut draw: impl FnMut(&egui::Context)) {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let make_input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(make_input(vec![egui::Event::PointerMoved(pos)]), |ui| {
+            draw(ui.ctx());
+        });
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            make_input(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]),
+            |ui| {
+                draw(ui.ctx());
+            },
+        );
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            make_input(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]),
+            |ui| {
+                draw(ui.ctx());
+            },
+        );
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn pause_scrim_blocks_underlying_clicks_and_keeps_panel_interactive() {
+        let ctx = egui::Context::default();
+        let underlying_pos = egui::pos2(80.0, 80.0);
+        let mut underlying_clicked = false;
+        let mut pause_action = PauseAction::None;
+
+        click_at(&ctx, underlying_pos, |ctx| {
+            egui::Area::new(egui::Id::unique("underlying_hud"))
+                .fixed_pos(egui::pos2(20.0, 20.0))
+                .show(ctx, |ui| {
+                    if ui
+                        .add_sized([160.0, 120.0], egui::Button::new("UNDERLYING"))
+                        .clicked()
+                    {
+                        underlying_clicked = true;
+                    }
+                });
+            pause_action = draw_pause_menu(ctx, None);
+        });
+        assert!(
+            !underlying_clicked,
+            "pause scrim must block clicks to underlying HUD"
+        );
+        assert_eq!(pause_action, PauseAction::None);
+
+        // Clicking the pause panel after clicking the scrim must still trigger RESUME.
+        let panel_resume_pos = egui::pos2(640.0, 345.0);
+        click_at(&ctx, panel_resume_pos, |ctx| {
+            pause_action = draw_pause_menu(ctx, None);
+        });
+        assert_eq!(pause_action, PauseAction::Resume);
+    }
 }
