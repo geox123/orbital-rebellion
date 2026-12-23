@@ -204,6 +204,7 @@ impl ApplicationHandler for App {
                                 state.jump_queued = true;
                             } else if code == KeyCode::KeyR && !event.repeat {
                                 state.sim.respawn_pilot();
+                                state.prev_snap = state.sim.snapshot();
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
                                     sky_shader: true,
@@ -376,17 +377,24 @@ fn set_cursor_capture(window: &Window, captured: &mut bool, want: bool) {
 
 fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAssets) {
     let mut reloaded = Vec::new();
+    let mut succeeded = ChangedAssets::default();
     let mut errors = Vec::new();
 
     if changed.sky_shader {
         match state.renderer.reload_sky_shader(&paths.sky_shader) {
-            Ok(()) => reloaded.push("sky_crown.wgsl"),
+            Ok(()) => {
+                succeeded.sky_shader = true;
+                reloaded.push("sky_crown.wgsl");
+            }
             Err(e) => errors.push(e),
         }
     }
     if changed.toon_shader {
         match state.renderer.reload_toon_shader(&paths.toon_shader) {
-            Ok(()) => reloaded.push("toon_outline.wgsl"),
+            Ok(()) => {
+                succeeded.toon_shader = true;
+                reloaded.push("toon_outline.wgsl");
+            }
             Err(e) => errors.push(e),
         }
     }
@@ -394,6 +402,7 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
         match PilotTuning::load_ron(&paths.pilot_tuning) {
             Ok(tuning) => {
                 state.sim.update_tuning(tuning);
+                succeeded.pilot_tuning = true;
                 reloaded.push("pilot.ron");
             }
             Err(e) => errors.push(e.to_string()),
@@ -404,11 +413,13 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
             Ok(scene) => {
                 state.renderer.upload_scene(&scene);
                 state.sim.reload_scene(&scene);
+                succeeded.courtyard_scene = true;
                 reloaded.push("colonial_courtyard.glb");
             }
             Err(e) => errors.push(e.to_string()),
         }
     }
+    state.watcher.mark_reloaded(&succeeded);
 
     for err in &errors {
         eprintln!("[live-reload error] {err}");

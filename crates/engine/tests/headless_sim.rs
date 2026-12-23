@@ -33,10 +33,24 @@ fn loads_colonial_courtyard_glb_and_pilot_tuning() {
             .any(|c| matches!(c.spec, ColliderSpec::Trimesh { .. })),
         "expected tagged trimesh colliders (well / ramp)"
     );
+    assert!(scene.has_pilot_spawn, "expected explicit pilot_spawn node extra");
     assert!(
         (scene.pilot_spawn.z - 12.0).abs() < 0.05 && scene.pilot_spawn.x.abs() < 0.05,
         "expected PilotSpawn near (0, 0.05, 12), got {:?}",
         scene.pilot_spawn
+    );
+    let floor = scene
+        .meshes
+        .iter()
+        .find(|m| m.name == "CourtyardFloor")
+        .expect("CourtyardFloor mesh should exist");
+    let corner_diff = floor.vertices.iter().any(|v| {
+        (glam::Vec3::from_array(v.outline_normal) - glam::Vec3::from_array(v.normal)).length()
+            > 0.1
+    });
+    assert!(
+        corner_diff,
+        "expected averaged outline normals on hard-edged box corners"
     );
     assert!((tuning.walk_speed - 5.5).abs() < 1e-4);
     assert!((tuning.sprint_speed - 9.2).abs() < 1e-4);

@@ -3,8 +3,7 @@ struct FrameUniforms {
     inv_view_proj: mat4x4<f32>,
     camera_pos_time: vec4<f32>,
     sun_dir_outline: vec4<f32>,
-    fog_color_unused: vec4<f32>,
-    viewport_unused: vec4<f32>,
+    fog_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -69,7 +68,9 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     }
 
     // Procedural Crown Ring arching majestically across the northern sky (-Z).
-    let ring_normal = normalize(vec3<f32>(0.18, 0.68, -0.71));
+    // With dir.z < 0 and dir.y > 0 in the north, positive Z tilts the plane so dot(dir, n) = 0
+    // rises ~46 deg above the northern horizon straight through the North Gate.
+    let ring_normal = normalize(vec3<f32>(0.18, 0.68, 0.71));
     let plane_dist = dot(dir, ring_normal);
     let ring_core = exp(-pow(abs(plane_dist) / 0.016, 2.0));
     let ring_bevel = exp(-pow(abs(abs(plane_dist) - 0.022) / 0.0055, 2.0));

@@ -107,10 +107,12 @@ impl HeadlessSimulation {
     }
 
     /// Replaces courtyard collision geometry while preserving the Pilot's current pose and view.
-    /// Also updates the active spawn point and rescues the Pilot if they fell below the sector floor.
+    /// Updates the active spawn point when the scene defines one, and rescues the Pilot if below the floor.
     pub fn reload_scene(&mut self, scene: &SectorScene) {
-        self.spawn_pos = scene.pilot_spawn;
-        self.spawn_yaw = scene.pilot_spawn_yaw;
+        if scene.has_pilot_spawn {
+            self.spawn_pos = scene.pilot_spawn;
+            self.spawn_yaw = scene.pilot_spawn_yaw;
+        }
         self.rebuild_scene_colliders(scene);
         let fell_out = self
             .ecs
@@ -144,20 +146,19 @@ impl HeadlessSimulation {
     pub fn step(&mut self, input: PilotInput, dt: f32) {
         let dt = dt.max(1e-5);
         let tuning = self.tuning.clone();
-        let pilot = self
-            .ecs
-            .get::<&mut PilotComponent>(self.pilot_entity)
-            .expect("pilot entity exists");
-        let mut state = (
-            pilot.feet_pos,
-            pilot.velocity,
-            pilot.yaw,
-            pilot.pitch,
-            pilot.grounded,
-        );
-        drop(pilot);
-
-        let (mut feet_pos, mut velocity, mut yaw, mut pitch, was_grounded) = state;
+        let (mut feet_pos, mut velocity, mut yaw, mut pitch, was_grounded) = {
+            let pilot = self
+                .ecs
+                .get::<&PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists");
+            (
+                pilot.feet_pos,
+                pilot.velocity,
+                pilot.yaw,
+                pilot.pitch,
+                pilot.grounded,
+            )
+        };
 
         // First-person look: positive mouse X turns right (decreases CCW yaw around +Y).
         yaw -= input.look_delta_x * tuning.mouse_sensitivity;
@@ -221,16 +222,15 @@ impl HeadlessSimulation {
             velocity.y = 0.0;
         }
 
-        state = (feet_pos, velocity, yaw, pitch, grounded);
         let mut pilot = self
             .ecs
             .get::<&mut PilotComponent>(self.pilot_entity)
             .expect("pilot entity exists");
-        pilot.feet_pos = state.0;
-        pilot.velocity = state.1;
-        pilot.yaw = state.2;
-        pilot.pitch = state.3;
-        pilot.grounded = state.4;
+        pilot.feet_pos = feet_pos;
+        pilot.velocity = velocity;
+        pilot.yaw = yaw;
+        pilot.pitch = pitch;
+        pilot.grounded = grounded;
         pilot.sprinting = sprinting && has_move;
 
         self.tick += 1;
@@ -278,6 +278,14 @@ impl HeadlessSimulation {
                             Rotation::from_xyzw(q.x, q.y, q.z, q.w),
                         ))
                         .build()
+                }
+                ColliderSpec::ConvexHull { vertices } => {
+                    let pts: Vec<Vector> =
+                        vertices.iter().map(|v| Vector::new(v.x, v.y, v.z)).collect();
+                    match ColliderBuilder::convex_hull(&pts) {
+                        Some(builder) => builder.build(),
+                        None => continue,
+                    }
                 }
                 ColliderSpec::Trimesh { vertices, indices } => {
                     let pts: Vec<Vector> =

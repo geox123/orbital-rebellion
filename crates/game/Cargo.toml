@@ -12,6 +12,5 @@ egui-winit.workspace = true
 glam.workspace = true
 orbital-rebellion-engine = { path = "../engine" }
 pollster.workspace = true
-thiserror.workspace = true
 wgpu.workspace = true
 winit.workspace = true

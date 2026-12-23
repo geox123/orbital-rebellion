@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use bytemuck::{Pod, Zeroable};
@@ -12,6 +13,7 @@ pub struct SceneVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 4],
+    pub outline_normal: [f32; 3],
 }
 
 #[derive(Clone, Debug)]
@@ -27,6 +29,9 @@ pub enum ColliderSpec {
         center: Vec3,
         rotation: Quat,
         half_extents: Vec3,
+    },
+    ConvexHull {
+        vertices: Vec<Vec3>,
     },
     Trimesh {
         vertices: Vec<Vec3>,
@@ -46,6 +51,7 @@ pub struct SectorScene {
     pub colliders: Vec<SceneCollider>,
     pub pilot_spawn: Vec3,
     pub pilot_spawn_yaw: f32,
+    pub has_pilot_spawn: bool,
 }
 
 impl SectorScene {
@@ -54,54 +60,50 @@ impl SectorScene {
         let (document, buffers, _images) =
             gltf::import(path).map_err(|err| EngineError::Gltf(err.to_string()))?;
 
-        let mut meshes = Vec::new();
-        let mut colliders = Vec::new();
-        let mut pilot_spawn = Vec3::new(0.0, 0.05, 12.0);
-        let mut pilot_spawn_yaw = 0.0_f32;
+        let mut scene_out = Self {
+            meshes: Vec::new(),
+            colliders: Vec::new(),
+            pilot_spawn: Vec3::new(0.0, 0.05, 12.0),
+            pilot_spawn_yaw: 0.0,
+            has_pilot_spawn: false,
+        };
 
         for scene in document.scenes() {
             for node in scene.nodes() {
-                visit_node(
-                    &node,
-                    Mat4::IDENTITY,
-                    &buffers,
-                    &mut meshes,
-                    &mut colliders,
-                    &mut pilot_spawn,
-                    &mut pilot_spawn_yaw,
-                )?;
+                visit_node(&node, Mat4::IDENTITY, &buffers, &mut scene_out)?;
             }
         }
 
-        if meshes.is_empty() {
+        if scene_out.meshes.is_empty() {
             return Err(EngineError::Gltf(format!(
                 "scene {} contained no mesh primitives",
                 path.display()
             )));
         }
 
-        Ok(Self {
-            meshes,
-            colliders,
-            pilot_spawn,
-            pilot_spawn_yaw,
-        })
+        Ok(scene_out)
     }
 }
 
 fn parse_extras(node: &gltf::Node<'_>) -> Option<Value> {
     let raw = node.extras().as_ref()?;
-    serde_json::from_str::<Value>(raw.get()).ok()
+    match serde_json::from_str::<Value>(raw.get()) {
+        Ok(val) => Some(val),
+        Err(err) => {
+            eprintln!(
+                "[scene] ignoring invalid extras JSON on node {:?}: {err}",
+                node.name().unwrap_or("unnamed")
+            );
+            None
+        }
+    }
 }
 
 fn visit_node(
     node: &gltf::Node<'_>,
     parent_world: Mat4,
     buffers: &[gltf::buffer::Data],
-    meshes: &mut Vec<SceneMesh>,
-    colliders: &mut Vec<SceneCollider>,
-    pilot_spawn: &mut Vec3,
-    pilot_spawn_yaw: &mut f32,
+    out: &mut SectorScene,
 ) -> Result<(), EngineError> {
     let local = Mat4::from_cols_array_2d(&node.transform().matrix());
     let world = parent_world * local;
@@ -112,9 +114,11 @@ fn visit_node(
         && value.get("pilot_spawn").and_then(Value::as_bool) == Some(true)
     {
         let (_scale, rot, translation) = world.to_scale_rotation_translation();
-        *pilot_spawn = translation;
+        out.pilot_spawn = translation;
+        // Pilot forward is (-sin(yaw), 0, -cos(yaw)), so yaw = atan2(-forward.x, -forward.z).
         let forward = rot * Vec3::NEG_Z;
-        *pilot_spawn_yaw = forward.x.atan2(-forward.z);
+        out.pilot_spawn_yaw = (-forward.x).atan2(-forward.z);
+        out.has_pilot_spawn = true;
     }
 
     let collider_tag = extras
@@ -169,6 +173,7 @@ fn visit_node(
                     position: wp.to_array(),
                     normal: wn.to_array(),
                     color: base_color,
+                    outline_normal: wn.to_array(),
                 });
                 tri_vertices.push(wp);
             }
@@ -176,12 +181,13 @@ fn visit_node(
             if raw_normals.is_none() {
                 recompute_flat_normals(&mut vertices, &indices);
             }
+            compute_smooth_outline_normals(&mut vertices);
 
             for tri in indices.chunks_exact(3) {
                 tri_indices.push([tri_base + tri[0], tri_base + tri[1], tri_base + tri[2]]);
             }
 
-            meshes.push(SceneMesh {
+            out.meshes.push(SceneMesh {
                 name: node_name.clone(),
                 vertices,
                 indices,
@@ -190,11 +196,12 @@ fn visit_node(
 
         if let Some(tag) = collider_tag {
             match tag {
+                "none" => {}
                 "cuboid" if local_min.is_finite() && local_max.is_finite() => {
                     let local_center = (local_min + local_max) * 0.5;
                     let half_extents = ((local_max - local_min) * 0.5).max(Vec3::splat(0.01));
                     let center = translation + rotation * local_center;
-                    colliders.push(SceneCollider {
+                    out.colliders.push(SceneCollider {
                         name: node_name.clone(),
                         spec: ColliderSpec::Cuboid {
                             center,
@@ -203,8 +210,16 @@ fn visit_node(
                         },
                     });
                 }
+                "convex" if !tri_vertices.is_empty() => {
+                    out.colliders.push(SceneCollider {
+                        name: node_name.clone(),
+                        spec: ColliderSpec::ConvexHull {
+                            vertices: tri_vertices,
+                        },
+                    });
+                }
                 "trimesh" if !tri_indices.is_empty() => {
-                    colliders.push(SceneCollider {
+                    out.colliders.push(SceneCollider {
                         name: node_name.clone(),
                         spec: ColliderSpec::Trimesh {
                             vertices: tri_vertices,
@@ -212,21 +227,15 @@ fn visit_node(
                         },
                     });
                 }
-                _ => {}
+                other => {
+                    eprintln!("[scene] unknown collider tag {other:?} on node {node_name:?}");
+                }
             }
         }
     }
 
     for child in node.children() {
-        visit_node(
-            &child,
-            world,
-            buffers,
-            meshes,
-            colliders,
-            pilot_spawn,
-            pilot_spawn_yaw,
-        )?;
+        visit_node(&child, world, buffers, out)?;
     }
 
     Ok(())
@@ -245,5 +254,31 @@ fn recompute_flat_normals(vertices: &mut [SceneVertex], indices: &[u32]) {
         vertices[i0].normal = n;
         vertices[i1].normal = n;
         vertices[i2].normal = n;
+    }
+}
+
+/// Averages vertex normals across coincident positions so inverted-hull outlines stay watertight on hard-edged boxes.
+fn compute_smooth_outline_normals(vertices: &mut [SceneVertex]) {
+    let mut accum: HashMap<[i32; 3], Vec3> = HashMap::new();
+    for v in vertices.iter() {
+        let key = [
+            (v.position[0] * 1000.0).round() as i32,
+            (v.position[1] * 1000.0).round() as i32,
+            (v.position[2] * 1000.0).round() as i32,
+        ];
+        *accum.entry(key).or_insert(Vec3::ZERO) += Vec3::from_array(v.normal);
+    }
+    for v in vertices.iter_mut() {
+        let key = [
+            (v.position[0] * 1000.0).round() as i32,
+            (v.position[1] * 1000.0).round() as i32,
+            (v.position[2] * 1000.0).round() as i32,
+        ];
+        let avg = accum
+            .get(&key)
+            .copied()
+            .unwrap_or_else(|| Vec3::from_array(v.normal))
+            .normalize_or(Vec3::from_array(v.normal));
+        v.outline_normal = avg.to_array();
     }
 }

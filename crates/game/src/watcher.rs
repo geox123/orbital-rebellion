@@ -52,11 +52,27 @@ impl AssetWatcher {
         }
         self.last_poll = Instant::now();
 
-        changed.sky_shader = update_mtime(&self.sky_path, &mut self.sky_mtime);
-        changed.toon_shader = update_mtime(&self.toon_path, &mut self.toon_mtime);
-        changed.pilot_tuning = update_mtime(&self.tuning_path, &mut self.tuning_mtime);
-        changed.courtyard_scene = update_mtime(&self.scene_path, &mut self.scene_mtime);
+        changed.sky_shader = is_modified(&self.sky_path, self.sky_mtime);
+        changed.toon_shader = is_modified(&self.toon_path, self.toon_mtime);
+        changed.pilot_tuning = is_modified(&self.tuning_path, self.tuning_mtime);
+        changed.courtyard_scene = is_modified(&self.scene_path, self.scene_mtime);
         changed
+    }
+
+    /// Commits the current file timestamp after a successful reload so failed mid-write reads retry.
+    pub fn mark_reloaded(&mut self, done: &ChangedAssets) {
+        if done.sky_shader {
+            self.sky_mtime = file_mtime(&self.sky_path);
+        }
+        if done.toon_shader {
+            self.toon_mtime = file_mtime(&self.toon_path);
+        }
+        if done.pilot_tuning {
+            self.tuning_mtime = file_mtime(&self.tuning_path);
+        }
+        if done.courtyard_scene {
+            self.scene_mtime = file_mtime(&self.scene_path);
+        }
     }
 }
 
@@ -64,12 +80,7 @@ fn file_mtime(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok().and_then(|m| m.modified().ok())
 }
 
-fn update_mtime(path: &Path, prev: &mut Option<SystemTime>) -> bool {
+fn is_modified(path: &Path, prev: Option<SystemTime>) -> bool {
     let next = file_mtime(path);
-    if next.is_some() && next != *prev {
-        *prev = next;
-        true
-    } else {
-        false
-    }
+    next.is_some() && next != prev
 }

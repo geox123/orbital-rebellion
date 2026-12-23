@@ -26,8 +26,17 @@ struct FrameUniforms {
     inv_view_proj: [[f32; 4]; 4],
     camera_pos_time: [f32; 4],
     sun_dir_outline: [f32; 4],
-    fog_color_unused: [f32; 4],
-    viewport_unused: [f32; 4],
+    fog_color: [f32; 4],
+}
+
+fn pack_uniforms(view_proj: Mat4, eye: Vec3, time_sec: f32) -> FrameUniforms {
+    FrameUniforms {
+        view_proj: view_proj.to_cols_array_2d(),
+        inv_view_proj: view_proj.inverse().to_cols_array_2d(),
+        camera_pos_time: [eye.x, eye.y, eye.z, time_sec],
+        sun_dir_outline: [SUN_DIR[0], SUN_DIR[1], SUN_DIR[2], OUTLINE_WIDTH],
+        fog_color: [FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 0.0],
+    }
 }
 
 pub struct GpuRenderer {
@@ -70,7 +79,7 @@ impl GpuRenderer {
             .map_err(|e| format!("create_surface failed: {e}"))?;
 
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: wgpu::PowerPreference::None,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
             apply_limit_buckets: false,
@@ -118,14 +127,7 @@ impl GpuRenderer {
 
         let depth_view = create_depth_view(&device, width, height);
 
-        let initial_uniforms = FrameUniforms {
-            view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-            inv_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-            camera_pos_time: [0.0; 4],
-            sun_dir_outline: [SUN_DIR[0], SUN_DIR[1], SUN_DIR[2], OUTLINE_WIDTH],
-            fog_color_unused: [FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 0.0],
-            viewport_unused: [width as f32, height as f32, 0.0, 0.0],
-        };
+        let initial_uniforms = pack_uniforms(Mat4::IDENTITY, Vec3::ZERO, 0.0);
         let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("frame_uniforms"),
             contents: bytemuck::bytes_of(&initial_uniforms),
@@ -264,21 +266,7 @@ impl GpuRenderer {
         let forward = Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p);
         let view = glam::camera::rh::view::look_to_mat4(camera.eye, forward, Vec3::Y);
         let view_proj = proj * view;
-        let inv_view_proj = view_proj.inverse();
-
-        let uniforms = FrameUniforms {
-            view_proj: view_proj.to_cols_array_2d(),
-            inv_view_proj: inv_view_proj.to_cols_array_2d(),
-            camera_pos_time: [camera.eye.x, camera.eye.y, camera.eye.z, time_sec],
-            sun_dir_outline: [SUN_DIR[0], SUN_DIR[1], SUN_DIR[2], OUTLINE_WIDTH],
-            fog_color_unused: [FOG_COLOR[0], FOG_COLOR[1], FOG_COLOR[2], 0.0],
-            viewport_unused: [
-                self.config.width as f32,
-                self.config.height as f32,
-                0.0,
-                0.0,
-            ],
-        };
+        let uniforms = pack_uniforms(view_proj, camera.eye, time_sec);
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
@@ -301,22 +289,16 @@ impl GpuRenderer {
             wgpu::CurrentSurfaceTexture::Success(tex) => (tex, false),
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => (tex, true),
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                for id in &free_textures {
-                    self.egui_renderer.free_texture(id);
-                }
+                self.free_egui_textures(&free_textures);
                 return FrameStatus::Reconfigure;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                for id in &free_textures {
-                    self.egui_renderer.free_texture(id);
-                }
+                self.free_egui_textures(&free_textures);
                 return FrameStatus::Skipped;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 eprintln!("[wgpu] surface validation error acquiring frame");
-                for id in &free_textures {
-                    self.egui_renderer.free_texture(id);
-                }
+                self.free_egui_textures(&free_textures);
                 return FrameStatus::Skipped;
             }
         };
@@ -409,9 +391,7 @@ impl GpuRenderer {
                 .render(&mut pass, &paint_jobs, &screen_descriptor);
         }
 
-        for id in &free_textures {
-            self.egui_renderer.free_texture(id);
-        }
+        self.free_egui_textures(&free_textures);
 
         self.queue.submit(std::iter::once(encoder.finish()));
         self.queue.present(frame);
@@ -419,6 +399,12 @@ impl GpuRenderer {
             FrameStatus::Reconfigure
         } else {
             FrameStatus::Rendered
+        }
+    }
+
+    fn free_egui_textures<'a>(&mut self, ids: impl IntoIterator<Item = &'a egui::TextureId>) {
+        for id in ids {
+            self.egui_renderer.free_texture(id);
         }
     }
 }
@@ -473,10 +459,11 @@ fn create_scene_buffers(
 }
 
 fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
         2 => Float32x4,
+        3 => Float32x3,
     ];
     wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<SceneVertex>() as wgpu::BufferAddress,

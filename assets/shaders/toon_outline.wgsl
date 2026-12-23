@@ -3,8 +3,7 @@ struct FrameUniforms {
     inv_view_proj: mat4x4<f32>,
     camera_pos_time: vec4<f32>,
     sun_dir_outline: vec4<f32>,
-    fog_color_unused: vec4<f32>,
-    viewport_unused: vec4<f32>,
+    fog_color: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -14,6 +13,7 @@ struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
+    @location(3) outline_normal: vec3<f32>,
 };
 
 struct ToonOut {
@@ -64,7 +64,7 @@ fn fs_toon(in: ToonOut) -> @location(0) vec4<f32> {
 
     // Gentle distance horizon haze blending far walls toward the autumn sky.
     let fog_t = clamp((dist - 22.0) / 68.0, 0.0, 0.48);
-    color = mix(color, frame.fog_color_unused.rgb, fog_t);
+    color = mix(color, frame.fog_color.rgb, fog_t);
 
     return vec4<f32>(color, in.base_color.a);
 }
@@ -73,14 +73,14 @@ fn fs_toon(in: ToonOut) -> @location(0) vec4<f32> {
 fn vs_outline(in: VertexIn) -> @builtin(position) vec4<f32> {
     let base_width = frame.sun_dir_outline.w;
     let dist = length(frame.camera_pos_time.xyz - in.position);
-    // Distance-scaled extrusion clamped so outlines stay sharp close-up and visible afar.
+    // Distance-scaled extrusion using averaged corner normals so hard-edged boxes stay watertight.
     let extrude = clamp(base_width * (0.65 + dist * 0.032), 0.012, 0.075);
-    let expanded = in.position + normalize(in.normal) * extrude;
+    let expanded = in.position + normalize(in.outline_normal) * extrude;
     return frame.view_proj * vec4<f32>(expanded, 1.0);
 }
 
 @fragment
 fn fs_outline() -> @location(0) vec4<f32> {
-    // Deep warm-charcoal ink matching graphic comic line art (never harsh pure black).
-    return vec4<f32>(0.09, 0.075, 0.10, 1.0);
+    // Linear equivalent of graphic ink charcoal #12151e (sRGB).
+    return vec4<f32>(0.006, 0.007, 0.013, 1.0);
 }
