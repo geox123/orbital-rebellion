@@ -453,6 +453,87 @@ impl HeadlessSimulation {
         id
     }
 
+    /// Inserts or updates a remote-authoritative Frame Chassis and its combat/limb state
+    /// so clients render dynamically spawned starting and rejoined Chassis accurately.
+    pub fn sync_remote_frame_snapshot(&mut self, nf: &crate::net::FrameNetState) {
+        let pos = Vec3::from_array(nf.position);
+        let power = nf
+            .power_core
+            .map_or(ChassisPowerState::Inert, |core| {
+                ChassisPowerState::Powered { core }
+            });
+        let idx = match self.frames.iter().position(|f| f.id == nf.id) {
+            Some(i) => i,
+            None => {
+                let (snap, combat) = self.build_frame_pair(nf.id, nf.kind, pos, nf.yaw);
+                self.frames.push(snap);
+                self.frame_combats.push(combat);
+                self.frames.len() - 1
+            }
+        };
+
+        let frame = &mut self.frames[idx];
+        let kind_changed = frame.kind != nf.kind;
+        frame.kind = nf.kind;
+        frame.position = pos;
+        frame.yaw = nf.yaw;
+        frame.power = power;
+        frame.max_hull = nf.max_core_armor.max(1.0);
+        frame.hull = nf.core_armor.clamp(0.0, frame.max_hull);
+        sync_frame_hull_ratios(frame, self.frame_tuning.critical_hull_ratio);
+
+        let combat = &mut self.frame_combats[idx];
+        if kind_changed {
+            let variant = self.frame_variants.spec(nf.kind);
+            *combat = FrameCombatSnapshot::new_from_variant(nf.id, variant, pos, nf.yaw);
+        } else {
+            combat.position = pos;
+            combat.yaw = nf.yaw;
+            let dims = FrameRigDimensions::for_kind(combat.kind);
+            let rot = Quat::from_rotation_y(nf.yaw);
+            let (sin_y, cos_y) = nf.yaw.sin_cos();
+            let forward = Vec3::new(-sin_y, 0.0, -cos_y);
+            let right = Vec3::new(cos_y, 0.0, -sin_y);
+            let l_sh = pos + rot * dims.left_shoulder;
+            let r_sh = pos + rot * dims.right_shoulder;
+            let l_len = dims.upper_arm_len(ArmSide::Left) + dims.forearm_len(ArmSide::Left);
+            let r_len = dims.upper_arm_len(ArmSide::Right) + dims.forearm_len(ArmSide::Right);
+            combat.smoothed_aim_dir = forward;
+            combat.left_arm_pose = ArmPoseSnapshot {
+                shoulder: l_sh,
+                elbow: l_sh
+                    + (-right * 0.4 + forward * 0.7 - Vec3::Y * 0.5).normalize()
+                        * dims.upper_arm_len(ArmSide::Left),
+                wrist: l_sh + (-right * 0.1 + forward * 0.9).normalize() * (l_len * 0.72),
+                aim_dir: forward,
+            };
+            combat.right_arm_pose = ArmPoseSnapshot {
+                shoulder: r_sh,
+                elbow: r_sh
+                    + (forward * 0.8 - Vec3::Y * 0.3).normalize()
+                        * dims.upper_arm_len(ArmSide::Right),
+                wrist: r_sh + forward * (r_len * 0.88),
+                aim_dir: forward,
+            };
+        }
+
+        combat.downed = nf.downed;
+        for s in LimbSocket::ALL {
+            let severed = (nf.severed_mask & (1 << (s as u8))) != 0;
+            let limb = combat.limb_mut(s);
+            limb.severed = severed;
+            if severed {
+                limb.durability = 0.0;
+            }
+        }
+        let left_origin = nf.grafted_left_origin.unwrap_or(nf.kind);
+        let right_origin = nf.grafted_right_origin.unwrap_or(nf.kind);
+        combat.limb_mut(LimbSocket::LeftArm).origin_kind = left_origin;
+        combat.limb_mut(LimbSocket::RightArm).origin_kind = right_origin;
+        combat.has_offhand_shield = self.frame_variants.spec(left_origin).has_offhand_shield;
+        combat.optics_comms_degraded = combat.limb(LimbSocket::Head).severed;
+    }
+
     pub fn set_story_irreplaceable_frame(&mut self, frame_id: Option<u32>) {
         self.story_irreplaceable_frame_id = frame_id;
     }

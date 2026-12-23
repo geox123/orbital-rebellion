@@ -30,6 +30,7 @@ pub const MILITIA_SPAWN_PAD: Vec3 = Vec3::new(-68.0, 0.2, 0.0);
 pub const CROWN_SPAWN_PAD: Vec3 = Vec3::new(62.0, 0.2, 0.0);
 pub const MAX_DISPLAY_NAME_LEN: usize = 32;
 pub const MAX_RECONNECT_KEY_LEN: usize = 64;
+pub const MAX_REMEMBERED_PLAYERS: usize = 64;
 const FRAME_INTERACT_RANGE: f32 = 7.5;
 const STARTING_CHASSIS_OFFSET_X: f32 = 4.5;
 
@@ -185,6 +186,7 @@ pub struct LobbyPlayerSummary {
     pub faction: Faction,
     pub selected_frame: FrameModelKind,
     pub ready: bool,
+    pub hello_received: bool,
 }
 
 /// Reliable ordered client-to-host lobby identity and selection messages.
@@ -209,6 +211,7 @@ pub struct PlayerNetState {
     pub faction: Faction,
     pub selected_frame: FrameModelKind,
     pub ready: bool,
+    pub deployed: bool,
     pub ack_seq: u32,
     pub position: [f32; 3],
     pub velocity: [f32; 3],
@@ -363,11 +366,13 @@ struct HostedPlayer {
     player_id: PlayerId,
     display_name: String,
     reconnect_key: Option<String>,
+    hello_received: bool,
     faction: Faction,
     selected_frame: FrameModelKind,
     ready: bool,
     hangar_loadout: Option<HangarNetLoadout>,
     deployed: bool,
+    spawn_slot: usize,
     position: Vec3,
     velocity: Vec3,
     yaw: f32,
@@ -435,6 +440,7 @@ pub struct HostSessionCore {
     client_to_player: HashMap<ClientId, PlayerId>,
     remembered_players: HashMap<String, RememberedLobbyPref>,
     next_player_id: u64,
+    next_fallback_key: u64,
     tick: u64,
     debris_seed_counter: u32,
 }
@@ -449,11 +455,13 @@ impl HostSessionCore {
             player_id: host_id,
             display_name: default_pilot_display_name(host_id),
             reconnect_key: None,
+            hello_received: true,
             faction: host_faction,
             selected_frame: host_frame,
             ready: false,
             hangar_loadout: None,
             deployed: false,
+            spawn_slot: 0,
             position: faction_spawn_pad(host_faction, 0),
             velocity: Vec3::ZERO,
             yaw: faction_facing_yaw(host_faction),
@@ -472,6 +480,7 @@ impl HostSessionCore {
             client_to_player: HashMap::new(),
             remembered_players: HashMap::new(),
             next_player_id: 2,
+            next_fallback_key: 1,
             tick: 0,
             debris_seed_counter: 1,
         }
@@ -508,11 +517,19 @@ impl HostSessionCore {
         reconnect_key: Option<&str>,
         hangar_loadout: Option<HangarNetLoadout>,
     ) {
-        let Some(player) = self.players.iter_mut().find(|p| p.player_id == player_id) else {
+        let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
             return;
         };
+        let requested_key = reconnect_key.and_then(sanitize_reconnect_key);
+        let safe_key = match requested_key {
+            Some(k) if self.is_reconnect_key_in_use(&k, player_id) => {
+                Some(self.allocate_fallback_reconnect_key(player_id))
+            }
+            other => other,
+        };
+        let player = &mut self.players[p_idx];
         player.display_name = sanitize_display_name(display_name, player_id);
-        player.reconnect_key = reconnect_key.and_then(sanitize_reconnect_key);
+        player.reconnect_key = safe_key;
         player.hangar_loadout = hangar_loadout.map(sanitize_hangar_loadout);
         self.remember_player_pref(player_id);
         self.broadcast_lobby_state();
@@ -526,6 +543,9 @@ impl HostSessionCore {
         selected_frame: FrameModelKind,
         ready: bool,
     ) {
+        if self.phase != MatchPhase::StagingLobby {
+            return;
+        }
         let Some(player) = self.players.iter_mut().find(|p| p.player_id == player_id) else {
             return;
         };
@@ -536,21 +556,70 @@ impl HostSessionCore {
         self.broadcast_lobby_state();
     }
 
+    fn is_reconnect_key_in_use(&self, key: &str, exclude_pid: PlayerId) -> bool {
+        self.players
+            .iter()
+            .any(|p| p.player_id != exclude_pid && p.reconnect_key.as_deref() == Some(key))
+    }
+
+    fn allocate_fallback_reconnect_key(&mut self, pid: PlayerId) -> String {
+        loop {
+            let n = self.next_fallback_key;
+            self.next_fallback_key = self.next_fallback_key.wrapping_add(1).max(1);
+            let candidate = format!("fallback-{}-{n}", pid.0);
+            if !self.remembered_players.contains_key(&candidate)
+                && !self
+                    .players
+                    .iter()
+                    .any(|p| p.reconnect_key.as_deref() == Some(candidate.as_str()))
+            {
+                return candidate;
+            }
+        }
+    }
+
+    fn next_free_spawn_slot(
+        &self,
+        faction: Faction,
+        exclude_pid: Option<PlayerId>,
+        deployed_only: bool,
+    ) -> usize {
+        let mut slot = 0usize;
+        while self.players.iter().any(|p| {
+            Some(p.player_id) != exclude_pid
+                && p.faction == faction
+                && (!deployed_only || p.deployed)
+                && p.spawn_slot == slot
+        }) {
+            slot += 1;
+        }
+        slot
+    }
+
     fn remember_player_pref(&mut self, player_id: PlayerId) {
         let Some(p) = self.players.iter().find(|p| p.player_id == player_id) else {
             return;
         };
-        if let Some(ref key) = p.reconnect_key {
-            self.remembered_players.insert(
-                key.clone(),
-                RememberedLobbyPref {
-                    display_name: p.display_name.clone(),
-                    faction: p.faction,
-                    selected_frame: p.selected_frame,
-                    hangar_loadout: p.hangar_loadout.clone(),
-                },
-            );
+        let Some(key) = p.reconnect_key.clone() else {
+            return;
+        };
+        if !self.remembered_players.contains_key(&key)
+            && self.remembered_players.len() >= MAX_REMEMBERED_PLAYERS
+            && let Some(evict_key) = self
+                .remembered_players
+                .keys()
+                .find(|k| !self.players.iter().any(|pl| pl.reconnect_key.as_ref() == Some(*k)))
+                .cloned()
+        {
+            self.remembered_players.remove(&evict_key);
         }
+        let pref = RememberedLobbyPref {
+            display_name: p.display_name.clone(),
+            faction: p.faction,
+            selected_frame: p.selected_frame,
+            hangar_loadout: p.hangar_loadout.clone(),
+        };
+        self.remembered_players.insert(key, pref);
     }
 
     fn allocate_core_id(&self) -> LanternCoreId {
@@ -577,17 +646,6 @@ impl HostSessionCore {
         self.broadcast_reliable(&ev);
     }
 
-    fn send_lobby_state_to(&mut self, client_id: ClientId) {
-        let ev = ReliableNetEvent::LobbyStateSync {
-            phase: self.phase,
-            roster: self.lobby_roster(),
-        };
-        if let Ok(bytes) = serde_json::to_vec(&ev) {
-            self.server
-                .send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
-        }
-    }
-
     fn broadcast_snapshot_now(&mut self) {
         if let Some(snap) = self.build_snapshot()
             && let Ok(bytes) = serde_json::to_vec(&snap)
@@ -601,6 +659,9 @@ impl HostSessionCore {
         let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
             return;
         };
+        if self.players[p_idx].deployed {
+            return;
+        }
         let faction = self.players[p_idx].faction;
         let selected_frame = normalize_frame_for_faction(faction, self.players[p_idx].selected_frame);
         let loadout_opt = self.players[p_idx].hangar_loadout.clone();
@@ -609,6 +670,7 @@ impl HostSessionCore {
         let chassis_pos = starting_chassis_pos(pad, faction);
 
         self.players[p_idx].selected_frame = selected_frame;
+        self.players[p_idx].spawn_slot = slot_index;
         self.players[p_idx].position = pad;
         self.players[p_idx].velocity = Vec3::ZERO;
         self.players[p_idx].yaw = facing_yaw;
@@ -651,7 +713,7 @@ impl HostSessionCore {
     /// Transitions from `StagingLobby` into `ActiveMatch`, deploying all connected Pilots beside
     /// their chosen starting Tactical Frames at their faction staging pads.
     pub fn deploy_match(&mut self) {
-        if self.phase == MatchPhase::ActiveMatch {
+        if self.phase != MatchPhase::StagingLobby {
             return;
         }
         self.phase = MatchPhase::ActiveMatch;
@@ -797,17 +859,19 @@ impl HostSessionCore {
                     let core_id = self.allocate_core_id();
                     self.next_player_id += 1;
                     let faction = Faction::ContinentalMilitia;
-                    let slot = self.players.iter().filter(|p| p.faction == faction).count();
+                    let slot = self.next_free_spawn_slot(faction, None, false);
                     let spawn = faction_spawn_pad(faction, slot);
                     self.players.push(HostedPlayer {
                         player_id: pid,
                         display_name: default_pilot_display_name(pid),
                         reconnect_key: None,
+                        hello_received: false,
                         faction,
                         selected_frame: default_frame_for_faction(faction),
                         ready: false,
                         hangar_loadout: None,
                         deployed: false,
+                        spawn_slot: slot,
                         position: spawn,
                         velocity: Vec3::ZERO,
                         yaw: faction_facing_yaw(faction),
@@ -828,7 +892,6 @@ impl HostSessionCore {
                         self.server
                             .send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
                     }
-                    self.send_lobby_state_to(client_id);
                     self.broadcast_lobby_state();
                 }
                 ServerEvent::ClientDisconnected { client_id, .. } => {
@@ -887,13 +950,31 @@ impl HostSessionCore {
                         reconnect_key,
                         hangar_loadout,
                     } => {
-                        let key = sanitize_reconnect_key(&reconnect_key);
-                        let remembered = key
-                            .as_ref()
-                            .and_then(|k| self.remembered_players.get(k).cloned());
-                        let should_deploy = if let Some(player) =
-                            self.players.iter_mut().find(|p| p.player_id == pid)
-                        {
+                        let Some(p_idx) = self.players.iter().position(|p| p.player_id == pid)
+                        else {
+                            continue;
+                        };
+                        if self.players[p_idx].hello_received {
+                            continue;
+                        }
+                        let requested_key = sanitize_reconnect_key(&reconnect_key);
+                        let key_in_use = requested_key
+                            .as_deref()
+                            .is_some_and(|k| self.is_reconnect_key_in_use(k, pid));
+                        let key = if key_in_use {
+                            Some(self.allocate_fallback_reconnect_key(pid))
+                        } else {
+                            requested_key
+                        };
+                        let remembered = if key_in_use {
+                            None
+                        } else {
+                            key.as_ref()
+                                .and_then(|k| self.remembered_players.get(k).cloned())
+                        };
+                        let should_deploy = {
+                            let player = &mut self.players[p_idx];
+                            player.hello_received = true;
                             player.reconnect_key = key;
                             if let Some(pref) = remembered {
                                 player.display_name = pref.display_name;
@@ -902,28 +983,19 @@ impl HostSessionCore {
                                     pref.faction,
                                     pref.selected_frame,
                                 );
-                                player.hangar_loadout =
-                                    hangar_loadout.map(sanitize_hangar_loadout).or(pref.hangar_loadout);
+                                player.hangar_loadout = hangar_loadout
+                                    .map(sanitize_hangar_loadout)
+                                    .or(pref.hangar_loadout);
                             } else {
                                 player.display_name = sanitize_display_name(&display_name, pid);
                                 player.hangar_loadout = hangar_loadout.map(sanitize_hangar_loadout);
                             }
                             self.phase == MatchPhase::ActiveMatch && !player.deployed
-                        } else {
-                            false
                         };
                         self.remember_player_pref(pid);
                         if should_deploy {
-                            let faction = self
-                                .players
-                                .iter()
-                                .find(|p| p.player_id == pid)
-                                .map_or(Faction::ContinentalMilitia, |p| p.faction);
-                            let slot = self
-                                .players
-                                .iter()
-                                .filter(|p| p.player_id != pid && p.faction == faction && p.deployed)
-                                .count();
+                            let faction = self.players[p_idx].faction;
+                            let slot = self.next_free_spawn_slot(faction, Some(pid), true);
                             self.deploy_single_player(pid, slot);
                             self.broadcast_lobby_state();
                             self.broadcast_snapshot_now();
@@ -946,6 +1018,16 @@ impl HostSessionCore {
     fn process_client_inputs(&mut self) -> Vec<(PlayerId, NetInputFrame)> {
         let mut actions = Vec::new();
         let client_ids: Vec<ClientId> = self.server.clients_id();
+        if self.phase != MatchPhase::ActiveMatch {
+            for cid in client_ids {
+                while self
+                    .server
+                    .receive_message(cid, DefaultChannel::Unreliable)
+                    .is_some()
+                {}
+            }
+            return actions;
+        }
         for cid in client_ids {
             while let Some(bytes) = self.server.receive_message(cid, DefaultChannel::Unreliable) {
                 let Ok(pkt) = serde_json::from_slice::<ClientInputPacket>(&bytes) else {
@@ -1328,6 +1410,7 @@ fn hosted_to_lobby_summary(p: &HostedPlayer) -> LobbyPlayerSummary {
         faction: p.faction,
         selected_frame: p.selected_frame,
         ready: p.ready,
+        hello_received: p.hello_received,
     }
 }
 
@@ -1338,6 +1421,7 @@ fn hosted_to_net(p: &HostedPlayer) -> PlayerNetState {
         faction: p.faction,
         selected_frame: p.selected_frame,
         ready: p.ready,
+        deployed: p.deployed,
         ack_seq: p.ack_seq,
         position: p.position.to_array(),
         velocity: p.velocity.to_array(),
@@ -1448,6 +1532,9 @@ impl ClientSessionCore {
         selected_frame: FrameModelKind,
         ready: bool,
     ) {
+        if !self.is_connected() {
+            return;
+        }
         let msg = ClientControlMessage::LobbyUpdateSelection {
             faction,
             selected_frame,
@@ -1746,5 +1833,32 @@ mod tests {
         assert_eq!(default_pilot_display_name(PlayerId(3)), "Pilot 3");
         assert_eq!(default_pilot_display_name(PlayerId(4)), "Pilot 4");
         assert_eq!(default_pilot_display_name(PlayerId(9)), "Pilot 9");
+    }
+
+    #[test]
+    fn remembered_players_is_capped_and_preserves_active_keys() {
+        let base = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let scene = SectorScene::load_glb(base.join("assets/scenes/concord_valley.glb")).unwrap();
+        let pilot_tuning = crate::PilotTuning::load_ron(base.join("assets/tuning/pilot.ron")).unwrap();
+        let sim = HeadlessSimulation::new(&scene, pilot_tuning);
+        let mut host = HostSessionCore::new(&scene, sim, SkirmishConfig::default());
+        host.set_player_identity(PlayerId(1), "HostActive", Some("active-host-key"), None);
+        for i in 0..(MAX_REMEMBERED_PLAYERS - 1) {
+            host.remembered_players.insert(
+                format!("stale-{i}"),
+                RememberedLobbyPref {
+                    display_name: format!("Old {i}"),
+                    faction: Faction::ContinentalMilitia,
+                    selected_frame: FrameModelKind::Minuteman,
+                    hangar_loadout: None,
+                },
+            );
+        }
+        assert_eq!(host.remembered_players.len(), MAX_REMEMBERED_PLAYERS);
+        host.set_player_identity(PlayerId(1), "HostActive", Some("active-host-key-2"), None);
+        assert_eq!(host.remembered_players.len(), MAX_REMEMBERED_PLAYERS);
+        assert!(host.remembered_players.contains_key("active-host-key-2"));
     }
 }

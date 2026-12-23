@@ -510,6 +510,7 @@ fn leave_multiplayer_to_title(
     state.foundry_return_to_title = false;
     state.mp_return_to_pause = false;
     state.mp_return_to_lobby = false;
+    state.net_order_zone_queued = None;
     state.local_mp_ready = false;
     state.last_synced_lobby_pid = None;
     state.story_save_summary = load_story_save_summary(&paths.story_save_file);
@@ -1562,25 +1563,40 @@ impl ApplicationHandler for App {
                     }
                 }
 
-                // Mid-match rejoin or host deployment: remote client enters Playing automatically.
-                if state.screen == AppScreen::StagingLobby
-                    && let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
-                    && c_core.match_phase == MatchPhase::ActiveMatch
-                {
-                    state.screen = AppScreen::Playing;
-                    state.toast = Some(("DEPLOYED TO CONCORD VALLEY".to_string(), Instant::now()));
-                }
-                // Hydrate local lobby selection once on initial connect/rejoin so restored host
-                // preferences stick without clobbering optimistic local clicks during round-trips.
+                // Hydrate local lobby selection once on initial connect/rejoin after LobbyHello
+                // settles so restored host preferences stick without clobbering optimistic local clicks.
                 if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
                     && let ClientConnectionState::Connected { player_id, .. } = c_core.state
                     && state.last_synced_lobby_pid != Some(player_id)
-                    && let Some(me) = c_core.lobby_roster.iter().find(|r| r.player_id == player_id)
+                    && let Some(me) = c_core
+                        .lobby_roster
+                        .iter()
+                        .find(|r| r.player_id == player_id && r.hello_received)
                 {
                     state.local_mp_faction = me.faction;
                     state.local_mp_frame = me.selected_frame;
                     state.local_mp_ready = me.ready;
                     state.last_synced_lobby_pid = Some(player_id);
+                }
+                // Mid-match rejoin or host deployment: remote client enters Playing automatically
+                // once LobbyHello has been processed and the host has deployed this player.
+                if state.screen == AppScreen::StagingLobby
+                    && let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && let ClientConnectionState::Connected { player_id, .. } = c_core.state
+                    && c_core
+                        .lobby_roster
+                        .iter()
+                        .any(|r| r.player_id == player_id && r.hello_received)
+                    && c_core.latest_snapshot.as_ref().is_some_and(|snap| {
+                        snap.phase == MatchPhase::ActiveMatch
+                            && snap
+                                .players
+                                .iter()
+                                .any(|p| p.player_id == player_id && p.deployed)
+                    })
+                {
+                    state.screen = AppScreen::Playing;
+                    state.toast = Some(("DEPLOYED TO CONCORD VALLEY".to_string(), Instant::now()));
                 }
 
                 let time_sec = state.start_time.elapsed().as_secs_f32();
@@ -1589,6 +1605,16 @@ impl ApplicationHandler for App {
                     && (time_sec - state.mp_modal.last_friends_refresh_sec) >= 5.0
                 {
                     refresh_mp_modal_steam_state(state);
+                }
+
+                // Sync remote-authoritative Frame Chassis (including dynamically spawned starting
+                // and rejoined Chassis) into local sim so both frames and combat visuals render.
+                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && let Some(net_snap) = &c_core.latest_snapshot
+                {
+                    for nf in &net_snap.frames {
+                        state.sim.sync_remote_frame_snapshot(nf);
+                    }
                 }
 
                 let active_sim = state
@@ -1617,7 +1643,7 @@ impl ApplicationHandler for App {
                 let roll = state.prev_snap.roll + (curr.roll - state.prev_snap.roll) * alpha;
 
                 let raw_frames = active_sim.frames();
-                let mut frames: Vec<FrameSnapshot> = raw_frames
+                let frames: Vec<FrameSnapshot> = raw_frames
                     .iter()
                     .map(|f| {
                         let mut interp = *f;
@@ -1628,22 +1654,6 @@ impl ApplicationHandler for App {
                         interp
                     })
                     .collect();
-                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
-                    && let Some(net_snap) = &c_core.latest_snapshot
-                {
-                    for f in &mut frames {
-                        if let Some(nf) = net_snap.frames.iter().find(|nf| nf.id == f.id) {
-                            f.position = Vec3::from_array(nf.position);
-                            f.yaw = nf.yaw;
-                            f.hull = nf.core_armor;
-                            f.max_hull = nf.max_core_armor;
-                            f.power = nf.power_core.map_or(
-                                ChassisPowerState::Inert,
-                                |core| ChassisPowerState::Powered { core },
-                            );
-                        }
-                    }
-                }
                 let active_frame = curr
                     .active_frame_id
                     .and_then(|id| frames.iter().find(|f| f.id == id).copied());
@@ -1875,7 +1885,6 @@ impl ApplicationHandler for App {
                 if !remote_pilots.is_empty() {
                     append_remote_pilots(&mut state.dynamic_meshes, &remote_pilots);
                 }
-                let mut return_to_local_clicked = false;
                 if let Some(reason) = net_disconnect_reason.clone() {
                     leave_multiplayer_to_title(
                         state,
@@ -2175,30 +2184,6 @@ impl ApplicationHandler for App {
                                     });
                             });
                     }
-                    if let Some(ref reason) = net_disconnect_reason {
-                        egui::Area::new(egui::Id::unique("net_disconnect_overlay"))
-                            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                            .show(ui.ctx(), |ui| {
-                                egui::Frame::new()
-                                    .fill(egui::Color32::from_rgba_unmultiplied(24, 16, 18, 238))
-                                    .stroke(egui::Stroke::new(
-                                        1.5,
-                                        egui::Color32::from_rgb(240, 118, 102),
-                                    ))
-                                    .corner_radius(6.0)
-                                    .inner_margin(egui::Margin::symmetric(22, 14))
-                                    .show(ui, |ui| {
-                                        ui.colored_label(
-                                            egui::Color32::from_rgb(252, 160, 146),
-                                            "SESSION ENDED — RETURNED TO MENU",
-                                        );
-                                        ui.label(reason);
-                                        if ui.button("Return to Local Play").clicked() {
-                                            return_to_local_clicked = true;
-                                        }
-                                    });
-                            });
-                    }
                     if state.screen == AppScreen::Paused {
                         let can_invite = state.room_code.is_some()
                             && matches!(state.net_runtime.as_ref(), Some(GameNetRuntime::SteamHost(_)));
@@ -2289,6 +2274,7 @@ impl ApplicationHandler for App {
                     TitleAction::OpenMultiplayerModal => {
                         let _ = state.steam_session.ensure_initialized();
                         state.mp_return_to_pause = false;
+                        state.mp_return_to_lobby = false;
                         state.mp_modal.room_code_error = None;
                         state.mp_modal.local_port_error = None;
                         refresh_mp_modal_steam_state(state);
@@ -2554,6 +2540,7 @@ impl ApplicationHandler for App {
                     PauseAction::InviteFriends => {
                         let _ = state.steam_session.ensure_initialized();
                         state.mp_return_to_pause = true;
+                        state.mp_return_to_lobby = false;
                         state.mp_modal.room_code_error = None;
                         state.mp_modal.local_port_error = None;
                         refresh_mp_modal_steam_state(state);
@@ -2646,11 +2633,6 @@ impl ApplicationHandler for App {
                             Instant::now(),
                         ));
                     }
-                }
-                if return_to_local_clicked {
-                    state.steam_session.clear_rich_presence();
-                    state.net_runtime = None;
-                    state.room_code = None;
                 }
                 state.pip_focus = new_pip_focus;
                 if close_map {

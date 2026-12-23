@@ -1206,6 +1206,7 @@ mod tests {
                 faction: Faction::ContinentalMilitia,
                 selected_frame: FrameModelKind::Minuteman,
                 ready: true,
+                hello_received: true,
             },
             LobbyPlayerSummary {
                 player_id: PlayerId(2),
@@ -1213,6 +1214,7 @@ mod tests {
                 faction: Faction::OrbitalCrown,
                 selected_frame: FrameModelKind::Arbalest,
                 ready: false,
+                hello_received: true,
             },
         ];
         let state = StagingLobbyState {
