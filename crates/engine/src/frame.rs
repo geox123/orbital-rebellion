@@ -88,6 +88,8 @@ pub enum FrameModelKind {
     Spectre,
     Aegis,
     Arbalest,
+    // Story Mode exclusive one-of-a-kind hero Prototype Frame (excluded from Skirmish ROSTER_ALL)
+    Prototype,
 }
 
 impl FrameModelKind {
@@ -112,14 +114,15 @@ impl FrameModelKind {
             Self::Minuteman
             | Self::RangerCourier
             | Self::IronwallSapper
-            | Self::LonghunterRifleman => Faction::ContinentalMilitia,
+            | Self::LonghunterRifleman
+            | Self::Prototype => Faction::ContinentalMilitia,
             Self::Vanguard | Self::Spectre | Self::Aegis | Self::Arbalest => Faction::OrbitalCrown,
         }
     }
 
     pub fn role(self) -> FrameRole {
         match self {
-            Self::Minuteman | Self::Vanguard => FrameRole::Assault,
+            Self::Minuteman | Self::Vanguard | Self::Prototype => FrameRole::Assault,
             Self::RangerCourier | Self::Spectre => FrameRole::Recon,
             Self::IronwallSapper | Self::Aegis => FrameRole::Breacher,
             Self::LonghunterRifleman | Self::Arbalest => FrameRole::Sniper,
@@ -143,6 +146,7 @@ impl FrameModelKind {
             Self::Spectre => "SPECTRE INTERCEPTOR",
             Self::Aegis => "AEGIS BASTION",
             Self::Arbalest => "ARBALEST MARKSMAN",
+            Self::Prototype => "LIBERTY PROTOTYPE XF-01",
         }
     }
 
@@ -156,6 +160,7 @@ impl FrameModelKind {
             Self::Spectre => "SPC",
             Self::Aegis => "AEG",
             Self::Arbalest => "ARB",
+            Self::Prototype => "PRT",
         }
     }
 
@@ -169,6 +174,7 @@ impl FrameModelKind {
             "spectre" => Some(Self::Spectre),
             "aegis" => Some(Self::Aegis),
             "arbalest" => Some(Self::Arbalest),
+            "prototype" => Some(Self::Prototype),
             _ => None,
         }
     }
@@ -540,6 +546,30 @@ impl Default for MobilityMultipliers {
     }
 }
 
+/// Experimental reactor overdrive burst state exclusive to the Story `Prototype` Frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ReactorOverdriveState {
+    pub active_remaining: f32,
+    pub heat: f32,
+    pub cooldown_remaining: f32,
+}
+
+impl ReactorOverdriveState {
+    pub const DURATION_SEC: f32 = 4.5;
+    pub const COOLDOWN_SEC: f32 = 6.0;
+    pub const SPEED_MULT: f32 = 1.35;
+    pub const DASH_COOLDOWN_MULT: f32 = 0.50;
+    pub const FIRE_RATE_MULT: f32 = 1.40;
+
+    pub fn is_active(self) -> bool {
+        self.active_remaining > 0.0
+    }
+
+    pub fn can_activate(self) -> bool {
+        self.active_remaining <= 0.0 && self.cooldown_remaining <= 0.0
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct FrameSnapshot {
     pub id: u32,
@@ -558,6 +588,7 @@ pub struct FrameSnapshot {
     pub hop_cooldown: f32,
     pub occupied_by_pilot: bool,
     pub mobility: MobilityMultipliers,
+    pub overdrive: ReactorOverdriveState,
 }
 
 /// Computed camera pose and converged weapon aim line for a piloted Tactical Frame.
@@ -610,6 +641,12 @@ pub enum FrameEvent {
         damage: f32,
         remaining_hull: f32,
         critical: bool,
+    },
+    OverdriveActivated {
+        frame_id: u32,
+    },
+    OverdriveCooled {
+        frame_id: u32,
     },
 }
 

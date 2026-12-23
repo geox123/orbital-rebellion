@@ -180,7 +180,45 @@ impl FrameVariantCatalog {
         &self.variants
     }
 
+    pub fn story_prototype() -> FrameVariantSpec {
+        FrameVariantSpec {
+            kind: FrameModelKind::Prototype,
+            display_name: "LIBERTY PROTOTYPE XF-01".to_string(),
+            faction: Faction::ContinentalMilitia,
+            role: FrameRole::Assault,
+            generation_label: "GEN-III FOUNDERS PROTOTYPE".to_string(),
+            max_core_armor: 440.0,
+            head_durability: 115.0,
+            arm_durability: 155.0,
+            pauldron_durability: 120.0,
+            pauldron_damage_absorption: 0.60,
+            walk_speed: 10.6,
+            dash_speed: 27.5,
+            dash_duration: 0.34,
+            dash_cooldown: 0.72,
+            hop_velocity: 11.2,
+            primary_weapon: FrameWeaponKind::FrameRailMusket,
+            has_offhand_shield: true,
+            shield_damage_multiplier: 0.38,
+            visual: FrameVisualStyle {
+                primary_tint: [0.18, 0.28, 0.52, 1.0],
+                accent_tint: [0.92, 0.72, 0.30, 1.0],
+                visor_rgb: [0.98, 0.84, 0.42],
+                has_horizontal_visor: true,
+                rust_weathering: 0.08,
+                exposed_wiring_bundles: false,
+                welded_patch_plates: false,
+                aero_brow_crest: true,
+            },
+        }
+    }
+
     pub fn spec(&self, kind: FrameModelKind) -> &FrameVariantSpec {
+        if kind == FrameModelKind::Prototype {
+            static PROTOTYPE_SPEC: std::sync::OnceLock<FrameVariantSpec> =
+                std::sync::OnceLock::new();
+            return PROTOTYPE_SPEC.get_or_init(Self::story_prototype);
+        }
         self.variants
             .iter()
             .find(|v| v.kind == kind)

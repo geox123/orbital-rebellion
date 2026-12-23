@@ -74,6 +74,17 @@ pub fn build_frame_visuals(
             model: Mat4::from_rotation_translation(tilt_rot, combat.position),
             tint,
         });
+        if combat.kind == FrameModelKind::Prototype {
+            // Burnished-brass founder sternum crest distinguishing the one-of-a-kind hero Prototype.
+            append_oriented_box(
+                outlined_verts,
+                outlined_indices,
+                combat.position + tilt_rot * Vec3::new(0.0, 4.35, -0.82),
+                tilt_rot,
+                Vec3::new(0.46, 0.24, 0.14),
+                chassis_style.accent_tint,
+            );
+        }
 
         // 2. Head & pauldrons when unsevered, styled by each socket's origin variant.
         for (socket, part, offset) in [

@@ -4,6 +4,7 @@ mod frame_visuals;
 mod hangar_ui;
 mod net_steam;
 mod renderer;
+mod story_ui;
 mod tactical_map;
 mod watcher;
 
@@ -25,11 +26,11 @@ use orbital_rebellion_engine::{
     ClientConnectionState, ClientNetSession, ClientSessionCore, CombatEvent, DeploymentSector,
     DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction,
     FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype,
-    FrameSnapshot, FrameTuning, FrameVariantCatalog, HeadlessSimulation, HostNetSession,
+    FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation, HostNetSession,
     HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture,
     KnoxSnapshot, LimbSocket, MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput, PilotSnapshot,
     PilotTuning, PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent,
-    TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
+    StoryCampaignState, StoryEvent, TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -62,6 +63,7 @@ struct AssetPaths {
     concord_frame_nav: PathBuf,
     barn_hangar_scene: PathBuf,
     hangar_save_file: PathBuf,
+    story_save_file: PathBuf,
     minuteman_model: PathBuf,
     royal_dragoon_model: PathBuf,
 }
@@ -90,6 +92,7 @@ impl AssetPaths {
             concord_frame_nav: root.join("assets/nav/concord_valley_frame.nav"),
             barn_hangar_scene: root.join("assets/scenes/barn_hangar.glb"),
             hangar_save_file: root.join("saves/barn_hangar_profile.ron"),
+            story_save_file: root.join("saves/story_campaign.ron"),
             minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
             royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
         }
@@ -365,6 +368,9 @@ struct AppState {
     hangar_profile: BarnHangarProfile,
     hangar_ui_open: bool,
     current_sector: ActiveSector,
+    game_mode: GameMode,
+    story_campaign: Option<StoryCampaignState>,
+    overdrive_queued: bool,
 }
 
 struct App {
@@ -372,6 +378,7 @@ struct App {
     sector: ActiveSector,
     smoke_test_frames: Option<u64>,
     net_mode: Option<NetLaunchMode>,
+    game_mode: GameMode,
     state: Option<AppState>,
     init_error: Option<String>,
 }
@@ -382,12 +389,14 @@ impl App {
         sector: ActiveSector,
         smoke_test_frames: Option<u64>,
         net_mode: Option<NetLaunchMode>,
+        game_mode: GameMode,
     ) -> Self {
         Self {
             paths,
             sector,
             smoke_test_frames,
             net_mode,
+            game_mode,
             state: None,
             init_error: None,
         }
@@ -524,11 +533,24 @@ impl ApplicationHandler for App {
             frame_tuning,
             frame_variants,
         );
+        let story_campaign = if self.game_mode == GameMode::SoloStory {
+            let camp = StoryCampaignState::load_ron(&self.paths.story_save_file)
+                .unwrap_or_else(|_| StoryCampaignState::new(sim.frame_variants()));
+            if let Some(first_id) = sim.frames().first().map(|f| f.id) {
+                let _ = sim.apply_chassis_loadout(first_id, &camp.hangar_profile.active_loadout);
+                sim.set_story_irreplaceable_frame(Some(first_id));
+            }
+            Some(camp)
+        } else {
+            None
+        };
         let hangar_profile = BarnHangarProfile::load_ron(&self.paths.hangar_save_file)
             .unwrap_or_else(|_| {
                 BarnHangarProfile::starter(FrameModelKind::Minuteman, sim.frame_variants())
             });
-        apply_active_loadout(&mut sim, &hangar_profile);
+        if story_campaign.is_none() {
+            apply_active_loadout(&mut sim, &hangar_profile);
+        }
         let knox_barks_for_net = knox_barks.clone();
         let nav_maps_for_net = nav_maps.clone();
         sim.update_knox_barks(knox_barks);
@@ -614,6 +636,9 @@ impl ApplicationHandler for App {
             hangar_profile,
             hangar_ui_open: self.sector == ActiveSector::BarnHangar,
             current_sector: self.sector,
+            game_mode: self.game_mode,
+            story_campaign,
+            overdrive_queued: false,
         });
     }
 
@@ -709,6 +734,8 @@ impl ApplicationHandler for App {
                                 state.extract_core_queued = true;
                             } else if code == KeyCode::KeyJ && !event.repeat {
                                 state.jettison_queued = true;
+                            } else if code == KeyCode::KeyZ && !event.repeat {
+                                state.overdrive_queued = true;
                             } else if code == KeyCode::KeyQ && !event.repeat {
                                 state.cycle_knox_posture_queued = true;
                             } else if code == KeyCode::Digit1 && !event.repeat {
@@ -886,6 +913,18 @@ impl ApplicationHandler for App {
                                     Instant::now(),
                                 ));
                             }
+                            FrameEvent::OverdriveActivated { .. } => {
+                                state.toast = Some((
+                                    "REACTOR OVERDRIVE ENGAGED — +35% SPEED / +40% ROF".to_string(),
+                                    Instant::now(),
+                                ));
+                            }
+                            FrameEvent::OverdriveCooled { .. } => {
+                                state.toast = Some((
+                                    "OVERDRIVE VENTED — READY [Z]".to_string(),
+                                    Instant::now(),
+                                ));
+                            }
                             _ => {}
                         }
                     }
@@ -981,8 +1020,18 @@ impl ApplicationHandler for App {
                     state.toggle_camera_queued = false;
                     state.extract_core_queued = false;
                     state.jettison_queued = false;
+                    for s_ev in state.sim.drain_story_events() {
+                        if let StoryEvent::MissionFailed { reason, .. } = s_ev
+                            && let Some(ref mut camp) = state.story_campaign
+                        {
+                            camp.mark_mission_failed(reason.clone());
+                            set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                            state.toast = Some((reason, Instant::now()));
+                        }
+                    }
                     state.knox_posture_queued = None;
                     state.cycle_knox_posture_queued = false;
+                    state.overdrive_queued = false;
                     state.accumulator -= FIXED_DT;
                 }
 
@@ -1289,6 +1338,7 @@ impl ApplicationHandler for App {
                 let mut close_map = false;
                 let mut new_pip_focus = state.pip_focus;
                 let mut hangar_res = hangar_ui::HangarUiResult::default();
+                let mut story_res = story_ui::StoryUiResult::default();
                 let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
@@ -1381,6 +1431,32 @@ impl ApplicationHandler for App {
                             close_map = res.close_requested;
                         }
                     }
+                    if state.game_mode == GameMode::SoloStory
+                        && let Some(ref camp) = state.story_campaign
+                    {
+                        story_res = story_ui::draw_story_hud(ui.ctx(), camp);
+                    }
+                    if let Some(af) = active_frame
+                        && af.kind == FrameModelKind::Prototype
+                    {
+                        let od = af.overdrive;
+                        let label = if od.is_active() {
+                            format!("OVERDRIVE ACTIVE ({:.1}s)", od.active_remaining)
+                        } else if od.cooldown_remaining > 0.0 {
+                            format!("OVERDRIVE VENTING ({:.1}s)", od.cooldown_remaining)
+                        } else {
+                            "OVERDRIVE READY [Z]".to_string()
+                        };
+                        egui::Area::new(egui::Id::unique("overdrive_gauge"))
+                            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
+                            .show(ui.ctx(), |ui| {
+                                ui.add(
+                                    egui::ProgressBar::new(od.heat)
+                                        .desired_width(220.0)
+                                        .text(label),
+                                );
+                            });
+                    }
                     if state.hangar_ui_open {
                         hangar_res = hangar_ui::draw_barn_hangar_ui(
                             ui.ctx(),
@@ -1434,6 +1510,30 @@ impl ApplicationHandler for App {
                             });
                     }
                 });
+                if story_res.open_hangar {
+                    state.hangar_ui_open = true;
+                    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                }
+                if story_res.advance_stage
+                    && let Some(ref mut camp) = state.story_campaign
+                {
+                    let _ = camp.advance_stage();
+                    let _ = camp.save_ron(&self.paths.story_save_file);
+                    if let Some(sec) = camp.stage.sector() {
+                        let _ = deploy_sector_from_hangar(state, &self.paths, sec);
+                    }
+                }
+                if story_res.retry_checkpoint
+                    && let Some(ref mut camp) = state.story_campaign
+                {
+                    camp.retry_from_checkpoint();
+                    let _ = camp.save_ron(&self.paths.story_save_file);
+                    let sec = camp.stage.sector().unwrap_or(DeploymentSector::Courtyard);
+                    let _ = deploy_sector_from_hangar(state, &self.paths, sec);
+                    if let Some(first_id) = state.sim.frames().first().map(|f| f.id) {
+                        state.sim.set_story_irreplaceable_frame(Some(first_id));
+                    }
+                }
                 if hangar_res.loadout_changed {
                     let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
                     apply_active_loadout(&mut state.sim, &state.hangar_profile);
@@ -1576,6 +1676,7 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
         jettison_arm: state.jettison_queued.then_some(ArmSide::Right),
         knox_posture: state.knox_posture_queued,
         cycle_knox_posture: state.cycle_knox_posture_queued,
+        activate_overdrive: state.overdrive_queued,
         look_delta_x: state.pending_look.0,
         look_delta_y: state.pending_look.1,
     }
@@ -2423,13 +2524,21 @@ fn deploy_sector_from_hangar(
     Ok(())
 }
 
-fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>) {
+fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMode) {
     let mut sector: Option<ActiveSector> = None;
     let mut smoke_test_frames = None;
     let mut net_mode = None;
+    let mut game_mode = GameMode::MultiplayerSkirmish;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--mode" => {
+                if let Some(val) = args.next()
+                    && val == "story"
+                {
+                    game_mode = GameMode::SoloStory;
+                }
+            }
             "--smoke-test-frames" => {
                 if let Some(val) = args.next() {
                     smoke_test_frames = val.parse::<u64>().ok();
@@ -2476,7 +2585,7 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>) {
             ActiveSector::Courtyard
         }
     });
-    (resolved_sector, smoke_test_frames, net_mode)
+    (resolved_sector, smoke_test_frames, net_mode, game_mode)
 }
 
 #[derive(Clone, Debug)]
@@ -2488,12 +2597,12 @@ enum NetLaunchMode {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (sector, smoke_test_frames, net_mode) = parse_cli_args();
+    let (sector, smoke_test_frames, net_mode, game_mode) = parse_cli_args();
     let paths = AssetPaths::resolve();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = App::new(paths, sector, smoke_test_frames, net_mode);
+    let mut app = App::new(paths, sector, smoke_test_frames, net_mode, game_mode);
     event_loop.run_app(&mut app)?;
 
     if let Some(err) = app.init_error {

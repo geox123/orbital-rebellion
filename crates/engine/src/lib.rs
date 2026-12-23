@@ -10,6 +10,7 @@ pub mod net;
 pub mod scene;
 pub mod sim;
 pub mod skirmish;
+pub mod story;
 pub mod traversal;
 pub mod tuning;
 pub mod variants;
@@ -21,7 +22,8 @@ pub use combat::{
 pub use frame::{
     ArmRigGeometry, BaseRigLineage, CameraMode, ChassisPowerState, Faction, FrameCameraSnapshot,
     FrameEvent, FrameModelKind, FramePartKind, FramePrototype, FrameRigParts, FrameRole,
-    FrameSnapshot, FrameTuning, LanternCoreId, MobilityMultipliers, RigJointPivots,
+    FrameSnapshot, FrameTuning, LanternCoreId, MobilityMultipliers, ReactorOverdriveState,
+    RigJointPivots,
 };
 pub use frame_combat::{
     ActiveGraftSnapshot, ArmPoseSnapshot, ArmSide, DroppedFrameWeaponSnapshot, FrameCombatEvent,
@@ -60,6 +62,7 @@ pub use skirmish::{
     CaptureZoneState, InfantryBotSnapshot, MatchOutcome, RespawnSectorChoice, SkirmishConfig,
     SkirmishEvent, SkirmishSnapshot, TacticalCommand,
 };
+pub use story::{GameMode, StoryCampaignState, StoryEvent, StoryMissionStatus, StoryStage};
 pub use traversal::TraversalState;
 pub use tuning::PilotTuning;
 pub use variants::{FrameVariantCatalog, FrameVariantSpec, FrameVisualStyle};

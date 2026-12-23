@@ -70,6 +70,7 @@ pub struct PilotInput {
     pub jettison_arm: Option<ArmSide>,
     pub knox_posture: Option<KnoxPosture>,
     pub cycle_knox_posture: bool,
+    pub activate_overdrive: bool,
     pub look_delta_x: f32,
     pub look_delta_y: f32,
 }
@@ -150,6 +151,9 @@ pub struct HeadlessSimulation {
     knox_fire_cooldown: f32,
     skirmish: Option<SectorDirector>,
     skirmish_events: Vec<SkirmishEvent>,
+    story_irreplaceable_frame_id: Option<u32>,
+    finale_sacrifice_protected: bool,
+    story_events: Vec<crate::story::StoryEvent>,
     weapons: WeaponCatalog,
     controller: KinematicCharacterController,
     frame_controller: KinematicCharacterController,
@@ -286,6 +290,9 @@ impl HeadlessSimulation {
             knox_fire_cooldown: 0.0,
             skirmish: None,
             skirmish_events: Vec::new(),
+            story_irreplaceable_frame_id: None,
+            finale_sacrifice_protected: false,
+            story_events: Vec::new(),
             weapons,
             controller,
             frame_controller,
@@ -378,6 +385,7 @@ impl HeadlessSimulation {
             hop_cooldown: 0.0,
             occupied_by_pilot: false,
             mobility: crate::frame::MobilityMultipliers::default(),
+            overdrive: crate::frame::ReactorOverdriveState::default(),
         };
         let combat = FrameCombatSnapshot::new_from_variant(id, variant, position, yaw);
         (snap, combat)
@@ -439,6 +447,18 @@ impl HeadlessSimulation {
         self.frames.push(snap);
         self.frame_combats.push(combat);
         id
+    }
+
+    pub fn set_story_irreplaceable_frame(&mut self, frame_id: Option<u32>) {
+        self.story_irreplaceable_frame_id = frame_id;
+    }
+
+    pub fn set_finale_sacrifice_protected(&mut self, protected: bool) {
+        self.finale_sacrifice_protected = protected;
+    }
+
+    pub fn drain_story_events(&mut self) -> Vec<crate::story::StoryEvent> {
+        std::mem::take(&mut self.story_events)
     }
 
     pub fn set_nav_maps(&mut self, nav: DualScaleNavMaps) {
@@ -1215,6 +1235,14 @@ impl HeadlessSimulation {
             .ecs
             .get::<&PilotComponent>(self.pilot_entity)
             .expect("pilot entity exists");
+        let is_irreplaceable_loss =
+            self.story_irreplaceable_frame_id == Some(frame_id) && !self.finale_sacrifice_protected;
+        if is_irreplaceable_loss {
+            self.story_events.push(crate::story::StoryEvent::MissionFailed {
+                frame_id,
+                reason: "PROTOTYPE FRAME DESTROYED — MISSION FAILED".to_string(),
+            });
+        }
         if pilot.active_frame_id == Some(frame_id) {
             let (forward, _) = yaw_basis(frame_yaw);
             pilot.active_frame_id = None;
@@ -1233,7 +1261,8 @@ impl HeadlessSimulation {
                 frame_id,
                 launch_velocity,
             });
-        } else if !was_occupied
+        } else if !is_irreplaceable_loss
+            && !was_occupied
             && let Some(core) = docked_core
         {
             // Unmanned Chassis destruction wirelessly auto-recalls the Lantern Core intact to the Pilot.
@@ -2306,9 +2335,45 @@ impl HeadlessSimulation {
         frame.hop_cooldown = (frame.hop_cooldown - dt).max(0.0);
         frame.yaw = pilot.yaw;
 
-        let walk_spd = variant.walk_speed * frame.mobility.walk;
-        let dash_spd = variant.dash_speed * frame.mobility.dash;
-        let dash_cd = variant.dash_cooldown * frame.mobility.dash_cooldown;
+        // Update Story Prototype exclusive Reactor Overdrive burst / heat / venting cooldown.
+        if frame.kind == FrameModelKind::Prototype {
+            use crate::frame::ReactorOverdriveState;
+            if input.activate_overdrive && frame.overdrive.can_activate() {
+                frame.overdrive.active_remaining = ReactorOverdriveState::DURATION_SEC;
+                self.frame_events
+                    .push(FrameEvent::OverdriveActivated { frame_id });
+            } else if frame.overdrive.active_remaining > 0.0 {
+                frame.overdrive.active_remaining = (frame.overdrive.active_remaining - dt).max(0.0);
+                frame.overdrive.heat =
+                    (frame.overdrive.heat + dt / ReactorOverdriveState::DURATION_SEC).min(1.0);
+                if frame.overdrive.active_remaining == 0.0 {
+                    frame.overdrive.cooldown_remaining = ReactorOverdriveState::COOLDOWN_SEC;
+                }
+            } else if frame.overdrive.cooldown_remaining > 0.0 {
+                frame.overdrive.cooldown_remaining =
+                    (frame.overdrive.cooldown_remaining - dt).max(0.0);
+                frame.overdrive.heat =
+                    (frame.overdrive.heat - dt / ReactorOverdriveState::COOLDOWN_SEC).max(0.0);
+                if frame.overdrive.cooldown_remaining == 0.0 {
+                    frame.overdrive.heat = 0.0;
+                    self.frame_events
+                        .push(FrameEvent::OverdriveCooled { frame_id });
+                }
+            }
+        }
+        let od_speed = if frame.overdrive.is_active() {
+            crate::frame::ReactorOverdriveState::SPEED_MULT
+        } else {
+            1.0
+        };
+        let od_cd = if frame.overdrive.is_active() {
+            crate::frame::ReactorOverdriveState::DASH_COOLDOWN_MULT
+        } else {
+            1.0
+        };
+        let walk_spd = variant.walk_speed * frame.mobility.walk * od_speed;
+        let dash_spd = variant.dash_speed * frame.mobility.dash * od_speed;
+        let dash_cd = variant.dash_cooldown * frame.mobility.dash_cooldown * od_cd;
 
         if input.sprint && frame.dash_cooldown <= 0.0 && frame.dash_remaining <= 0.0 {
             let dash_dir = if has_move { wish } else { forward };
@@ -2435,7 +2500,12 @@ impl HeadlessSimulation {
                 self.frame_combat_events
                     .push(FrameCombatEvent::PrimaryWeaponOffline { frame_id });
             } else if let Some(spec) = fire_spec {
-                pilot.weapon.fire_cooldown = spec.fire_interval;
+                let od_fire_mult = if self.frames[frame_idx].overdrive.is_active() {
+                    crate::frame::ReactorOverdriveState::FIRE_RATE_MULT
+                } else {
+                    1.0
+                };
+                pilot.weapon.fire_cooldown = spec.fire_interval / od_fire_mult;
                 let muzzle = self.frame_combats[frame_idx].right_arm_pose.wrist;
                 let aim_dir = self
                     .compute_frame_camera(frame_id, pilot.yaw, pilot.pitch, pilot.camera_mode)

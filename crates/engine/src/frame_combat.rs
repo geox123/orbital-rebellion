@@ -158,6 +158,7 @@ impl FrameWeaponKind {
             FrameModelKind::Spectre => Self::SpectrePulseCarbine,
             FrameModelKind::Aegis => Self::AegisSiegeProjector,
             FrameModelKind::Arbalest => Self::ArbalestLinearCannon,
+            FrameModelKind::Prototype => Self::FrameRailMusket,
         }
     }
 }
