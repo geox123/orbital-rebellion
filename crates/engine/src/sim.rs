@@ -9,6 +9,10 @@ use crate::combat::{
     TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
     ray_aabb_toi,
 };
+use crate::frame::{
+    CameraMode, ChassisPowerState, FrameCameraSnapshot, FrameEvent, FrameSnapshot, FrameTuning,
+    LanternCoreId,
+};
 use crate::traversal::{
     MantleMotion, TraversalState, find_best_grapple_anchor, has_headroom_to_stand, look_direction,
     probe_ledge_mantle, probe_wall_run, sample_ground_normal, step_slide_velocity,
@@ -34,6 +38,9 @@ pub struct PilotInput {
     pub fire: bool,
     pub reload: bool,
     pub interact: bool,
+    pub eject: bool,
+    pub toggle_camera: bool,
+    pub extract_core: bool,
     pub look_delta_x: f32,
     pub look_delta_y: f32,
 }
@@ -54,6 +61,9 @@ pub struct PilotSnapshot {
     pub weapon: WeaponState,
     pub recoil_pitch_offset: f32,
     pub slide_ready: bool,
+    pub active_frame_id: Option<u32>,
+    pub has_lantern_core: bool,
+    pub camera_mode: CameraMode,
     pub tick: u64,
 }
 
@@ -77,6 +87,9 @@ struct PilotComponent {
     weapon: WeaponState,
     recoil_pitch_offset: f32,
     fire_held_last_tick: bool,
+    active_frame_id: Option<u32>,
+    carried_core: Option<LanternCoreId>,
+    camera_mode: CameraMode,
 }
 
 pub struct HeadlessSimulation {
@@ -89,9 +102,13 @@ pub struct HeadlessSimulation {
     dropped_weapons: Vec<DroppedWeaponSnapshot>,
     tracers: Vec<TracerSnapshot>,
     events: Vec<CombatEvent>,
+    frames: Vec<FrameSnapshot>,
+    frame_events: Vec<FrameEvent>,
     weapons: WeaponCatalog,
     controller: KinematicCharacterController,
+    frame_controller: KinematicCharacterController,
     tuning: PilotTuning,
+    frame_tuning: FrameTuning,
     spawn_pos: Vec3,
     spawn_yaw: f32,
     tick: u64,
@@ -99,10 +116,27 @@ pub struct HeadlessSimulation {
 
 impl HeadlessSimulation {
     pub fn new(scene: &SectorScene, tuning: PilotTuning) -> Self {
-        Self::with_weapons(scene, tuning, WeaponCatalog::default())
+        Self::with_catalogs(scene, tuning, WeaponCatalog::default(), FrameTuning::default())
     }
 
     pub fn with_weapons(scene: &SectorScene, tuning: PilotTuning, weapons: WeaponCatalog) -> Self {
+        Self::with_catalogs(scene, tuning, weapons, FrameTuning::default())
+    }
+
+    pub fn with_frame_tuning(
+        scene: &SectorScene,
+        tuning: PilotTuning,
+        frame_tuning: FrameTuning,
+    ) -> Self {
+        Self::with_catalogs(scene, tuning, WeaponCatalog::default(), frame_tuning)
+    }
+
+    pub fn with_catalogs(
+        scene: &SectorScene,
+        tuning: PilotTuning,
+        weapons: WeaponCatalog,
+        frame_tuning: FrameTuning,
+    ) -> Self {
         let starting_weapon = WeaponState::from_spec(weapons.spec(WeaponKind::M76MinutemanRifle));
         let mut ecs = World::new();
         let pilot_entity = ecs.spawn((PilotComponent {
@@ -124,6 +158,9 @@ impl HeadlessSimulation {
             weapon: starting_weapon,
             recoil_pitch_offset: 0.0,
             fire_held_last_tick: false,
+            active_frame_id: None,
+            carried_core: Some(LanternCoreId(1)),
+            camera_mode: CameraMode::ThirdPersonChase,
         },));
 
         let mut physics = PhysicsWorld::new();
@@ -143,6 +180,20 @@ impl HeadlessSimulation {
             ..KinematicCharacterController::default()
         };
 
+        let frame_controller = KinematicCharacterController {
+            offset: CharacterLength::Absolute(0.04),
+            slide: true,
+            autostep: Some(CharacterAutostep {
+                max_height: CharacterLength::Absolute(0.65),
+                min_width: CharacterLength::Absolute(0.45),
+                include_dynamic_bodies: false,
+            }),
+            max_slope_climb_angle: 38.0_f32.to_radians(),
+            min_slope_slide_angle: 42.0_f32.to_radians(),
+            snap_to_ground: Some(CharacterLength::Absolute(0.45)),
+            ..KinematicCharacterController::default()
+        };
+
         let mut sim = Self {
             ecs,
             pilot_entity,
@@ -153,9 +204,13 @@ impl HeadlessSimulation {
             dropped_weapons: Vec::new(),
             tracers: Vec::new(),
             events: Vec::new(),
+            frames: Vec::new(),
+            frame_events: Vec::new(),
             weapons,
             controller,
+            frame_controller,
             tuning,
+            frame_tuning,
             spawn_pos: scene.pilot_spawn,
             spawn_yaw: scene.pilot_spawn_yaw,
             tick: 0,
@@ -223,6 +278,160 @@ impl HeadlessSimulation {
         std::mem::take(&mut self.events)
     }
 
+    pub fn frame_tuning(&self) -> &FrameTuning {
+        &self.frame_tuning
+    }
+
+    pub fn update_frame_tuning(&mut self, tuning: FrameTuning) {
+        let new_max = tuning.max_hull.max(1.0);
+        for frame in &mut self.frames {
+            let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
+            frame.max_hull = new_max;
+            frame.hull = new_max * ratio;
+            frame.hull_damage_ratio = (1.0 - ratio).clamp(0.0, 1.0);
+            frame.critical_eject_warning = frame.hull <= new_max * tuning.critical_hull_ratio;
+        }
+        self.frame_tuning = tuning;
+    }
+
+    pub fn frames(&self) -> Vec<FrameSnapshot> {
+        self.frames.clone()
+    }
+
+    pub fn active_frame(&self) -> Option<FrameSnapshot> {
+        let id = self
+            .ecs
+            .get::<&PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists")
+            .active_frame_id?;
+        self.frames.iter().find(|f| f.id == id).copied()
+    }
+
+    fn nearby_frame_index(&self, feet_pos: Vec3) -> Option<(usize, f32)> {
+        self.frames
+            .iter()
+            .enumerate()
+            .filter_map(|(i, f)| {
+                let dx = f.position.x - feet_pos.x;
+                let dz = f.position.z - feet_pos.z;
+                let dy = (f.position.y - feet_pos.y).abs();
+                let horiz = (dx * dx + dz * dz).sqrt();
+                (horiz <= self.frame_tuning.embark_range && dy <= 6.2).then_some((i, horiz))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    pub fn nearby_frame(&self) -> Option<FrameSnapshot> {
+        let pilot = self
+            .ecs
+            .get::<&PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists");
+        if pilot.active_frame_id.is_some() {
+            return None;
+        }
+        let (idx, _) = self.nearby_frame_index(pilot.feet_pos)?;
+        Some(self.frames[idx])
+    }
+
+    pub fn drain_frame_events(&mut self) -> Vec<FrameEvent> {
+        std::mem::take(&mut self.frame_events)
+    }
+
+    pub fn set_pilot_has_core(&mut self, core: Option<LanternCoreId>) {
+        let mut pilot = self
+            .ecs
+            .get::<&mut PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists");
+        pilot.carried_core = core;
+    }
+
+    pub fn set_frame_pose(&mut self, frame_id: u32, pos: Vec3, yaw: f32) {
+        if let Some(frame) = self.frames.iter_mut().find(|f| f.id == frame_id) {
+            frame.position = pos;
+            frame.velocity = Vec3::ZERO;
+            frame.yaw = yaw;
+            frame.dash_remaining = 0.0;
+        }
+    }
+
+    pub fn damage_frame(&mut self, frame_id: u32, damage: f32) {
+        let crit_ratio = self.frame_tuning.critical_hull_ratio;
+        let Some(frame) = self.frames.iter_mut().find(|f| f.id == frame_id) else {
+            return;
+        };
+        let damage = damage.max(0.0);
+        frame.hull = (frame.hull - damage).max(0.0);
+        frame.hull_damage_ratio = (1.0 - frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
+        let critical = frame.hull <= frame.max_hull * crit_ratio;
+        frame.critical_eject_warning = critical;
+        self.frame_events.push(FrameEvent::HullDamaged {
+            frame_id,
+            damage,
+            remaining_hull: frame.hull,
+            critical,
+        });
+    }
+
+    /// Computes either the collision-clamped 3P chase camera or 1P cockpit camera for a Frame.
+    /// Third-person collision sweeps against fixed world geometry only, ignoring Infantry/dummies.
+    pub fn compute_frame_camera(
+        &self,
+        frame_id: u32,
+        yaw: f32,
+        pitch: f32,
+        mode: CameraMode,
+    ) -> Option<FrameCameraSnapshot> {
+        let frame = self.frames.iter().find(|f| f.id == frame_id)?;
+        let ft = &self.frame_tuning;
+        let (sin_y, cos_y) = yaw.sin_cos();
+        let forward = Vec3::new(-sin_y, 0.0, -cos_y);
+        let right = Vec3::new(cos_y, 0.0, -sin_y);
+        let look_dir = look_direction(yaw, pitch);
+        let weapon_muzzle = frame.position + Vec3::Y * 4.2 + right * 2.1 + forward * 1.4;
+
+        let (position, clamped) = match mode {
+            CameraMode::FirstPersonCockpit => (
+                frame.position + Vec3::Y * ft.cockpit_eye_height + forward * 0.55,
+                false,
+            ),
+            CameraMode::ThirdPersonChase => {
+                let anchor =
+                    frame.position + Vec3::Y * ft.chase_offset_up + right * ft.chase_offset_right;
+                let back = -look_dir;
+                let dispatcher = DefaultQueryDispatcher;
+                let queries = self.query_pipeline(&dispatcher);
+                let probe = Ball::new(0.25);
+                let start = Pose::from_translation(Vector::new(anchor.x, anchor.y, anchor.z));
+                let opts =
+                    rapier3d::parry::query::details::ShapeCastOptions::with_max_time_of_impact(
+                        ft.chase_distance,
+                    );
+                if let Some((_handle, hit)) =
+                    queries.cast_shape(&start, Vector::new(back.x, back.y, back.z), &probe, opts)
+                {
+                    let dist = (hit.time_of_impact - 0.15).max(0.5);
+                    (anchor + back * dist, true)
+                } else {
+                    (anchor + back * ft.chase_distance, false)
+                }
+            }
+        };
+
+        let (hit_dist, _) = self.raycast_world_and_dummies(position, look_dir, 200.0);
+        let aim_point = position + look_dir * hit_dist.max(4.0);
+        let weapon_aim_dir = (aim_point - weapon_muzzle).normalize_or(look_dir);
+
+        Some(FrameCameraSnapshot {
+            mode,
+            position,
+            look_dir,
+            aim_point,
+            weapon_muzzle,
+            weapon_aim_dir,
+            clamped,
+        })
+    }
+
     fn spawn_scene_entities(&mut self, scene: &SectorScene) {
         self.dummies = scene
             .target_dummies
@@ -256,6 +465,28 @@ impl HeadlessSimulation {
                 }
             })
             .collect();
+        self.frames = scene
+            .frame_spawns
+            .iter()
+            .enumerate()
+            .map(|(i, f)| FrameSnapshot {
+                id: i as u32 + 1,
+                kind: f.kind,
+                position: f.position,
+                velocity: Vec3::ZERO,
+                yaw: f.yaw,
+                grounded: true,
+                power: ChassisPowerState::Inert,
+                hull: self.frame_tuning.max_hull,
+                max_hull: self.frame_tuning.max_hull,
+                hull_damage_ratio: 0.0,
+                critical_eject_warning: false,
+                dash_cooldown: 0.0,
+                dash_remaining: 0.0,
+                hop_cooldown: 0.0,
+                occupied_by_pilot: false,
+            })
+            .collect();
         self.tracers.clear();
     }
 
@@ -278,6 +509,19 @@ impl HeadlessSimulation {
         }
         self.grapple_anchors = scene.grapple_anchors.clone();
         self.rebuild_scene_colliders(scene);
+        // Ensure Pilot never stays stranded inside a reloaded Frame or loses a docked Core.
+        {
+            let mut pilot = self
+                .ecs
+                .get::<&mut PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists");
+            if let Some(active_id) = pilot.active_frame_id.take()
+                && let Some(ChassisPowerState::Powered { core }) =
+                    self.frames.iter().find(|f| f.id == active_id).map(|f| f.power)
+            {
+                pilot.carried_core = Some(core);
+            }
+        }
         self.spawn_scene_entities(scene);
         let fell_out = self
             .ecs
@@ -296,6 +540,9 @@ impl HeadlessSimulation {
     }
 
     pub fn respawn_pilot(&mut self) {
+        for frame in &mut self.frames {
+            frame.occupied_by_pilot = false;
+        }
         self.set_pilot_pose(self.spawn_pos, self.spawn_yaw, 0.0);
     }
 
@@ -305,6 +552,11 @@ impl HeadlessSimulation {
             .ecs
             .get::<&mut PilotComponent>(self.pilot_entity)
             .expect("pilot entity exists");
+        if let Some(active_id) = pilot.active_frame_id.take()
+            && let Some(frame) = self.frames.iter_mut().find(|f| f.id == active_id)
+        {
+            frame.occupied_by_pilot = false;
+        }
         pilot.feet_pos = feet_pos;
         pilot.velocity = Vec3::ZERO;
         pilot.yaw = yaw;
@@ -361,7 +613,7 @@ impl HeadlessSimulation {
         pilot.pitch = (pilot.pitch - input.look_delta_y * tuning.mouse_sensitivity)
             .clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
 
-        // Compute horizontal wish direction relative to Pilot yaw (yaw = 0 faces -Z).
+        // Compute horizontal wish direction relative to yaw (yaw = 0 faces -Z).
         let (sin_y, cos_y) = pilot.yaw.sin_cos();
         let forward = Vec3::new(-sin_y, 0.0, -cos_y);
         let right = Vec3::new(cos_y, 0.0, -sin_y);
@@ -372,7 +624,73 @@ impl HeadlessSimulation {
         }
         let sprinting = input.sprint && input.move_forward > 0.1;
 
-        self.step_weapon(&mut pilot, input, dt);
+        if input.toggle_camera {
+            pilot.camera_mode = match pilot.camera_mode {
+                CameraMode::ThirdPersonChase => CameraMode::FirstPersonCockpit,
+                CameraMode::FirstPersonCockpit => CameraMode::ThirdPersonChase,
+            };
+            self.frame_events.push(FrameEvent::CameraToggled {
+                mode: pilot.camera_mode,
+            });
+        }
+
+        if let Some(frame_id) = pilot.active_frame_id {
+            self.step_active_frame(&mut pilot, frame_id, input, wish, has_move, forward, dt);
+            *self
+                .ecs
+                .get::<&mut PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists") = pilot;
+            self.tick += 1;
+            return;
+        }
+
+        // Handle Lantern Core extraction or Frame embark before weapon pickup if closer/no pickup.
+        if input.extract_core
+            && pilot.carried_core.is_none()
+            && let Some((frame_idx, _)) = self.nearby_frame_index(pilot.feet_pos)
+            && let ChassisPowerState::Powered { core } = self.frames[frame_idx].power
+        {
+            let frame_id = self.frames[frame_idx].id;
+            self.frames[frame_idx].power = ChassisPowerState::Inert;
+            pilot.carried_core = Some(core);
+            self.frame_events
+                .push(FrameEvent::CoreExtracted { frame_id, core });
+        }
+
+        let mut frame_embarked_this_tick = false;
+        let mut consume_interact_for_frame = false;
+        if input.interact {
+            let pickup_dist = self.nearby_pickup_index(pilot.feet_pos).map(|idx| {
+                let pilot_mid = pilot.feet_pos + Vec3::Y * 0.9;
+                (self.dropped_weapons[idx].position - pilot_mid).length()
+            });
+            let frame_hit = self.nearby_frame_index(pilot.feet_pos);
+            if let Some((frame_idx, frame_dist)) = frame_hit
+                && pickup_dist.is_none_or(|pd| frame_dist < pd)
+            {
+                consume_interact_for_frame = true;
+                frame_embarked_this_tick = self.try_boot_or_embark_frame(&mut pilot, frame_idx);
+            }
+        }
+        if frame_embarked_this_tick {
+            self.step_fx_timers(dt);
+            *self
+                .ecs
+                .get::<&mut PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists") = pilot;
+            self.tick += 1;
+            return;
+        }
+
+        let weapon_input = if consume_interact_for_frame {
+            PilotInput {
+                interact: false,
+                ..input
+            }
+        } else {
+            input
+        };
+        self.step_weapon(&mut pilot, weapon_input, dt);
 
         let dispatcher = DefaultQueryDispatcher;
         let queries = self.query_pipeline(&dispatcher);
@@ -738,11 +1056,194 @@ impl HeadlessSimulation {
             weapon: pilot.weapon,
             recoil_pitch_offset: pilot.recoil_pitch_offset,
             slide_ready: pilot.slide_cooldown <= 0.0,
+            active_frame_id: pilot.active_frame_id,
+            has_lantern_core: pilot.carried_core.is_some(),
+            camera_mode: pilot.camera_mode,
             tick: self.tick,
         }
     }
 
-    fn step_weapon(&mut self, pilot: &mut PilotComponent, input: PilotInput, dt: f32) {
+    fn try_boot_or_embark_frame(&mut self, pilot: &mut PilotComponent, frame_idx: usize) -> bool {
+        let frame = &mut self.frames[frame_idx];
+        match frame.power {
+            ChassisPowerState::Inert => {
+                let Some(core) = pilot.carried_core.take() else {
+                    self.frame_events.push(FrameEvent::BootRefusedNoCore {
+                        frame_id: frame.id,
+                        kind: frame.kind,
+                    });
+                    return false;
+                };
+                frame.power = ChassisPowerState::Powered { core };
+                self.frame_events.push(FrameEvent::CoreSlotted {
+                    frame_id: frame.id,
+                    core,
+                    kind: frame.kind,
+                });
+            }
+            ChassisPowerState::Powered { .. } => {}
+        }
+        frame.occupied_by_pilot = true;
+        pilot.active_frame_id = Some(frame.id);
+        pilot.yaw = frame.yaw;
+        pilot.velocity = Vec3::ZERO;
+        pilot.traversal = TraversalState::Grounded;
+        pilot.mantle = None;
+        pilot.grapple_timer = 0.0;
+        pilot.roll = 0.0;
+        pilot.sprinting = false;
+        pilot.feet_pos = frame.position + Vec3::Y * 3.8;
+        self.frame_events.push(FrameEvent::PilotEmbarked {
+            frame_id: frame.id,
+            kind: frame.kind,
+        });
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn step_active_frame(
+        &mut self,
+        pilot: &mut PilotComponent,
+        frame_id: u32,
+        input: PilotInput,
+        wish: Vec3,
+        has_move: bool,
+        forward: Vec3,
+        dt: f32,
+    ) {
+        self.step_fx_timers(dt);
+        pilot.weapon.fire_cooldown = (pilot.weapon.fire_cooldown - dt).max(0.0);
+        pilot.weapon.recoil_kick *= (-18.0 * dt).exp();
+        pilot.recoil_pitch_offset *= (-10.0 * dt).exp();
+
+        let Some(frame_idx) = self.frames.iter().position(|f| f.id == frame_id) else {
+            pilot.active_frame_id = None;
+            return;
+        };
+
+        if input.eject {
+            let ft = self.frame_tuning.clone();
+            let frame_pos = self.frames[frame_idx].position;
+            self.frames[frame_idx].occupied_by_pilot = false;
+            pilot.active_frame_id = None;
+            pilot.feet_pos = frame_pos + Vec3::Y * 5.8 - forward * 0.8;
+            let launch_velocity = Vec3::Y * ft.eject_up_velocity - forward * ft.eject_back_velocity;
+            pilot.velocity = launch_velocity;
+            pilot.grounded = false;
+            pilot.double_jump_available = true;
+            pilot.traversal = TraversalState::Airborne;
+            pilot.roll = 0.0;
+            self.frame_events.push(FrameEvent::PilotEjected {
+                frame_id,
+                launch_velocity,
+            });
+            return;
+        }
+
+        let ft = self.frame_tuning.clone();
+        let mut frame = self.frames[frame_idx];
+        frame.dash_cooldown = (frame.dash_cooldown - dt).max(0.0);
+        frame.dash_remaining = (frame.dash_remaining - dt).max(0.0);
+        frame.hop_cooldown = (frame.hop_cooldown - dt).max(0.0);
+        frame.yaw = pilot.yaw;
+
+        if input.sprint && frame.dash_cooldown <= 0.0 && frame.dash_remaining <= 0.0 {
+            let dash_dir = if has_move { wish } else { forward };
+            frame.velocity.x = dash_dir.x * ft.dash_speed;
+            frame.velocity.z = dash_dir.z * ft.dash_speed;
+            frame.dash_remaining = ft.dash_duration;
+            frame.dash_cooldown = ft.dash_cooldown;
+            self.frame_events
+                .push(FrameEvent::BoostDashed { frame_id });
+        } else if frame.dash_remaining > 0.0 {
+            let horiz = Vec3::new(frame.velocity.x, 0.0, frame.velocity.z);
+            let dir = if horiz.length_squared() > 1e-4 {
+                horiz.normalize()
+            } else {
+                forward
+            };
+            frame.velocity.x = dir.x * ft.dash_speed;
+            frame.velocity.z = dir.z * ft.dash_speed;
+        } else {
+            frame.velocity.x = wish.x * ft.walk_speed;
+            frame.velocity.z = wish.z * ft.walk_speed;
+        }
+
+        let mut hopped_this_tick = false;
+        if input.jump && frame.grounded && frame.hop_cooldown <= 0.0 {
+            frame.velocity.y = ft.hop_velocity;
+            frame.hop_cooldown = ft.hop_cooldown;
+            frame.grounded = false;
+            hopped_this_tick = true;
+            self.frame_events
+                .push(FrameEvent::ThrusterHopped { frame_id });
+        } else {
+            frame.velocity.y -= ft.gravity * dt;
+        }
+
+        let half_center_offset = ft.capsule_half_height + ft.capsule_radius;
+        let center = frame.position + Vec3::Y * half_center_offset;
+        let capsule = Capsule::new_y(ft.capsule_half_height, ft.capsule_radius);
+        let start_pose = Pose::from_translation(Vector::new(center.x, center.y, center.z));
+        let desired = Vector::new(
+            frame.velocity.x * dt,
+            frame.velocity.y * dt,
+            frame.velocity.z * dt,
+        );
+        let dispatcher = DefaultQueryDispatcher;
+        let queries = self.query_pipeline(&dispatcher);
+        let moved =
+            self.frame_controller
+                .move_shape(dt, &queries, &capsule, &start_pose, desired, |_| {});
+        let applied = Vec3::new(moved.translation.x, moved.translation.y, moved.translation.z);
+        frame.position += applied;
+        frame.grounded = moved.grounded && !hopped_this_tick;
+        if (frame.grounded && frame.velocity.y < 0.0)
+            || (frame.velocity.y > 0.0 && applied.y < desired.y * 0.25)
+        {
+            frame.velocity.y = 0.0;
+        }
+
+        self.frames[frame_idx] = frame;
+        pilot.feet_pos = frame.position + Vec3::Y * 3.8;
+        pilot.velocity = frame.velocity;
+        pilot.grounded = frame.grounded;
+        pilot.roll = 0.0;
+        pilot.sprinting = frame.dash_remaining > 0.0;
+
+        if input.fire && !pilot.fire_held_last_tick && pilot.weapon.fire_cooldown <= 0.0 {
+            let spec = self.weapons.spec(WeaponKind::PilotRailMusket).clone();
+            pilot.weapon.fire_cooldown = spec.fire_interval;
+            if let Some(cam) =
+                self.compute_frame_camera(frame_id, pilot.yaw, pilot.pitch, pilot.camera_mode)
+            {
+                let (dist, hit_idx) = self.raycast_world_and_dummies(
+                    cam.weapon_muzzle,
+                    cam.weapon_aim_dir,
+                    spec.max_range,
+                );
+                let hit_target = self.apply_dummy_hit(hit_idx, spec.damage);
+                let end = cam.weapon_muzzle + cam.weapon_aim_dir * dist;
+                self.tracers.push(TracerSnapshot {
+                    start: cam.weapon_muzzle,
+                    end,
+                    age: 0.0,
+                    lifetime: TRACER_LIFETIME_SEC,
+                    hit_target,
+                    weapon: WeaponKind::PilotRailMusket,
+                });
+                self.events.push(CombatEvent::WeaponFired {
+                    weapon: WeaponKind::PilotRailMusket,
+                    origin: cam.weapon_muzzle,
+                    end,
+                    hit_target,
+                });
+            }
+        }
+        pilot.fire_held_last_tick = input.fire;
+    }
+
+    fn step_fx_timers(&mut self, dt: f32) {
         for tracer in &mut self.tracers {
             tracer.age += dt;
         }
@@ -753,6 +1254,77 @@ impl HeadlessSimulation {
                 dummy.destroyed_age += dt;
             }
         }
+    }
+
+    fn raycast_world_and_dummies(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_range: f32,
+    ) -> (f32, Option<usize>) {
+        let ray = Ray::new(
+            Vector::new(origin.x, origin.y, origin.z),
+            Vector::new(dir.x, dir.y, dir.z),
+        );
+        let dispatcher = DefaultQueryDispatcher;
+        let queries = self.query_pipeline(&dispatcher);
+        let world_dist = queries
+            .cast_ray(&ray, max_range, true)
+            .map(|(_, toi)| toi)
+            .unwrap_or(max_range);
+
+        let mut closest_dummy: Option<(usize, f32)> = None;
+        for (idx, dummy) in self.dummies.iter().enumerate() {
+            if dummy.destroyed {
+                continue;
+            }
+            let min = Vec3::new(
+                dummy.position.x - dummy.half_extents.x,
+                dummy.position.y,
+                dummy.position.z - dummy.half_extents.z,
+            );
+            let max = Vec3::new(
+                dummy.position.x + dummy.half_extents.x,
+                dummy.position.y + dummy.half_extents.y * 2.0,
+                dummy.position.z + dummy.half_extents.z,
+            );
+            if let Some(toi) = ray_aabb_toi(origin, dir, min, max, world_dist)
+                && closest_dummy.is_none_or(|(_, best)| toi < best)
+            {
+                closest_dummy = Some((idx, toi));
+            }
+        }
+        match closest_dummy {
+            Some((idx, toi)) => (toi, Some(idx)),
+            None => (world_dist, None),
+        }
+    }
+
+    fn apply_dummy_hit(&mut self, hit_idx: Option<usize>, damage: f32) -> bool {
+        let Some(idx) = hit_idx else {
+            return false;
+        };
+        let dummy = &mut self.dummies[idx];
+        dummy.health = (dummy.health - damage).max(0.0);
+        dummy.hit_flash = 0.14;
+        self.events.push(CombatEvent::DummyDamaged {
+            dummy_id: dummy.id,
+            damage,
+            remaining_health: dummy.health,
+        });
+        if dummy.health <= 0.0 {
+            dummy.destroyed = true;
+            dummy.destroyed_age = 0.0;
+            self.events.push(CombatEvent::DummyDestroyed {
+                dummy_id: dummy.id,
+                position: dummy.position,
+            });
+        }
+        true
+    }
+
+    fn step_weapon(&mut self, pilot: &mut PilotComponent, input: PilotInput, dt: f32) {
+        self.step_fx_timers(dt);
 
         pilot.weapon.fire_cooldown = (pilot.weapon.fire_cooldown - dt).max(0.0);
         pilot.weapon.recoil_kick *= (-18.0 * dt).exp();
@@ -847,60 +1419,8 @@ impl HeadlessSimulation {
             let up = right.cross(dir).normalize_or(Vec3::Y);
             let muzzle = eye + dir * 0.60 + right * 0.20 + up * -0.15;
 
-            let ray = Ray::new(
-                Vector::new(eye.x, eye.y, eye.z),
-                Vector::new(dir.x, dir.y, dir.z),
-            );
-            let dispatcher = DefaultQueryDispatcher;
-            let queries = self.query_pipeline(&dispatcher);
-            let world_dist = queries
-                .cast_ray(&ray, spec.max_range, true)
-                .map(|(_, toi)| toi)
-                .unwrap_or(spec.max_range);
-
-            let mut closest_dummy: Option<(usize, f32)> = None;
-            for (idx, dummy) in self.dummies.iter().enumerate() {
-                if dummy.destroyed {
-                    continue;
-                }
-                let min = Vec3::new(
-                    dummy.position.x - dummy.half_extents.x,
-                    dummy.position.y,
-                    dummy.position.z - dummy.half_extents.z,
-                );
-                let max = Vec3::new(
-                    dummy.position.x + dummy.half_extents.x,
-                    dummy.position.y + dummy.half_extents.y * 2.0,
-                    dummy.position.z + dummy.half_extents.z,
-                );
-                if let Some(toi) = ray_aabb_toi(eye, dir, min, max, world_dist)
-                    && closest_dummy.is_none_or(|(_, best)| toi < best)
-                {
-                    closest_dummy = Some((idx, toi));
-                }
-            }
-
-            let (dist, hit_target) = if let Some((idx, toi)) = closest_dummy {
-                let dummy = &mut self.dummies[idx];
-                dummy.health = (dummy.health - spec.damage).max(0.0);
-                dummy.hit_flash = 0.14;
-                self.events.push(CombatEvent::DummyDamaged {
-                    dummy_id: dummy.id,
-                    damage: spec.damage,
-                    remaining_health: dummy.health,
-                });
-                if dummy.health <= 0.0 {
-                    dummy.destroyed = true;
-                    dummy.destroyed_age = 0.0;
-                    self.events.push(CombatEvent::DummyDestroyed {
-                        dummy_id: dummy.id,
-                        position: dummy.position,
-                    });
-                }
-                (toi, true)
-            } else {
-                (world_dist, false)
-            };
+            let (dist, hit_idx) = self.raycast_world_and_dummies(eye, dir, spec.max_range);
+            let hit_target = self.apply_dummy_hit(hit_idx, spec.damage);
 
             let end = eye + dir * dist;
             self.tracers.push(TracerSnapshot {

@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::EngineError;
 use crate::combat::WeaponKind;
+use crate::frame::FrameModelKind;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -76,12 +77,21 @@ pub struct WeaponPickupSpawn {
 }
 
 #[derive(Clone, Debug)]
+pub struct FrameSpawn {
+    pub name: String,
+    pub kind: FrameModelKind,
+    pub position: Vec3,
+    pub yaw: f32,
+}
+
+#[derive(Clone, Debug)]
 pub struct SectorScene {
     pub meshes: Vec<SceneMesh>,
     pub colliders: Vec<SceneCollider>,
     pub grapple_anchors: Vec<GrappleAnchor>,
     pub target_dummies: Vec<TargetDummySpawn>,
     pub weapon_pickups: Vec<WeaponPickupSpawn>,
+    pub frame_spawns: Vec<FrameSpawn>,
     pub pilot_spawn: Vec3,
     pub pilot_spawn_yaw: f32,
     pub has_pilot_spawn: bool,
@@ -99,6 +109,7 @@ impl SectorScene {
             grapple_anchors: Vec::new(),
             target_dummies: Vec::new(),
             weapon_pickups: Vec::new(),
+            frame_spawns: Vec::new(),
             pilot_spawn: Vec3::new(0.0, 0.05, 12.0),
             pilot_spawn_yaw: 0.0,
             has_pilot_spawn: false,
@@ -227,6 +238,26 @@ fn visit_node(
                 kind,
                 position: translation,
             });
+        }
+    }
+
+    if let Some(frame_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("frame_spawn"))
+        .and_then(Value::as_str)
+    {
+        if let Some(kind) = FrameModelKind::from_tag(frame_tag) {
+            let (_scale, rot, translation) = world.to_scale_rotation_translation();
+            let forward = rot * Vec3::NEG_Z;
+            let yaw = (-forward.x).atan2(-forward.z);
+            out.frame_spawns.push(FrameSpawn {
+                name: node_name.clone(),
+                kind,
+                position: translation,
+                yaw,
+            });
+        } else {
+            eprintln!("[scene] unknown frame_spawn tag {frame_tag:?} on node {node_name:?}");
         }
     }
 
@@ -367,7 +398,7 @@ fn recompute_flat_normals(vertices: &mut [SceneVertex], indices: &[u32]) {
 }
 
 /// Averages vertex normals across coincident positions so inverted-hull outlines stay watertight on hard-edged boxes.
-fn compute_smooth_outline_normals(vertices: &mut [SceneVertex]) {
+pub(crate) fn compute_smooth_outline_normals(vertices: &mut [SceneVertex]) {
     let mut accum: HashMap<[i32; 3], Vec3> = HashMap::new();
     for v in vertices.iter() {
         let key = [

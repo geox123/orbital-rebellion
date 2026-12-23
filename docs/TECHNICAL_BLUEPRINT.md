@@ -185,6 +185,7 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
   - `{"grapple_anchor": "rooftop" | "balcony" | "chimney" | "frame_hatch"}`
   - `{"target_dummy": "armored", "max_health": 100.0}`
   - `{"weapon_pickup": "m76_minuteman_rifle" | "crown_coil_carbine" | "pilot_rail_musket"}`
+  - `{"frame_spawn": "minuteman" | "royal_dragoon"}`
   - `{"spawner": "royal_dragoon", "team": "crown"}`
   - `{"capture_zone": "B_FOUNDRY", "radius": 18.0}`
   - `{"knox_socket": "chest_core"}` / `{"limb_socket": "left_arm"}`

@@ -1,7 +1,7 @@
 use glam::{Quat, Vec3};
 use orbital_rebellion_engine::{
-    DroppedWeaponSnapshot, DummySnapshot, SceneVertex, TracerSnapshot, WeaponKind, WeaponSpec,
-    WeaponState, traversal::look_direction,
+    ChassisPowerState, DroppedWeaponSnapshot, DummySnapshot, FrameSnapshot, SceneVertex,
+    TracerSnapshot, WeaponKind, WeaponSpec, WeaponState, traversal::look_direction,
 };
 
 use crate::renderer::CameraView;
@@ -30,6 +30,7 @@ pub struct ViewmodelState<'a> {
     pub move_speed: f32,
     pub grounded: bool,
     pub time_sec: f32,
+    pub hide_viewmodel: bool,
 }
 
 pub fn build_combat_visuals(
@@ -38,6 +39,8 @@ pub fn build_combat_visuals(
     dummies: &[DummySnapshot],
     pickups: &[DroppedWeaponSnapshot],
     tracers: &[TracerSnapshot],
+    frames: &[FrameSnapshot],
+    skip_frame_id: Option<u32>,
 ) {
     out.clear();
 
@@ -62,45 +65,79 @@ pub fn build_combat_visuals(
         );
     }
 
-    // 3. First-person weapon viewmodel anchored to camera orientation.
-    let forward = look_direction(viewmodel.camera.yaw, viewmodel.camera.pitch);
-    let base_up = Quat::from_axis_angle(forward, viewmodel.camera.roll) * Vec3::Y;
-    let right = forward.cross(base_up).normalize_or(Vec3::X);
-    let up = right.cross(forward).normalize_or(Vec3::Y);
+    // 2b. Tactical Frame sternum Lantern Core indicator (glowing amber when powered, dark cradle when inert).
+    for frame in frames {
+        if skip_frame_id == Some(frame.id) {
+            continue;
+        }
+        let rot = Quat::from_rotation_y(frame.yaw);
+        let chest_pos = frame.position + rot * Vec3::new(0.0, 4.45, -0.78);
+        match frame.power {
+            ChassisPowerState::Powered { .. } => {
+                let pulse = 0.85 + 0.15 * (viewmodel.time_sec * 5.0).sin();
+                append_oriented_box(
+                    &mut out.outlined_verts,
+                    &mut out.outlined_indices,
+                    chest_pos,
+                    rot,
+                    Vec3::new(0.24, 0.30, 0.20),
+                    [0.98 * pulse, 0.72 * pulse, 0.18 * pulse, 1.0],
+                );
+            }
+            ChassisPowerState::Inert => {
+                append_oriented_box(
+                    &mut out.outlined_verts,
+                    &mut out.outlined_indices,
+                    chest_pos,
+                    rot,
+                    Vec3::new(0.22, 0.28, 0.16),
+                    [0.10, 0.11, 0.13, 1.0],
+                );
+            }
+        }
+    }
 
-    let bob_amp = if viewmodel.grounded {
-        (viewmodel.move_speed / 9.2).clamp(0.0, 1.0) * 0.014
-    } else {
-        0.0
-    };
-    let bob_x = (viewmodel.time_sec * 8.5).cos() * bob_amp;
-    let bob_y = (viewmodel.time_sec * 17.0).sin().abs() * bob_amp;
-    let reload_t = if viewmodel.spec.reload_duration > 0.0 {
-        (viewmodel.weapon.reload_remaining / viewmodel.spec.reload_duration).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    let reload_dip = (reload_t * std::f32::consts::PI).sin();
+    // 3. First-person weapon viewmodel anchored to camera orientation (hidden while piloting a Frame).
+    if !viewmodel.hide_viewmodel {
+        let forward = look_direction(viewmodel.camera.yaw, viewmodel.camera.pitch);
+        let base_up = Quat::from_axis_angle(forward, viewmodel.camera.roll) * Vec3::Y;
+        let right = forward.cross(base_up).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize_or(Vec3::Y);
 
-    // Offset far enough past near plane (0.1m) so long stocks like PilotRailMusket never clip on recoil.
-    let model_pos = viewmodel.camera.eye
-        + forward * (0.58 - viewmodel.weapon.recoil_kick)
-        + right * (0.24 + bob_x)
-        + up * (-0.19 - bob_y - reload_dip * 0.14);
+        let bob_amp = if viewmodel.grounded {
+            (viewmodel.move_speed / 9.2).clamp(0.0, 1.0) * 0.014
+        } else {
+            0.0
+        };
+        let bob_x = (viewmodel.time_sec * 8.5).cos() * bob_amp;
+        let bob_y = (viewmodel.time_sec * 17.0).sin().abs() * bob_amp;
+        let reload_t = if viewmodel.spec.reload_duration > 0.0 {
+            (viewmodel.weapon.reload_remaining / viewmodel.spec.reload_duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let reload_dip = (reload_t * std::f32::consts::PI).sin();
 
-    let cam_basis = glam::Mat3::from_cols(right, up, -forward);
-    let cam_rot = Quat::from_mat3(&cam_basis)
-        * Quat::from_rotation_x(viewmodel.weapon.recoil_kick * 1.15 - reload_dip * 0.55)
-        * Quat::from_rotation_z(reload_dip * 0.25);
+        // Offset far enough past near plane (0.1m) so long stocks like PilotRailMusket never clip on recoil.
+        let model_pos = viewmodel.camera.eye
+            + forward * (0.58 - viewmodel.weapon.recoil_kick)
+            + right * (0.24 + bob_x)
+            + up * (-0.19 - bob_y - reload_dip * 0.14);
 
-    append_weapon_model(
-        &mut out.outlined_verts,
-        &mut out.outlined_indices,
-        viewmodel.weapon.kind,
-        model_pos,
-        cam_rot,
-        1.0,
-    );
+        let cam_basis = glam::Mat3::from_cols(right, up, -forward);
+        let cam_rot = Quat::from_mat3(&cam_basis)
+            * Quat::from_rotation_x(viewmodel.weapon.recoil_kick * 1.15 - reload_dip * 0.55)
+            * Quat::from_rotation_z(reload_dip * 0.25);
+
+        append_weapon_model(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            viewmodel.weapon.kind,
+            model_pos,
+            cam_rot,
+            1.0,
+        );
+    }
 
     // 4. Camera-facing tracer ribbons (unoutlined toon pass).
     for tracer in tracers {

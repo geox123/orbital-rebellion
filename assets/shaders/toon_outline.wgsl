@@ -6,8 +6,16 @@ struct FrameUniforms {
     fog_color: vec4<f32>,
 };
 
+struct ObjectUniforms {
+    model: mat4x4<f32>,
+    tint: vec4<f32>,
+};
+
 @group(0) @binding(0)
 var<uniform> frame: FrameUniforms;
+
+@group(1) @binding(0)
+var<uniform> object: ObjectUniforms;
 
 struct VertexIn {
     @location(0) position: vec3<f32>,
@@ -26,10 +34,16 @@ struct ToonOut {
 @vertex
 fn vs_toon(in: VertexIn) -> ToonOut {
     var out: ToonOut;
-    out.clip_pos = frame.view_proj * vec4<f32>(in.position, 1.0);
-    out.world_pos = in.position;
-    out.world_normal = normalize(in.normal);
-    out.base_color = in.color;
+    let world_pos = object.model * vec4<f32>(in.position, 1.0);
+    let normal_mat = mat3x3<f32>(
+        object.model[0].xyz,
+        object.model[1].xyz,
+        object.model[2].xyz,
+    );
+    out.clip_pos = frame.view_proj * world_pos;
+    out.world_pos = world_pos.xyz;
+    out.world_normal = normalize(normal_mat * in.normal);
+    out.base_color = vec4<f32>(in.color.rgb * object.tint.rgb, in.color.a * object.tint.a);
     return out;
 }
 
@@ -72,10 +86,16 @@ fn fs_toon(in: ToonOut) -> @location(0) vec4<f32> {
 @vertex
 fn vs_outline(in: VertexIn) -> @builtin(position) vec4<f32> {
     let base_width = frame.sun_dir_outline.w;
-    let dist = length(frame.camera_pos_time.xyz - in.position);
+    let world_pos = object.model * vec4<f32>(in.position, 1.0);
+    let normal_mat = mat3x3<f32>(
+        object.model[0].xyz,
+        object.model[1].xyz,
+        object.model[2].xyz,
+    );
+    let dist = length(frame.camera_pos_time.xyz - world_pos.xyz);
     // Distance-scaled extrusion using averaged corner normals so hard-edged boxes stay watertight.
     let extrude = clamp(base_width * (0.65 + dist * 0.032), 0.012, 0.075);
-    let expanded = in.position + normalize(in.outline_normal) * extrude;
+    let expanded = world_pos.xyz + normalize(normal_mat * in.outline_normal) * extrude;
     return frame.view_proj * vec4<f32>(expanded, 1.0);
 }
 

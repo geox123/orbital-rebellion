@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use orbital_rebellion_engine::{SceneVertex, SectorScene};
+use orbital_rebellion_engine::{FrameModelKind, FramePrototype, SceneVertex, SectorScene};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
@@ -21,6 +21,29 @@ pub struct CameraView {
     pub roll: f32,
 }
 
+#[derive(Clone, Copy)]
+pub struct FrameDrawCall {
+    pub kind: FrameModelKind,
+    pub model: Mat4,
+    pub tint: [f32; 4],
+}
+
+#[derive(Clone, Copy)]
+pub struct CockpitOverlayState {
+    pub hull_damage_ratio: f32,
+    pub critical_eject_warning: bool,
+}
+
+pub struct RenderFrameParams<'a> {
+    pub camera: CameraView,
+    pub time_sec: f32,
+    pub frame_draws: &'a [FrameDrawCall],
+    pub cockpit_overlay: Option<CockpitOverlayState>,
+    pub egui_output: egui::FullOutput,
+    pub egui_ctx: &'a egui::Context,
+    pub pixels_per_point: f32,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FrameUniforms {
@@ -29,6 +52,25 @@ struct FrameUniforms {
     camera_pos_time: [f32; 4],
     sun_dir_outline: [f32; 4],
     fog_color: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ObjectUniforms {
+    model: [[f32; 4]; 4],
+    tint: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CockpitUniforms {
+    params: [f32; 4],
+}
+
+struct FrameGpuMesh {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    index_count: u32,
 }
 
 fn pack_uniforms(view_proj: Mat4, eye: Vec3, time_sec: f32) -> FrameUniforms {
@@ -99,13 +141,25 @@ pub struct GpuRenderer {
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     uniform_bind_group: wgpu::BindGroup,
 
+    object_bgl: wgpu::BindGroupLayout,
+    identity_object_bg: wgpu::BindGroup,
+    frame_object_bgs: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
+
+    cockpit_uniform_buffer: wgpu::Buffer,
+    cockpit_bgl: wgpu::BindGroupLayout,
+    cockpit_bg: wgpu::BindGroup,
+
     sky_pipeline: wgpu::RenderPipeline,
     toon_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
+    cockpit_pipeline: wgpu::RenderPipeline,
 
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
     index_count: u32,
+
+    minuteman_mesh: FrameGpuMesh,
+    dragoon_mesh: FrameGpuMesh,
 
     dynamic_outlined: DynamicMeshBuffer,
     tracers: DynamicMeshBuffer,
@@ -117,8 +171,11 @@ impl GpuRenderer {
     pub fn new(
         window: Arc<Window>,
         scene: &SectorScene,
+        minuteman: &FramePrototype,
+        dragoon: &FramePrototype,
         sky_shader_path: &Path,
         toon_shader_path: &Path,
+        cockpit_shader_path: &Path,
     ) -> Result<Self, String> {
         let size = window.inner_size();
         let width = size.width.max(1);
@@ -208,17 +265,84 @@ impl GpuRenderer {
             }],
         });
 
+        let object_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("object_uniform_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let (_, identity_object_bg) =
+            create_object_uniform(&device, &object_bgl, "identity_object", Mat4::IDENTITY, [1.0; 4]);
+        let frame_object_bgs = (0..2)
+            .map(|i| {
+                create_object_uniform(
+                    &device,
+                    &object_bgl,
+                    &format!("frame_object_{i}"),
+                    Mat4::IDENTITY,
+                    [1.0; 4],
+                )
+            })
+            .collect();
+
+        let cockpit_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("cockpit_uniforms"),
+            contents: bytemuck::bytes_of(&CockpitUniforms {
+                params: [0.0, 0.0, 0.0, 16.0 / 9.0],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let cockpit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("cockpit_uniform_bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let cockpit_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cockpit_uniform_bg"),
+            layout: &cockpit_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cockpit_uniform_buffer.as_entire_binding(),
+            }],
+        });
+
         let sky_wgsl = fs::read_to_string(sky_shader_path)
             .map_err(|e| format!("failed to read {}: {e}", sky_shader_path.display()))?;
         let toon_wgsl = fs::read_to_string(toon_shader_path)
             .map_err(|e| format!("failed to read {}: {e}", toon_shader_path.display()))?;
+        let cockpit_wgsl = fs::read_to_string(cockpit_shader_path)
+            .map_err(|e| format!("failed to read {}: {e}", cockpit_shader_path.display()))?;
 
         let sky_pipeline =
             build_sky_pipeline(&device, &uniform_bind_group_layout, format, &sky_wgsl)?;
-        let (toon_pipeline, outline_pipeline) =
-            build_toon_pipelines(&device, &uniform_bind_group_layout, format, &toon_wgsl)?;
+        let (toon_pipeline, outline_pipeline) = build_toon_pipelines(
+            &device,
+            &uniform_bind_group_layout,
+            &object_bgl,
+            format,
+            &toon_wgsl,
+        )?;
+        let cockpit_pipeline =
+            build_cockpit_pipeline(&device, &cockpit_bgl, format, &cockpit_wgsl)?;
 
         let (vertex_buffer, index_buffer, index_count) = create_scene_buffers(&device, scene);
+        let minuteman_mesh = create_frame_gpu_mesh(&device, "minuteman_7m", minuteman);
+        let dragoon_mesh = create_frame_gpu_mesh(&device, "royal_dragoon_7m", dragoon);
         let dynamic_outlined = DynamicMeshBuffer::new(&device, "dynamic_outlined", 2048, 3072);
         let tracers = DynamicMeshBuffer::new(&device, "tracers", 256, 384);
 
@@ -243,12 +367,21 @@ impl GpuRenderer {
             uniform_buffer,
             uniform_bind_group_layout,
             uniform_bind_group,
+            object_bgl,
+            identity_object_bg,
+            frame_object_bgs,
+            cockpit_uniform_buffer,
+            cockpit_bgl,
+            cockpit_bg,
             sky_pipeline,
             toon_pipeline,
             outline_pipeline,
+            cockpit_pipeline,
             vertex_buffer,
             index_buffer,
             index_count,
+            minuteman_mesh,
+            dragoon_mesh,
             dynamic_outlined,
             tracers,
             egui_renderer,
@@ -306,11 +439,20 @@ impl GpuRenderer {
         let (toon, outline) = build_toon_pipelines(
             &self.device,
             &self.uniform_bind_group_layout,
+            &self.object_bgl,
             self.config.format,
             &src,
         )?;
         self.toon_pipeline = toon;
         self.outline_pipeline = outline;
+        Ok(())
+    }
+
+    pub fn reload_cockpit_shader(&mut self, path: &Path) -> Result<(), String> {
+        let src = fs::read_to_string(path).map_err(|e| format!("read cockpit shader: {e}"))?;
+        let pipeline =
+            build_cockpit_pipeline(&self.device, &self.cockpit_bgl, self.config.format, &src)?;
+        self.cockpit_pipeline = pipeline;
         Ok(())
     }
 
@@ -330,18 +472,57 @@ impl GpuRenderer {
         proj * view
     }
 
-    pub fn render_frame(
-        &mut self,
-        camera: CameraView,
-        time_sec: f32,
-        egui_output: egui::FullOutput,
-        egui_ctx: &egui::Context,
-        pixels_per_point: f32,
-    ) -> FrameStatus {
+    pub fn render_frame(&mut self, params: RenderFrameParams<'_>) -> FrameStatus {
+        let RenderFrameParams {
+            camera,
+            time_sec,
+            frame_draws,
+            cockpit_overlay,
+            egui_output,
+            egui_ctx,
+            pixels_per_point,
+        } = params;
         let view_proj = self.view_proj_matrix(camera);
         let uniforms = pack_uniforms(view_proj, camera.eye, time_sec);
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+        while self.frame_object_bgs.len() < frame_draws.len() {
+            let idx = self.frame_object_bgs.len();
+            self.frame_object_bgs.push(create_object_uniform(
+                &self.device,
+                &self.object_bgl,
+                &format!("frame_object_{idx}"),
+                Mat4::IDENTITY,
+                [1.0; 4],
+            ));
+        }
+        for (i, draw) in frame_draws.iter().enumerate() {
+            let obj = ObjectUniforms {
+                model: draw.model.to_cols_array_2d(),
+                tint: draw.tint,
+            };
+            self.queue
+                .write_buffer(&self.frame_object_bgs[i].0, 0, bytemuck::bytes_of(&obj));
+        }
+
+        if let Some(overlay) = cockpit_overlay {
+            let aspect = (self.config.width as f32 / self.config.height.max(1) as f32).max(0.5);
+            let cu = CockpitUniforms {
+                params: [
+                    overlay.hull_damage_ratio,
+                    time_sec,
+                    if overlay.critical_eject_warning {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    aspect,
+                ],
+            };
+            self.queue
+                .write_buffer(&self.cockpit_uniform_buffer, 0, bytemuck::bytes_of(&cu));
+        }
 
         let mut egui_output = egui_output;
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
@@ -429,6 +610,7 @@ impl GpuRenderer {
             pass.draw(0..3, 0..1);
 
             if self.index_count > 0 {
+                pass.set_bind_group(1, &self.identity_object_bg, &[]);
                 pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
                 pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
 
@@ -441,7 +623,26 @@ impl GpuRenderer {
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
             }
 
+            // 3b. 7m Tactical Frame prototypes with per-object transform & power tint.
+            for (i, draw) in frame_draws.iter().enumerate() {
+                let mesh = match draw.kind {
+                    FrameModelKind::Minuteman => &self.minuteman_mesh,
+                    FrameModelKind::RoyalDragoon => &self.dragoon_mesh,
+                };
+                if mesh.index_count == 0 {
+                    continue;
+                }
+                pass.set_bind_group(1, &self.frame_object_bgs[i].1, &[]);
+                pass.set_vertex_buffer(0, mesh.vb.slice(..));
+                pass.set_index_buffer(mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.outline_pipeline);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                pass.set_pipeline(&self.toon_pipeline);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+
             if self.dynamic_outlined.index_count > 0 {
+                pass.set_bind_group(1, &self.identity_object_bg, &[]);
                 pass.set_vertex_buffer(0, self.dynamic_outlined.vb.slice(..));
                 pass.set_index_buffer(
                     self.dynamic_outlined.ib.slice(..),
@@ -454,10 +655,18 @@ impl GpuRenderer {
             }
 
             if self.tracers.index_count > 0 {
+                pass.set_bind_group(1, &self.identity_object_bg, &[]);
                 pass.set_vertex_buffer(0, self.tracers.vb.slice(..));
                 pass.set_index_buffer(self.tracers.ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.toon_pipeline);
                 pass.draw_indexed(0..self.tracers.index_count, 0, 0..1);
+            }
+
+            // 4. Single-pass 1P cockpit canopy frame & damage-driven cracked glass overlay.
+            if cockpit_overlay.is_some() {
+                pass.set_pipeline(&self.cockpit_pipeline);
+                pass.set_bind_group(0, &self.cockpit_bg, &[]);
+                pass.draw(0..3, 0..1);
             }
         }
 
@@ -523,6 +732,55 @@ fn create_depth_view(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Te
         view_formats: &[],
     });
     texture.create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn create_object_uniform(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    label: &str,
+    model: Mat4,
+    tint: [f32; 4],
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let data = ObjectUniforms {
+        model: model.to_cols_array_2d(),
+        tint,
+    };
+    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::bytes_of(&data),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(label),
+        layout: bgl,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buf.as_entire_binding(),
+        }],
+    });
+    (buf, bg)
+}
+
+fn create_frame_gpu_mesh(
+    device: &wgpu::Device,
+    label: &str,
+    proto: &FramePrototype,
+) -> FrameGpuMesh {
+    let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::cast_slice(&proto.mesh.vertices),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::cast_slice(&proto.mesh.indices),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    FrameGpuMesh {
+        vb,
+        ib,
+        index_count: proto.mesh.indices.len() as u32,
+    }
 }
 
 fn create_scene_buffers(
@@ -653,14 +911,15 @@ fn build_sky_pipeline(
 
 fn build_toon_pipelines(
     device: &wgpu::Device,
-    bgl: &wgpu::BindGroupLayout,
+    frame_bgl: &wgpu::BindGroupLayout,
+    object_bgl: &wgpu::BindGroupLayout,
     format: wgpu::TextureFormat,
     wgsl: &str,
 ) -> Result<(wgpu::RenderPipeline, wgpu::RenderPipeline), String> {
     let module = compile_checked_shader(device, "toon_outline.wgsl", wgsl)?;
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("toon_pipeline_layout"),
-        bind_group_layouts: &[Some(bgl)],
+        bind_group_layouts: &[Some(frame_bgl), Some(object_bgl)],
         immediate_size: 0,
     });
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -738,4 +997,54 @@ fn build_toon_pipelines(
         return Err(format!("toon/outline pipeline validation error: {err}"));
     }
     Ok((toon, outline))
+}
+
+fn build_cockpit_pipeline(
+    device: &wgpu::Device,
+    bgl: &wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    wgsl: &str,
+) -> Result<wgpu::RenderPipeline, String> {
+    let module = compile_checked_shader(device, "cockpit_crack.wgsl", wgsl)?;
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("cockpit_pipeline_layout"),
+        bind_group_layouts: &[Some(bgl)],
+        immediate_size: 0,
+    });
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("cockpit_pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_cockpit"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_cockpit"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+    if let Some(err) = pollster::block_on(scope.pop()) {
+        return Err(format!("cockpit pipeline validation error: {err}"));
+    }
+    Ok(pipeline)
 }
