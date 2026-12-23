@@ -18,7 +18,8 @@ use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, CameraMode, ChassisPowerState, CombatEvent,
     DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT,
     FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype,
-    FrameSnapshot, FrameTuning, HeadlessSimulation, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState,
+    FrameSnapshot, FrameTuning, FrameVariantCatalog, HeadlessSimulation, KnoxBarkCatalog,
+    KnoxBarkEvent, KnoxCoreState,
     KnoxEvent, KnoxPosture, KnoxSnapshot, LimbSocket, PilotInput, PilotSnapshot, PilotTuning,
     SectorScene, SeveredLimbDebrisSnapshot, TraversalState, WeaponCatalog, WeaponSpec,
 };
@@ -42,6 +43,7 @@ struct AssetPaths {
     cockpit_shader: PathBuf,
     pilot_tuning: PathBuf,
     frame_tuning: PathBuf,
+    frame_variants: PathBuf,
     weapons_tuning: PathBuf,
     knox_barks: PathBuf,
     pilot_nav: PathBuf,
@@ -64,6 +66,7 @@ impl AssetPaths {
             cockpit_shader: root.join("assets/shaders/cockpit_crack.wgsl"),
             pilot_tuning: root.join("assets/tuning/pilot.ron"),
             frame_tuning: root.join("assets/tuning/frame.ron"),
+            frame_variants: root.join("assets/tuning/frame_variants.ron"),
             weapons_tuning: root.join("assets/tuning/weapons.ron"),
             knox_barks: root.join("assets/tuning/knox_barks.ron"),
             pilot_nav: root.join("assets/nav/colonial_courtyard_pilot.nav"),
@@ -188,6 +191,13 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        let frame_variants = match FrameVariantCatalog::load_ron(&self.paths.frame_variants) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("[variants] falling back to embedded frame_variants.ron: {e}");
+                FrameVariantCatalog::embedded_default()
+            }
+        };
         let knox_barks = match KnoxBarkCatalog::load_ron(&self.paths.knox_barks) {
             Ok(b) => b,
             Err(e) => {
@@ -248,6 +258,7 @@ impl ApplicationHandler for App {
         );
 
         let mut sim = HeadlessSimulation::with_catalogs(&scene, tuning, weapons, frame_tuning);
+        sim.update_frame_variants(frame_variants);
         sim.update_knox_barks(knox_barks);
         if let Some(nav) = nav_maps {
             sim.set_nav_maps(nav);
@@ -268,6 +279,7 @@ impl ApplicationHandler for App {
             cockpit_shader: self.paths.cockpit_shader.clone(),
             pilot_tuning: self.paths.pilot_tuning.clone(),
             frame_tuning: self.paths.frame_tuning.clone(),
+            frame_variants: self.paths.frame_variants.clone(),
             weapons_tuning: self.paths.weapons_tuning.clone(),
             knox_barks: self.paths.knox_barks.clone(),
             courtyard_scene: self.paths.courtyard_scene.clone(),
@@ -428,6 +440,7 @@ impl ApplicationHandler for App {
                                     cockpit_shader: true,
                                     pilot_tuning: true,
                                     frame_tuning: true,
+                                    frame_variants: true,
                                     weapons_tuning: true,
                                     knox_barks: true,
                                     courtyard_scene: true,
@@ -781,6 +794,7 @@ impl ApplicationHandler for App {
                     &debris,
                     &dropped_frame_weapons,
                     &hazards,
+                    state.sim.frame_variants(),
                     skip_frame_id,
                     time_sec,
                 );
@@ -1020,6 +1034,16 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
                 state.sim.update_frame_tuning(tuning);
                 succeeded.frame_tuning = true;
                 reloaded.push("frame.ron");
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    if changed.frame_variants {
+        match FrameVariantCatalog::load_ron(&paths.frame_variants) {
+            Ok(variants) => {
+                state.sim.update_frame_variants(variants);
+                succeeded.frame_variants = true;
+                reloaded.push("frame_variants.ron");
             }
             Err(e) => errors.push(e.to_string()),
         }

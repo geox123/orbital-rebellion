@@ -94,12 +94,10 @@ impl KnoxBarkTrigger {
             Self::PilotFlank => KnoxBarkKey::PilotFlank,
             Self::HeavyDamage => KnoxBarkKey::HeavyDamage,
             Self::WeaponSwap => KnoxBarkKey::WeaponSwap,
-            Self::ChassisTransfer(FrameModelKind::Minuteman) => {
-                KnoxBarkKey::ChassisTransferMinuteman
-            }
-            Self::ChassisTransfer(FrameModelKind::RoyalDragoon) => {
-                KnoxBarkKey::ChassisTransferRoyalDragoon
-            }
+            Self::ChassisTransfer(kind) => match kind.faction() {
+                crate::frame::Faction::ContinentalMilitia => KnoxBarkKey::ChassisTransferMinuteman,
+                crate::frame::Faction::OrbitalCrown => KnoxBarkKey::ChassisTransferRoyalDragoon,
+            },
             Self::ChassisDestroyedRecall => KnoxBarkKey::ChassisDestroyedRecall,
         }
     }

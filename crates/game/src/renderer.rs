@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use orbital_rebellion_engine::{
-    FrameModelKind, FramePartKind, FramePrototype, SceneVertex, SectorScene,
+    BaseRigLineage, FrameModelKind, FramePartKind, FramePrototype, SceneVertex, SectorScene,
 };
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -647,9 +647,9 @@ impl GpuRenderer {
 
             // 3b. Articulated 7m Tactical Frame sub-meshes & tumbling debris with per-object transform/tint.
             for (i, draw) in frame_draws.iter().enumerate() {
-                let rig = match draw.origin_kind {
-                    FrameModelKind::Minuteman => &self.minuteman_mesh,
-                    FrameModelKind::RoyalDragoon => &self.dragoon_mesh,
+                let rig = match draw.origin_kind.base_rig() {
+                    BaseRigLineage::MilitiaGen2 => &self.minuteman_mesh,
+                    BaseRigLineage::CrownGen4 => &self.dragoon_mesh,
                 };
                 let mesh = &rig.parts[draw.part as usize];
                 if mesh.index_count == 0 {

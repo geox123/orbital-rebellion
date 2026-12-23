@@ -9,15 +9,16 @@ pub mod scene;
 pub mod sim;
 pub mod traversal;
 pub mod tuning;
+pub mod variants;
 
 pub use combat::{
     CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
     TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
 };
 pub use frame::{
-    ArmRigGeometry, CameraMode, ChassisPowerState, FrameCameraSnapshot, FrameEvent,
-    FrameModelKind, FramePartKind, FramePrototype, FrameRigParts, FrameSnapshot, FrameTuning,
-    LanternCoreId, RigJointPivots,
+    ArmRigGeometry, BaseRigLineage, CameraMode, ChassisPowerState, Faction, FrameCameraSnapshot,
+    FrameEvent, FrameModelKind, FramePartKind, FramePrototype, FrameRigParts, FrameRole,
+    FrameSnapshot, FrameTuning, LanternCoreId, RigJointPivots,
 };
 pub use frame_combat::{
     ActiveGraftSnapshot, ArmPoseSnapshot, ArmSide, DroppedFrameWeaponSnapshot, FrameCombatEvent,
@@ -40,6 +41,7 @@ pub use scene::{
 pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
 pub use traversal::TraversalState;
 pub use tuning::PilotTuning;
+pub use variants::{FrameVariantCatalog, FrameVariantSpec, FrameVisualStyle};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {

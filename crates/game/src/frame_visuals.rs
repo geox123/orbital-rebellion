@@ -1,8 +1,9 @@
 use glam::{Mat4, Quat, Vec3};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, ChassisPowerState, DroppedFrameWeaponSnapshot, FrameCombatSnapshot,
-    FrameModelKind, FramePartKind, FrameRigDimensions, FrameSnapshot, FrameWeaponKind, LimbSocket,
-    SceneVertex, SeveredLimbDebrisSnapshot, SocketSparkSmokeSnapshot,
+    FrameModelKind, FramePartKind, FrameRigDimensions, FrameRole, FrameSnapshot,
+    FrameVariantCatalog, FrameWeaponKind, LimbSocket, SceneVertex, SeveredLimbDebrisSnapshot,
+    SocketSparkSmokeSnapshot,
 };
 
 use crate::combat_visuals::append_oriented_box;
@@ -20,6 +21,7 @@ pub fn build_frame_visuals(
     debris: &[SeveredLimbDebrisSnapshot],
     dropped_weapons: &[DroppedFrameWeaponSnapshot],
     hazards: &[SocketSparkSmokeSnapshot],
+    variants: &FrameVariantCatalog,
     skip_frame_id: Option<u32>,
     time_sec: f32,
 ) {
@@ -31,13 +33,18 @@ pub fn build_frame_visuals(
     for combat in combats {
         let frame_snap = frames.iter().find(|f| f.id == combat.frame_id);
         let powered = frame_snap.is_some_and(|f| matches!(f.power, ChassisPowerState::Powered { .. }));
-        let tint = if combat.downed {
+        let base_tint = if combat.downed {
             [0.34, 0.32, 0.30, 1.0]
         } else if powered {
             [1.0, 1.0, 1.0, 1.0]
         } else {
             [0.66, 0.68, 0.72, 1.0]
         };
+        let multiply_tint = |a: [f32; 4], b: [f32; 4]| {
+            [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]
+        };
+        let body_style = variants.spec(combat.kind).visual;
+        let tint = multiply_tint(base_tint, body_style.primary_tint);
         let tilt_rot = combat.tilt_rotation();
 
         if let Some(graft) = combat.active_graft {
@@ -62,7 +69,7 @@ pub fn build_frame_visuals(
             tint,
         });
 
-        // 2. Head & pauldrons when unsevered.
+        // 2. Head & pauldrons when unsevered, styled by each socket's origin variant.
         for (socket, part, offset) in [
             (LimbSocket::Head, FramePartKind::Head, dims.neck),
             (LimbSocket::LeftPauldron, FramePartKind::LeftPauldron, dims.left_pauldron),
@@ -70,40 +77,114 @@ pub fn build_frame_visuals(
         ] {
             let state = combat.limb(socket);
             if !state.severed {
+                let s_style = variants.spec(state.origin_kind).visual;
+                let s_tint = multiply_tint(base_tint, s_style.primary_tint);
+                let socket_pos = combat.position + tilt_rot * offset;
                 frame_draws.push(FrameDrawCall {
                     origin_kind: state.origin_kind,
                     part,
-                    model: Mat4::from_rotation_translation(tilt_rot, combat.position + tilt_rot * offset),
-                    tint,
+                    model: Mat4::from_rotation_translation(tilt_rot, socket_pos),
+                    tint: s_tint,
                 });
+                if socket == LimbSocket::Head {
+                    // Horizontal visor bar (zero vertical cleft slits or tricorn hats).
+                    let visor_off = Vec3::new(0.0, 0.56, -0.44);
+                    append_oriented_box(
+                        outlined_verts,
+                        outlined_indices,
+                        socket_pos + tilt_rot * visor_off,
+                        tilt_rot,
+                        Vec3::new(0.32, 0.055, 0.06),
+                        [s_style.visor_rgb[0], s_style.visor_rgb[1], s_style.visor_rgb[2], 1.0],
+                    );
+                    if s_style.aero_brow_crest {
+                        append_oriented_box(
+                            outlined_verts,
+                            outlined_indices,
+                            socket_pos + tilt_rot * Vec3::new(0.0, 0.88, -0.10),
+                            tilt_rot,
+                            Vec3::new(0.08, 0.14, 0.42),
+                            s_style.accent_tint,
+                        );
+                    }
+                } else if s_style.welded_patch_plates {
+                    let side_sign = if socket == LimbSocket::LeftPauldron { -1.0 } else { 1.0 };
+                    // Salvaged welded armor plate and small exposed wiring bundle on Gen-II Militia frames.
+                    append_oriented_box(
+                        outlined_verts,
+                        outlined_indices,
+                        socket_pos + tilt_rot * Vec3::new(side_sign * 0.58, 0.24, -0.25),
+                        tilt_rot,
+                        Vec3::new(0.18, 0.16, 0.26),
+                        [0.46, 0.28, 0.18, 1.0],
+                    );
+                    if s_style.exposed_wiring_bundles {
+                        append_oriented_box(
+                            outlined_verts,
+                            outlined_indices,
+                            socket_pos + tilt_rot * Vec3::new(side_sign * 0.42, -0.16, 0.30),
+                            tilt_rot,
+                            Vec3::new(0.10, 0.18, 0.10),
+                            [0.78, 0.48, 0.18, 1.0],
+                        );
+                    }
+                }
             }
         }
 
-        // 3. Articulated LeftArm (adopts grafted origin_kind) + off-hand buckler shield.
+        // 2b. Role silhouette attachments (Recon antennae, Sniper dorsal stabilizer).
+        match combat.kind.role() {
+            FrameRole::Recon => {
+                append_oriented_box(
+                    outlined_verts,
+                    outlined_indices,
+                    combat.position + tilt_rot * Vec3::new(0.55, 6.2, 0.72),
+                    tilt_rot,
+                    Vec3::new(0.06, 0.85, 0.06),
+                    body_style.accent_tint,
+                );
+            }
+            FrameRole::Sniper => {
+                append_oriented_box(
+                    outlined_verts,
+                    outlined_indices,
+                    combat.position + tilt_rot * Vec3::new(-0.42, 6.1, 0.78),
+                    tilt_rot,
+                    Vec3::new(0.16, 0.65, 0.32),
+                    body_style.accent_tint,
+                );
+            }
+            FrameRole::Assault | FrameRole::Breacher => {}
+        }
+
+        // 3. Articulated LeftArm (adopts grafted origin_kind) + off-hand shield.
         let left_state = combat.limb(LimbSocket::LeftArm);
         if !left_state.severed {
+            let l_style = variants.spec(left_state.origin_kind).visual;
             push_arm_draws(
                 frame_draws,
                 left_state.origin_kind,
                 ArmSide::Left,
                 combat.left_arm_pose,
-                tint,
+                multiply_tint(base_tint, l_style.primary_tint),
             );
             if combat.has_offhand_shield {
                 let shield_rot = orient_along(combat.left_arm_pose.aim_dir);
                 let shield_pos = combat.left_arm_pose.wrist
                     + shield_rot * Vec3::new(-0.18, 0.0, if combat.shield_raised { -0.35 } else { -0.10 });
-                let shield_col = match left_state.origin_kind {
-                    FrameModelKind::Minuteman => [0.22, 0.28, 0.40, 1.0],
-                    FrameModelKind::RoyalDragoon => [0.88, 0.86, 0.82, 1.0],
+                let is_breacher = left_state.origin_kind.role() == FrameRole::Breacher;
+                let shield_half = if is_breacher {
+                    Vec3::new(0.78, 1.28, 0.18)
+                } else {
+                    Vec3::new(0.62, 0.92, 0.14)
                 };
                 append_oriented_box(
                     outlined_verts,
                     outlined_indices,
                     shield_pos,
                     shield_rot,
-                    Vec3::new(0.62, 0.92, 0.14),
-                    shield_col,
+                    shield_half,
+                    l_style.accent_tint,
                 );
             }
         }
@@ -111,12 +192,13 @@ pub fn build_frame_visuals(
         // 4. Articulated RightArm (adopts grafted origin_kind) + heavy Frame weapon at wrist.
         let right_state = combat.limb(LimbSocket::RightArm);
         if !right_state.severed {
+            let r_style = variants.spec(right_state.origin_kind).visual;
             push_arm_draws(
                 frame_draws,
                 right_state.origin_kind,
                 ArmSide::Right,
                 combat.right_arm_pose,
-                tint,
+                multiply_tint(base_tint, r_style.primary_tint),
             );
             if let Some(wpn) = combat.primary_weapon {
                 let wpn_rot = orient_along(combat.right_arm_pose.aim_dir);
@@ -191,10 +273,7 @@ pub fn build_frame_visuals(
             {
                 append_frame_weapon(outlined_verts, outlined_indices, wpn, wrist_pos, draw_rot);
             } else if !is_right && d.mounted_shield {
-                let shield_col = match d.origin_kind {
-                    FrameModelKind::Minuteman => [0.22, 0.28, 0.40, 1.0],
-                    FrameModelKind::RoyalDragoon => [0.88, 0.86, 0.82, 1.0],
-                };
+                let shield_col = variants.spec(d.origin_kind).visual.accent_tint;
                 append_oriented_box(
                     outlined_verts,
                     outlined_indices,
@@ -314,12 +393,44 @@ fn append_frame_weapon(
             (Vec3::new(0.08, 0.06, -0.55), Vec3::new(0.04, 0.07, 1.25), [0.20, 0.23, 0.28, 1.0]),
             (Vec3::new(0.0, 0.05, 0.05), Vec3::new(0.06, 0.10, 0.42), [0.88, 0.70, 0.26, 1.0]),
         ],
+        FrameWeaponKind::RangerScatterCarbine => &[
+            (Vec3::new(0.0, -0.02, 0.45), Vec3::new(0.12, 0.14, 0.55), [0.44, 0.30, 0.18, 1.0]),
+            (Vec3::new(0.0, 0.04, -0.42), Vec3::new(0.08, 0.09, 0.58), [0.22, 0.25, 0.26, 1.0]),
+            (Vec3::new(0.0, 0.12, 0.12), Vec3::new(0.06, 0.06, 0.28), [0.88, 0.66, 0.22, 1.0]),
+        ],
+        FrameWeaponKind::FoundryBreachCannon => &[
+            (Vec3::new(0.0, 0.0, 0.42), Vec3::new(0.20, 0.22, 0.68), [0.36, 0.24, 0.16, 1.0]),
+            (Vec3::new(0.0, 0.04, -0.62), Vec3::new(0.16, 0.16, 0.62), [0.18, 0.20, 0.22, 1.0]),
+            (Vec3::new(0.0, -0.16, 0.10), Vec3::new(0.14, 0.16, 0.28), [0.84, 0.46, 0.16, 1.0]),
+        ],
+        FrameWeaponKind::LonghunterHeavyRailgun => &[
+            (Vec3::new(0.0, -0.05, 0.92), Vec3::new(0.10, 0.15, 0.72), [0.38, 0.24, 0.12, 1.0]),
+            (Vec3::new(-0.07, 0.06, -0.95), Vec3::new(0.035, 0.06, 1.68), [0.18, 0.22, 0.26, 1.0]),
+            (Vec3::new(0.07, 0.06, -0.95), Vec3::new(0.035, 0.06, 1.68), [0.18, 0.22, 0.26, 1.0]),
+            (Vec3::new(0.0, 0.18, 0.18), Vec3::new(0.055, 0.07, 0.45), [0.36, 0.88, 0.72, 1.0]),
+        ],
         FrameWeaponKind::CrownHeavyAutocannon => &[
             // Porcelain-white shroud + satin graphite rotary receiver + crimson & gold drum.
             (Vec3::new(0.0, 0.02, 0.35), Vec3::new(0.15, 0.18, 0.72), [0.88, 0.87, 0.84, 1.0]),
             (Vec3::new(0.0, 0.04, -0.78), Vec3::new(0.09, 0.09, 0.88), [0.24, 0.25, 0.28, 1.0]),
             (Vec3::new(0.18, -0.14, 0.28), Vec3::new(0.12, 0.18, 0.26), [0.74, 0.16, 0.18, 1.0]),
             (Vec3::new(0.0, 0.22, 0.22), Vec3::new(0.08, 0.06, 0.32), [0.82, 0.66, 0.28, 1.0]),
+        ],
+        FrameWeaponKind::SpectrePulseCarbine => &[
+            (Vec3::new(0.0, 0.02, 0.32), Vec3::new(0.11, 0.12, 0.56), [0.86, 0.89, 0.94, 1.0]),
+            (Vec3::new(0.0, 0.03, -0.58), Vec3::new(0.06, 0.06, 0.62), [0.20, 0.24, 0.34, 1.0]),
+            (Vec3::new(0.0, 0.13, 0.05), Vec3::new(0.05, 0.04, 0.30), [0.32, 0.86, 1.0, 1.0]),
+        ],
+        FrameWeaponKind::AegisSiegeProjector => &[
+            (Vec3::new(0.0, 0.02, 0.36), Vec3::new(0.22, 0.24, 0.72), [0.94, 0.92, 0.86, 1.0]),
+            (Vec3::new(0.0, 0.04, -0.68), Vec3::new(0.15, 0.15, 0.66), [0.24, 0.24, 0.28, 1.0]),
+            (Vec3::new(0.0, 0.24, 0.12), Vec3::new(0.12, 0.08, 0.36), [0.86, 0.68, 0.24, 1.0]),
+        ],
+        FrameWeaponKind::ArbalestLinearCannon => &[
+            (Vec3::new(0.0, 0.02, 0.52), Vec3::new(0.12, 0.14, 0.68), [0.92, 0.94, 0.98, 1.0]),
+            (Vec3::new(-0.05, 0.05, -1.08), Vec3::new(0.03, 0.06, 1.85), [0.22, 0.24, 0.30, 1.0]),
+            (Vec3::new(0.05, 0.05, -1.08), Vec3::new(0.03, 0.06, 1.85), [0.22, 0.24, 0.30, 1.0]),
+            (Vec3::new(0.0, 0.18, 0.05), Vec3::new(0.05, 0.06, 0.44), [0.96, 0.28, 0.42, 1.0]),
         ],
     };
     for &(local, half, color) in parts {

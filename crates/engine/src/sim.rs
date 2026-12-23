@@ -32,6 +32,7 @@ use crate::traversal::{
     probe_ledge_mantle, probe_wall_run, sample_ground_normal, step_slide_velocity,
     wall_kick_velocity, wall_run_tangent,
 };
+use crate::variants::FrameVariantCatalog;
 use crate::{ColliderSpec, GrappleAnchor, PilotTuning, SectorScene};
 
 pub const FIXED_DT: f32 = 1.0 / 60.0;
@@ -145,6 +146,7 @@ pub struct HeadlessSimulation {
     frame_controller: KinematicCharacterController,
     tuning: PilotTuning,
     frame_tuning: FrameTuning,
+    frame_variants: FrameVariantCatalog,
     spawn_pos: Vec3,
     spawn_yaw: f32,
     tick: u64,
@@ -262,6 +264,7 @@ impl HeadlessSimulation {
             frame_controller,
             tuning,
             frame_tuning,
+            frame_variants: FrameVariantCatalog::default(),
             spawn_pos: scene.pilot_spawn,
             spawn_yaw: scene.pilot_spawn_yaw,
             tick: 0,
@@ -274,6 +277,73 @@ impl HeadlessSimulation {
     pub fn with_nav_maps(mut self, nav: DualScaleNavMaps) -> Self {
         self.nav_maps = Some(nav);
         self
+    }
+
+    pub fn with_frame_variants(mut self, variants: FrameVariantCatalog) -> Self {
+        self.frame_variants = variants;
+        self.reapply_variant_specs_to_frames();
+        self
+    }
+
+    pub fn frame_variants(&self) -> &FrameVariantCatalog {
+        &self.frame_variants
+    }
+
+    pub fn update_frame_variants(&mut self, variants: FrameVariantCatalog) {
+        self.frame_variants = variants;
+        self.reapply_variant_specs_to_frames();
+    }
+
+    fn reapply_variant_specs_to_frames(&mut self) {
+        let crit_ratio = self.frame_tuning.critical_hull_ratio;
+        for (i, frame) in self.frames.iter_mut().enumerate() {
+            let v = self.frame_variants.spec(frame.kind);
+            let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
+            frame.max_hull = v.max_core_armor.max(1.0);
+            frame.hull = frame.max_hull * ratio;
+            sync_frame_hull_ratios(frame, crit_ratio);
+            if let Some(combat) = self.frame_combats.get_mut(i) {
+                let core = combat.limb_mut(LimbSocket::Core);
+                core.max_durability = frame.max_hull;
+                core.durability = frame.hull;
+            }
+        }
+    }
+
+    /// Spawns a new inert 7m Tactical Frame Chassis of any shared-lineage variant and returns its ID.
+    pub fn spawn_frame(&mut self, kind: FrameModelKind, position: Vec3, yaw: f32) -> u32 {
+        let id = self.frames.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+        let v = self.frame_variants.spec(kind).clone();
+        self.frames.push(FrameSnapshot {
+            id,
+            kind,
+            position,
+            velocity: Vec3::ZERO,
+            yaw,
+            grounded: true,
+            power: ChassisPowerState::Inert,
+            hull: v.max_core_armor,
+            max_hull: v.max_core_armor,
+            hull_damage_ratio: 0.0,
+            critical_eject_warning: false,
+            dash_cooldown: 0.0,
+            dash_remaining: 0.0,
+            hop_cooldown: 0.0,
+            occupied_by_pilot: false,
+        });
+        self.frame_combats.push(FrameCombatSnapshot::new_with_spec(
+            id,
+            kind,
+            position,
+            yaw,
+            v.head_durability,
+            v.arm_durability,
+            v.pauldron_durability,
+            v.max_core_armor,
+            v.primary_weapon,
+            v.has_offhand_shield,
+        ));
+        id
     }
 
     pub fn set_nav_maps(&mut self, nav: DualScaleNavMaps) {
@@ -533,8 +603,15 @@ impl HeadlessSimulation {
             return;
         }
         let crit_ratio = self.frame_tuning.critical_hull_ratio;
-        let absorb = self.frame_tuning.pauldron_damage_absorption.clamp(0.0, 0.9);
         let frame_kind = self.frames[frame_idx].kind;
+        let variant = self.frame_variants.spec(frame_kind);
+        let absorb = variant.pauldron_damage_absorption.clamp(0.0, 0.9);
+        let left_shield_origin = self.frame_combats[frame_idx].limb(LimbSocket::LeftArm).origin_kind;
+        let shield_mult = self
+            .frame_variants
+            .spec(left_shield_origin)
+            .shield_damage_multiplier
+            .clamp(0.1, 1.0);
         let frame_pos = self.frames[frame_idx].position;
         let tilt_rot = self.frame_combats[frame_idx].tilt_rotation();
 
@@ -542,12 +619,12 @@ impl HeadlessSimulation {
             return;
         }
 
-        // Raised off-hand shield halves frontal damage while LeftArm stays intact.
+        // Raised off-hand shield mitigates frontal damage according to the shield limb's variant.
         let mitigated_by_shield = self.frame_combats[frame_idx].shield_raised
             && self.frame_combats[frame_idx].has_offhand_shield
             && !self.frame_combats[frame_idx].limb(LimbSocket::LeftArm).severed;
         let mut effective_damage = if mitigated_by_shield {
-            raw_damage * 0.5
+            raw_damage * shield_mult
         } else {
             raw_damage
         };
@@ -1052,28 +1129,45 @@ impl HeadlessSimulation {
             .frame_spawns
             .iter()
             .enumerate()
-            .map(|(i, f)| FrameSnapshot {
-                id: i as u32 + 1,
-                kind: f.kind,
-                position: f.position,
-                velocity: Vec3::ZERO,
-                yaw: f.yaw,
-                grounded: true,
-                power: ChassisPowerState::Inert,
-                hull: self.frame_tuning.max_hull,
-                max_hull: self.frame_tuning.max_hull,
-                hull_damage_ratio: 0.0,
-                critical_eject_warning: false,
-                dash_cooldown: 0.0,
-                dash_remaining: 0.0,
-                hop_cooldown: 0.0,
-                occupied_by_pilot: false,
+            .map(|(i, f)| {
+                let v = self.frame_variants.spec(f.kind);
+                FrameSnapshot {
+                    id: i as u32 + 1,
+                    kind: f.kind,
+                    position: f.position,
+                    velocity: Vec3::ZERO,
+                    yaw: f.yaw,
+                    grounded: true,
+                    power: ChassisPowerState::Inert,
+                    hull: v.max_core_armor,
+                    max_hull: v.max_core_armor,
+                    hull_damage_ratio: 0.0,
+                    critical_eject_warning: false,
+                    dash_cooldown: 0.0,
+                    dash_remaining: 0.0,
+                    hop_cooldown: 0.0,
+                    occupied_by_pilot: false,
+                }
             })
             .collect();
         self.frame_combats = self
             .frames
             .iter()
-            .map(|f| FrameCombatSnapshot::new(f.id, f.kind, f.position, f.yaw, &self.frame_tuning))
+            .map(|f| {
+                let v = self.frame_variants.spec(f.kind);
+                FrameCombatSnapshot::new_with_spec(
+                    f.id,
+                    f.kind,
+                    f.position,
+                    f.yaw,
+                    v.head_durability,
+                    v.arm_durability,
+                    v.pauldron_durability,
+                    v.max_core_armor,
+                    v.primary_weapon,
+                    v.has_offhand_shield,
+                )
+            })
             .collect();
         let debris_handles: Vec<RigidBodyHandle> =
             self.debris_bodies.drain().map(|(_, h)| h).collect();
@@ -1807,6 +1901,7 @@ impl HeadlessSimulation {
 
         let ft = self.frame_tuning.clone();
         let mut frame = self.frames[frame_idx];
+        let variant = self.frame_variants.spec(frame.kind).clone();
         frame.dash_cooldown = (frame.dash_cooldown - dt).max(0.0);
         frame.dash_remaining = (frame.dash_remaining - dt).max(0.0);
         frame.hop_cooldown = (frame.hop_cooldown - dt).max(0.0);
@@ -1814,10 +1909,10 @@ impl HeadlessSimulation {
 
         if input.sprint && frame.dash_cooldown <= 0.0 && frame.dash_remaining <= 0.0 {
             let dash_dir = if has_move { wish } else { forward };
-            frame.velocity.x = dash_dir.x * ft.dash_speed;
-            frame.velocity.z = dash_dir.z * ft.dash_speed;
-            frame.dash_remaining = ft.dash_duration;
-            frame.dash_cooldown = ft.dash_cooldown;
+            frame.velocity.x = dash_dir.x * variant.dash_speed;
+            frame.velocity.z = dash_dir.z * variant.dash_speed;
+            frame.dash_remaining = variant.dash_duration;
+            frame.dash_cooldown = variant.dash_cooldown;
             self.frame_events
                 .push(FrameEvent::BoostDashed { frame_id });
         } else if frame.dash_remaining > 0.0 {
@@ -1827,16 +1922,16 @@ impl HeadlessSimulation {
             } else {
                 forward
             };
-            frame.velocity.x = dir.x * ft.dash_speed;
-            frame.velocity.z = dir.z * ft.dash_speed;
+            frame.velocity.x = dir.x * variant.dash_speed;
+            frame.velocity.z = dir.z * variant.dash_speed;
         } else {
-            frame.velocity.x = wish.x * ft.walk_speed;
-            frame.velocity.z = wish.z * ft.walk_speed;
+            frame.velocity.x = wish.x * variant.walk_speed;
+            frame.velocity.z = wish.z * variant.walk_speed;
         }
 
         let mut hopped_this_tick = false;
         if input.jump && frame.grounded && frame.hop_cooldown <= 0.0 {
-            frame.velocity.y = ft.hop_velocity;
+            frame.velocity.y = variant.hop_velocity;
             frame.hop_cooldown = ft.hop_cooldown;
             frame.grounded = false;
             hopped_this_tick = true;
@@ -1947,10 +2042,7 @@ impl HeadlessSimulation {
                     self.raycast_combat_targets(muzzle, aim_dir, spec.max_range, Some(frame_id));
                 let hit_target = self.apply_combat_hit(hit, spec.damage);
                 let end = muzzle + aim_dir * dist;
-                let tracer_weapon = match spec.kind {
-                    FrameWeaponKind::FrameRailMusket => WeaponKind::PilotRailMusket,
-                    FrameWeaponKind::CrownHeavyAutocannon => WeaponKind::CrownCoilCarbine,
-                };
+                let tracer_weapon = frame_weapon_tracer(spec.kind);
                 self.tracers.push(TracerSnapshot {
                     start: muzzle,
                     end,
@@ -2087,8 +2179,8 @@ impl HeadlessSimulation {
             self.knox
                 .steer_toward(frame.position, raw_goal, standoff, self.nav_maps.as_ref());
 
-        // Apply movement through Frame KCC (clamped below walk_speed for steady autonomous pace).
-        let move_speed = ft.walk_speed * 0.9;
+        // Apply movement through Frame KCC (clamped below variant walk_speed for steady autonomous pace).
+        let move_speed = self.frame_variants.spec(frame.kind).walk_speed * 0.9;
         frame.velocity.x = wish_horiz.x * move_speed;
         frame.velocity.z = wish_horiz.z * move_speed;
         frame.velocity.y -= ft.gravity * dt;
@@ -2175,10 +2267,7 @@ impl HeadlessSimulation {
                     let hit_target =
                         self.apply_combat_hit(hit, spec.damage * KNOX_DAMAGE_MULTIPLIER);
                     let end = muzzle + aim_dir * hit_dist;
-                    let tracer_weapon = match wpn {
-                        FrameWeaponKind::FrameRailMusket => WeaponKind::PilotRailMusket,
-                        FrameWeaponKind::CrownHeavyAutocannon => WeaponKind::CrownCoilCarbine,
-                    };
+                    let tracer_weapon = frame_weapon_tracer(wpn);
                     self.tracers.push(TracerSnapshot {
                         start: muzzle,
                         end,
@@ -2742,6 +2831,19 @@ fn normalize_quat(q: Quat) -> Quat {
         q.normalize()
     } else {
         Quat::IDENTITY
+    }
+}
+
+fn frame_weapon_tracer(kind: FrameWeaponKind) -> WeaponKind {
+    match kind {
+        FrameWeaponKind::FrameRailMusket
+        | FrameWeaponKind::LonghunterHeavyRailgun
+        | FrameWeaponKind::ArbalestLinearCannon => WeaponKind::PilotRailMusket,
+        FrameWeaponKind::RangerScatterCarbine
+        | FrameWeaponKind::FoundryBreachCannon
+        | FrameWeaponKind::CrownHeavyAutocannon
+        | FrameWeaponKind::SpectrePulseCarbine
+        | FrameWeaponKind::AegisSiegeProjector => WeaponKind::CrownCoilCarbine,
     }
 }
 

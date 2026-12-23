@@ -1,13 +1,19 @@
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::frame::{FrameModelKind, FramePartKind, FrameTuning};
+use crate::frame::{BaseRigLineage, Faction, FrameModelKind, FramePartKind, FrameTuning};
 
 /// Heavy handheld weapon mounted on a Tactical Frame's right arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameWeaponKind {
     FrameRailMusket,
+    RangerScatterCarbine,
+    FoundryBreachCannon,
+    LonghunterHeavyRailgun,
     CrownHeavyAutocannon,
+    SpectrePulseCarbine,
+    AegisSiegeProjector,
+    ArbalestLinearCannon,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -24,7 +30,13 @@ impl FrameWeaponKind {
     pub fn from_tag(tag: &str) -> Option<Self> {
         match tag {
             "frame_rail_musket" => Some(Self::FrameRailMusket),
+            "ranger_scatter_carbine" => Some(Self::RangerScatterCarbine),
+            "foundry_breach_cannon" => Some(Self::FoundryBreachCannon),
+            "longhunter_heavy_railgun" => Some(Self::LonghunterHeavyRailgun),
             "crown_heavy_autocannon" => Some(Self::CrownHeavyAutocannon),
+            "spectre_pulse_carbine" => Some(Self::SpectrePulseCarbine),
+            "aegis_siege_projector" => Some(Self::AegisSiegeProjector),
+            "arbalest_linear_cannon" => Some(Self::ArbalestLinearCannon),
             _ => None,
         }
     }
@@ -32,7 +44,13 @@ impl FrameWeaponKind {
     pub fn display_name(self) -> &'static str {
         match self {
             Self::FrameRailMusket => "FRAME RAIL-MUSKET",
+            Self::RangerScatterCarbine => "RANGER SCATTER CARBINE",
+            Self::FoundryBreachCannon => "FOUNDRY BREACH CANNON",
+            Self::LonghunterHeavyRailgun => "LONGHUNTER RAIL-MUSKET",
             Self::CrownHeavyAutocannon => "CROWN HEAVY AUTOCANNON",
+            Self::SpectrePulseCarbine => "SPECTRE PULSE CARBINE",
+            Self::AegisSiegeProjector => "AEGIS SIEGE PROJECTOR",
+            Self::ArbalestLinearCannon => "ARBALEST LINEAR CANNON",
         }
     }
 
@@ -40,27 +58,94 @@ impl FrameWeaponKind {
         match self {
             Self::FrameRailMusket => FrameWeaponSpec {
                 kind: self,
-                display_name: "FRAME RAIL-MUSKET".to_string(),
+                display_name: self.display_name().to_string(),
                 damage: 85.0,
                 fire_interval: 0.65,
                 max_range: 200.0,
                 automatic: false,
             },
+            Self::RangerScatterCarbine => FrameWeaponSpec {
+                kind: self,
+                display_name: self.display_name().to_string(),
+                damage: 28.0,
+                fire_interval: 0.14,
+                max_range: 115.0,
+                automatic: true,
+            },
+            Self::FoundryBreachCannon => FrameWeaponSpec {
+                kind: self,
+                display_name: self.display_name().to_string(),
+                damage: 115.0,
+                fire_interval: 0.85,
+                max_range: 95.0,
+                automatic: false,
+            },
+            Self::LonghunterHeavyRailgun => FrameWeaponSpec {
+                kind: self,
+                display_name: self.display_name().to_string(),
+                damage: 145.0,
+                fire_interval: 1.20,
+                max_range: 310.0,
+                automatic: false,
+            },
             Self::CrownHeavyAutocannon => FrameWeaponSpec {
                 kind: self,
-                display_name: "CROWN HEAVY AUTOCANNON".to_string(),
+                display_name: self.display_name().to_string(),
                 damage: 38.0,
                 fire_interval: 0.18,
                 max_range: 170.0,
                 automatic: true,
             },
+            Self::SpectrePulseCarbine => FrameWeaponSpec {
+                kind: self,
+                display_name: self.display_name().to_string(),
+                damage: 30.0,
+                fire_interval: 0.12,
+                max_range: 130.0,
+                automatic: true,
+            },
+            Self::AegisSiegeProjector => FrameWeaponSpec {
+                kind: self,
+                display_name: self.display_name().to_string(),
+                damage: 120.0,
+                fire_interval: 0.82,
+                max_range: 105.0,
+                automatic: false,
+            },
+            Self::ArbalestLinearCannon => FrameWeaponSpec {
+                kind: self,
+                display_name: self.display_name().to_string(),
+                damage: 155.0,
+                fire_interval: 1.15,
+                max_range: 340.0,
+                automatic: false,
+            },
+        }
+    }
+
+    pub fn faction(self) -> Faction {
+        match self {
+            Self::FrameRailMusket
+            | Self::RangerScatterCarbine
+            | Self::FoundryBreachCannon
+            | Self::LonghunterHeavyRailgun => Faction::ContinentalMilitia,
+            Self::CrownHeavyAutocannon
+            | Self::SpectrePulseCarbine
+            | Self::AegisSiegeProjector
+            | Self::ArbalestLinearCannon => Faction::OrbitalCrown,
         }
     }
 
     pub fn default_for_chassis(kind: FrameModelKind) -> Self {
         match kind {
             FrameModelKind::Minuteman => Self::FrameRailMusket,
-            FrameModelKind::RoyalDragoon => Self::CrownHeavyAutocannon,
+            FrameModelKind::RangerCourier => Self::RangerScatterCarbine,
+            FrameModelKind::IronwallSapper => Self::FoundryBreachCannon,
+            FrameModelKind::LonghunterRifleman => Self::LonghunterHeavyRailgun,
+            FrameModelKind::Vanguard => Self::CrownHeavyAutocannon,
+            FrameModelKind::Spectre => Self::SpectrePulseCarbine,
+            FrameModelKind::Aegis => Self::AegisSiegeProjector,
+            FrameModelKind::Arbalest => Self::ArbalestLinearCannon,
         }
     }
 }
@@ -81,8 +166,8 @@ pub struct FrameRigDimensions {
 
 impl FrameRigDimensions {
     pub fn for_kind(kind: FrameModelKind) -> Self {
-        match kind {
-            FrameModelKind::Minuteman => Self {
+        match kind.base_rig() {
+            BaseRigLineage::MilitiaGen2 => Self {
                 neck: Vec3::new(-0.013, 5.814, 0.327),
                 left_pauldron: Vec3::new(-0.207, 5.881, 0.334),
                 left_shoulder: Vec3::new(-0.984, 5.881, 0.325),
@@ -93,7 +178,7 @@ impl FrameRigDimensions {
                 right_elbow: Vec3::new(1.916, 5.677, 0.362),
                 right_wrist: Vec3::new(2.900, 5.643, 0.306),
             },
-            FrameModelKind::RoyalDragoon => Self {
+            BaseRigLineage::CrownGen4 => Self {
                 neck: Vec3::new(0.008, 5.397, 0.193),
                 left_pauldron: Vec3::new(-0.164, 5.364, 0.193),
                 left_shoulder: Vec3::new(-0.849, 5.364, 0.217),
@@ -275,6 +360,33 @@ pub struct FrameCombatSnapshot {
 
 impl FrameCombatSnapshot {
     pub fn new(frame_id: u32, kind: FrameModelKind, position: Vec3, yaw: f32, ft: &FrameTuning) -> Self {
+        Self::new_with_spec(
+            frame_id,
+            kind,
+            position,
+            yaw,
+            ft.head_durability,
+            ft.arm_durability,
+            ft.pauldron_durability,
+            ft.max_hull,
+            FrameWeaponKind::default_for_chassis(kind),
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_spec(
+        frame_id: u32,
+        kind: FrameModelKind,
+        position: Vec3,
+        yaw: f32,
+        head_durability: f32,
+        arm_durability: f32,
+        pauldron_durability: f32,
+        core_durability: f32,
+        primary_weapon: FrameWeaponKind,
+        has_offhand_shield: bool,
+    ) -> Self {
         let (sin_y, cos_y) = yaw.sin_cos();
         let forward = Vec3::new(-sin_y, 0.0, -cos_y);
         let right = Vec3::new(cos_y, 0.0, -sin_y);
@@ -291,15 +403,15 @@ impl FrameCombatSnapshot {
             yaw,
             ground_normal: Vec3::Y,
             limbs: [
-                LimbState::new(LimbSocket::Head, ft.head_durability, kind),
-                LimbState::new(LimbSocket::LeftArm, ft.arm_durability, kind),
-                LimbState::new(LimbSocket::RightArm, ft.arm_durability, kind),
-                LimbState::new(LimbSocket::LeftPauldron, ft.pauldron_durability, kind),
-                LimbState::new(LimbSocket::RightPauldron, ft.pauldron_durability, kind),
-                LimbState::new(LimbSocket::Core, ft.max_hull, kind),
+                LimbState::new(LimbSocket::Head, head_durability, kind),
+                LimbState::new(LimbSocket::LeftArm, arm_durability, kind),
+                LimbState::new(LimbSocket::RightArm, arm_durability, kind),
+                LimbState::new(LimbSocket::LeftPauldron, pauldron_durability, kind),
+                LimbState::new(LimbSocket::RightPauldron, pauldron_durability, kind),
+                LimbState::new(LimbSocket::Core, core_durability, kind),
             ],
-            primary_weapon: Some(FrameWeaponKind::default_for_chassis(kind)),
-            has_offhand_shield: true,
+            primary_weapon: Some(primary_weapon),
+            has_offhand_shield,
             shield_raised: false,
             optics_comms_degraded: false,
             downed: false,

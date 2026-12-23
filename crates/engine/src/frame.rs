@@ -9,40 +9,174 @@ use crate::EngineError;
 use crate::frame_combat::{FrameWeaponKind, FrameWeaponSpec};
 use crate::scene::{SceneMesh, SceneVertex, compute_smooth_outline_normals};
 
-/// Prototype model line for a seven-meter Tactical Frame.
+/// Faction allegiance in the Orbital Rebellion conflict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Faction {
+    ContinentalMilitia,
+    OrbitalCrown,
+}
+
+impl Faction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ContinentalMilitia => "CONTINENTAL MILITIA",
+            Self::OrbitalCrown => "ORBITAL CROWN",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::ContinentalMilitia => "MILITIA",
+            Self::OrbitalCrown => "CROWN",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "militia" | "continental_militia" => Some(Self::ContinentalMilitia),
+            "crown" | "orbital_crown" => Some(Self::OrbitalCrown),
+            _ => None,
+        }
+    }
+
+    pub fn enemy(self) -> Self {
+        match self {
+            Self::ContinentalMilitia => Self::OrbitalCrown,
+            Self::OrbitalCrown => Self::ContinentalMilitia,
+        }
+    }
+}
+
+/// Tactical combat role shared across both factions' four-variant lineages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FrameRole {
+    Assault,
+    Recon,
+    Breacher,
+    Sniper,
+}
+
+impl FrameRole {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Assault => "ASSAULT",
+            Self::Recon => "RECON",
+            Self::Breacher => "BREACHER",
+            Self::Sniper => "SNIPER",
+        }
+    }
+}
+
+/// Shared physical 7m `.glb` rig family used by all faction variants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BaseRigLineage {
+    MilitiaGen2,
+    CrownGen4,
+}
+
+/// Shared-lineage variant for a seven-meter Tactical Frame (4 Gen-II Militia, 4 Gen-IV Crown).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum FrameModelKind {
+    // Continental Militia — Gen-II salvaged line
     Minuteman,
-    RoyalDragoon,
+    RangerCourier,
+    IronwallSapper,
+    LonghunterRifleman,
+    // Orbital Crown — Gen-IV futuristic aerospace line (Royal Dragoon lineage)
+    #[serde(alias = "RoyalDragoon")]
+    Vanguard,
+    Spectre,
+    Aegis,
+    Arbalest,
 }
 
 impl FrameModelKind {
+    /// Backwards-compatible alias for the baseline Gen-IV Crown assault variant.
+    #[allow(non_upper_case_globals)]
+    pub const RoyalDragoon: Self = Self::Vanguard;
+
+    /// All eight standard shared-lineage variants across both factions.
+    pub const ROSTER_ALL: [Self; 8] = [
+        Self::Minuteman,
+        Self::RangerCourier,
+        Self::IronwallSapper,
+        Self::LonghunterRifleman,
+        Self::Vanguard,
+        Self::Spectre,
+        Self::Aegis,
+        Self::Arbalest,
+    ];
+
+    pub fn faction(self) -> Faction {
+        match self {
+            Self::Minuteman
+            | Self::RangerCourier
+            | Self::IronwallSapper
+            | Self::LonghunterRifleman => Faction::ContinentalMilitia,
+            Self::Vanguard | Self::Spectre | Self::Aegis | Self::Arbalest => Faction::OrbitalCrown,
+        }
+    }
+
+    pub fn role(self) -> FrameRole {
+        match self {
+            Self::Minuteman | Self::Vanguard => FrameRole::Assault,
+            Self::RangerCourier | Self::Spectre => FrameRole::Recon,
+            Self::IronwallSapper | Self::Aegis => FrameRole::Breacher,
+            Self::LonghunterRifleman | Self::Arbalest => FrameRole::Sniper,
+        }
+    }
+
+    pub fn base_rig(self) -> BaseRigLineage {
+        match self.faction() {
+            Faction::ContinentalMilitia => BaseRigLineage::MilitiaGen2,
+            Faction::OrbitalCrown => BaseRigLineage::CrownGen4,
+        }
+    }
+
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Minuteman => "MINUTEMAN MK.III",
-            Self::RoyalDragoon => "ROYAL DRAGOON",
+            Self::RangerCourier => "RANGER COURIER",
+            Self::IronwallSapper => "IRONWALL SAPPER",
+            Self::LonghunterRifleman => "LONGHUNTER RIFLEMAN",
+            Self::Vanguard => "VANGUARD DRAGOON",
+            Self::Spectre => "SPECTRE INTERCEPTOR",
+            Self::Aegis => "AEGIS BASTION",
+            Self::Arbalest => "ARBALEST MARKSMAN",
         }
     }
 
     pub fn short_tag(self) -> &'static str {
         match self {
             Self::Minuteman => "MIN",
-            Self::RoyalDragoon => "DRG",
+            Self::RangerCourier => "RNG",
+            Self::IronwallSapper => "IRN",
+            Self::LonghunterRifleman => "LNG",
+            Self::Vanguard => "VNG",
+            Self::Spectre => "SPC",
+            Self::Aegis => "AEG",
+            Self::Arbalest => "ARB",
         }
     }
 
     pub fn from_tag(tag: &str) -> Option<Self> {
         match tag {
             "minuteman" => Some(Self::Minuteman),
-            "royal_dragoon" => Some(Self::RoyalDragoon),
+            "ranger_courier" => Some(Self::RangerCourier),
+            "ironwall_sapper" => Some(Self::IronwallSapper),
+            "longhunter_rifleman" => Some(Self::LonghunterRifleman),
+            "royal_dragoon" | "vanguard" => Some(Self::Vanguard),
+            "spectre" => Some(Self::Spectre),
+            "aegis" => Some(Self::Aegis),
+            "arbalest" => Some(Self::Arbalest),
             _ => None,
         }
     }
 
     pub fn default_glb_path(self) -> &'static str {
-        match self {
-            Self::Minuteman => "assets/models/minuteman_7m_rigged.glb",
-            Self::RoyalDragoon => "assets/models/royal_dragoon_7m_rigged.glb",
+        match self.base_rig() {
+            BaseRigLineage::MilitiaGen2 => "assets/models/minuteman_7m_rigged.glb",
+            BaseRigLineage::CrownGen4 => "assets/models/royal_dragoon_7m_rigged.glb",
         }
     }
 }
