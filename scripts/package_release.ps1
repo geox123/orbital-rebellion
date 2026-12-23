@@ -101,7 +101,10 @@ if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
     throw "Missing release executable: $ExePath"
 }
 
-# Discover steam_api64.dll from the newest steamworks-sys build directory (the DLL preserves an old archive timestamp)
+# Discover steam_api64.dll:
+#   1. target/release/build/steamworks-sys-*/out/steam_api64.dll (newest build dir first)
+#   2. Any steam_api64.dll under target/ (covers alternate Cargo build-dir/OUT_DIR layouts)
+#   3. Cargo registry source copy inside steamworks-sys-*/lib/steam/redistributable_bin/win64/steam_api64.dll
 $SteamBuildRoot = Join-Path $ReleaseDir "build"
 $SteamDllPath = $null
 if (Test-Path -LiteralPath $SteamBuildRoot) {
@@ -117,8 +120,35 @@ if (Test-Path -LiteralPath $SteamBuildRoot) {
         }
     }
 }
+if (-not $SteamDllPath -and (Test-Path -LiteralPath $TargetDir)) {
+    $TargetMatches = @(
+        Get-ChildItem -LiteralPath $TargetDir -Recurse -File -Filter "steam_api64.dll" -ErrorAction SilentlyContinue |
+            Sort-Object @{ Expression = { if ($_.FullName -match '\\release\\') { 0 } else { 1 } } }, @{ Expression = { $_.Directory.LastWriteTimeUtc }; Descending = $true }
+    )
+    if ($TargetMatches.Count -gt 0) {
+        $SteamDllPath = $TargetMatches[0].FullName
+    }
+}
 if (-not $SteamDllPath) {
-    throw "Missing steam_api64.dll under $SteamBuildRoot\steamworks-sys-*\out\steam_api64.dll"
+    $CargoHome = if ([string]::IsNullOrWhiteSpace($env:CARGO_HOME)) {
+        Join-Path $env:USERPROFILE ".cargo"
+    } else {
+        $env:CARGO_HOME
+    }
+    $RegistrySrc = Join-Path $CargoHome "registry\src"
+    if (Test-Path -LiteralPath $RegistrySrc) {
+        $SdkMatches = @(
+            Get-ChildItem -LiteralPath $RegistrySrc -Recurse -File -Filter "steam_api64.dll" -ErrorAction SilentlyContinue |
+                Where-Object { $_.FullName -match 'steamworks-sys-.*\\lib\\steam\\redistributable_bin\\win64\\steam_api64\.dll$' } |
+                Sort-Object FullName -Descending
+        )
+        if ($SdkMatches.Count -gt 0) {
+            $SteamDllPath = $SdkMatches[0].FullName
+        }
+    }
+}
+if (-not $SteamDllPath) {
+    throw "Missing steam_api64.dll (checked $SteamBuildRoot\steamworks-sys-*\out\, $TargetDir recursively, and CARGO_HOME registry cache)."
 }
 Write-Host "[verify] Found executable : $ExePath"
 Write-Host "[verify] Found Steam DLL  : $SteamDllPath"
