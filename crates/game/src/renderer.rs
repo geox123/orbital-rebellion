@@ -41,6 +41,52 @@ fn pack_uniforms(view_proj: Mat4, eye: Vec3, time_sec: f32) -> FrameUniforms {
     }
 }
 
+struct DynamicMeshBuffer {
+    label: &'static str,
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    index_count: u32,
+    vert_cap: usize,
+    idx_cap: usize,
+}
+
+impl DynamicMeshBuffer {
+    fn new(device: &wgpu::Device, label: &'static str, vert_cap: usize, idx_cap: usize) -> Self {
+        let (vb, ib) = create_dynamic_buffers(device, label, vert_cap, idx_cap);
+        Self {
+            label,
+            vb,
+            ib,
+            index_count: 0,
+            vert_cap,
+            idx_cap,
+        }
+    }
+
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        verts: &[SceneVertex],
+        indices: &[u32],
+    ) {
+        if indices.is_empty() || verts.is_empty() {
+            self.index_count = 0;
+            return;
+        }
+        if verts.len() > self.vert_cap || indices.len() > self.idx_cap {
+            self.vert_cap = verts.len().next_power_of_two().max(self.vert_cap * 2);
+            self.idx_cap = indices.len().next_power_of_two().max(self.idx_cap * 2);
+            let (vb, ib) = create_dynamic_buffers(device, self.label, self.vert_cap, self.idx_cap);
+            self.vb = vb;
+            self.ib = ib;
+        }
+        queue.write_buffer(&self.vb, 0, bytemuck::cast_slice(verts));
+        queue.write_buffer(&self.ib, 0, bytemuck::cast_slice(indices));
+        self.index_count = indices.len() as u32;
+    }
+}
+
 pub struct GpuRenderer {
     surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -61,17 +107,8 @@ pub struct GpuRenderer {
     index_buffer: wgpu::Buffer,
     index_count: u32,
 
-    dynamic_outlined_vb: wgpu::Buffer,
-    dynamic_outlined_ib: wgpu::Buffer,
-    dynamic_outlined_index_count: u32,
-    dynamic_outlined_vert_cap: usize,
-    dynamic_outlined_idx_cap: usize,
-
-    tracer_vb: wgpu::Buffer,
-    tracer_ib: wgpu::Buffer,
-    tracer_index_count: u32,
-    tracer_vert_cap: usize,
-    tracer_idx_cap: usize,
+    dynamic_outlined: DynamicMeshBuffer,
+    tracers: DynamicMeshBuffer,
 
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -182,18 +219,8 @@ impl GpuRenderer {
             build_toon_pipelines(&device, &uniform_bind_group_layout, format, &toon_wgsl)?;
 
         let (vertex_buffer, index_buffer, index_count) = create_scene_buffers(&device, scene);
-        let dynamic_outlined_vert_cap = 2048;
-        let dynamic_outlined_idx_cap = 3072;
-        let (dynamic_outlined_vb, dynamic_outlined_ib) = create_dynamic_buffers(
-            &device,
-            "dynamic_outlined",
-            dynamic_outlined_vert_cap,
-            dynamic_outlined_idx_cap,
-        );
-        let tracer_vert_cap = 256;
-        let tracer_idx_cap = 384;
-        let (tracer_vb, tracer_ib) =
-            create_dynamic_buffers(&device, "tracers", tracer_vert_cap, tracer_idx_cap);
+        let dynamic_outlined = DynamicMeshBuffer::new(&device, "dynamic_outlined", 2048, 3072);
+        let tracers = DynamicMeshBuffer::new(&device, "tracers", 256, 384);
 
         let egui_renderer = egui_wgpu::Renderer::new(
             &device,
@@ -222,16 +249,8 @@ impl GpuRenderer {
             vertex_buffer,
             index_buffer,
             index_count,
-            dynamic_outlined_vb,
-            dynamic_outlined_ib,
-            dynamic_outlined_index_count: 0,
-            dynamic_outlined_vert_cap,
-            dynamic_outlined_idx_cap,
-            tracer_vb,
-            tracer_ib,
-            tracer_index_count: 0,
-            tracer_vert_cap,
-            tracer_idx_cap,
+            dynamic_outlined,
+            tracers,
             egui_renderer,
         })
     }
@@ -264,28 +283,10 @@ impl GpuRenderer {
         tracer_verts: &[SceneVertex],
         tracer_indices: &[u32],
     ) {
-        self.dynamic_outlined_index_count = upload_mesh_buffers(
-            &self.device,
-            &self.queue,
-            "dynamic_outlined",
-            outlined_verts,
-            outlined_indices,
-            &mut self.dynamic_outlined_vb,
-            &mut self.dynamic_outlined_ib,
-            &mut self.dynamic_outlined_vert_cap,
-            &mut self.dynamic_outlined_idx_cap,
-        );
-        self.tracer_index_count = upload_mesh_buffers(
-            &self.device,
-            &self.queue,
-            "tracers",
-            tracer_verts,
-            tracer_indices,
-            &mut self.tracer_vb,
-            &mut self.tracer_ib,
-            &mut self.tracer_vert_cap,
-            &mut self.tracer_idx_cap,
-        );
+        self.dynamic_outlined
+            .upload(&self.device, &self.queue, outlined_verts, outlined_indices);
+        self.tracers
+            .upload(&self.device, &self.queue, tracer_verts, tracer_indices);
     }
 
     pub fn reload_sky_shader(&mut self, path: &Path) -> Result<(), String> {
@@ -440,23 +441,23 @@ impl GpuRenderer {
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
             }
 
-            if self.dynamic_outlined_index_count > 0 {
-                pass.set_vertex_buffer(0, self.dynamic_outlined_vb.slice(..));
+            if self.dynamic_outlined.index_count > 0 {
+                pass.set_vertex_buffer(0, self.dynamic_outlined.vb.slice(..));
                 pass.set_index_buffer(
-                    self.dynamic_outlined_ib.slice(..),
+                    self.dynamic_outlined.ib.slice(..),
                     wgpu::IndexFormat::Uint32,
                 );
                 pass.set_pipeline(&self.outline_pipeline);
-                pass.draw_indexed(0..self.dynamic_outlined_index_count, 0, 0..1);
+                pass.draw_indexed(0..self.dynamic_outlined.index_count, 0, 0..1);
                 pass.set_pipeline(&self.toon_pipeline);
-                pass.draw_indexed(0..self.dynamic_outlined_index_count, 0, 0..1);
+                pass.draw_indexed(0..self.dynamic_outlined.index_count, 0, 0..1);
             }
 
-            if self.tracer_index_count > 0 {
-                pass.set_vertex_buffer(0, self.tracer_vb.slice(..));
-                pass.set_index_buffer(self.tracer_ib.slice(..), wgpu::IndexFormat::Uint32);
+            if self.tracers.index_count > 0 {
+                pass.set_vertex_buffer(0, self.tracers.vb.slice(..));
+                pass.set_index_buffer(self.tracers.ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.set_pipeline(&self.toon_pipeline);
-                pass.draw_indexed(0..self.tracer_index_count, 0, 0..1);
+                pass.draw_indexed(0..self.tracers.index_count, 0, 0..1);
             }
         }
 
@@ -568,33 +569,6 @@ fn create_dynamic_buffers(
         mapped_at_creation: false,
     });
     (vb, ib)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn upload_mesh_buffers(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    verts: &[SceneVertex],
-    indices: &[u32],
-    vb: &mut wgpu::Buffer,
-    ib: &mut wgpu::Buffer,
-    vert_cap: &mut usize,
-    idx_cap: &mut usize,
-) -> u32 {
-    if indices.is_empty() || verts.is_empty() {
-        return 0;
-    }
-    if verts.len() > *vert_cap || indices.len() > *idx_cap {
-        *vert_cap = verts.len().next_power_of_two().max(*vert_cap * 2);
-        *idx_cap = indices.len().next_power_of_two().max(*idx_cap * 2);
-        let (new_vb, new_ib) = create_dynamic_buffers(device, label, *vert_cap, *idx_cap);
-        *vb = new_vb;
-        *ib = new_ib;
-    }
-    queue.write_buffer(vb, 0, bytemuck::cast_slice(verts));
-    queue.write_buffer(ib, 0, bytemuck::cast_slice(indices));
-    indices.len() as u32
 }
 
 fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {

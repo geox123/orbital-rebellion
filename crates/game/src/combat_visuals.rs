@@ -1,7 +1,7 @@
 use glam::{Quat, Vec3};
 use orbital_rebellion_engine::{
     DroppedWeaponSnapshot, DummySnapshot, SceneVertex, TracerSnapshot, WeaponKind, WeaponSpec,
-    WeaponState,
+    WeaponState, traversal::look_direction,
 };
 
 use crate::renderer::CameraView;
@@ -63,9 +63,7 @@ pub fn build_combat_visuals(
     }
 
     // 3. First-person weapon viewmodel anchored to camera orientation.
-    let (sin_y, cos_y) = viewmodel.camera.yaw.sin_cos();
-    let (sin_p, cos_p) = viewmodel.camera.pitch.sin_cos();
-    let forward = Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p).normalize_or(Vec3::NEG_Z);
+    let forward = look_direction(viewmodel.camera.yaw, viewmodel.camera.pitch);
     let base_up = Quat::from_axis_angle(forward, viewmodel.camera.roll) * Vec3::Y;
     let right = forward.cross(base_up).normalize_or(Vec3::X);
     let up = right.cross(forward).normalize_or(Vec3::Y);
@@ -84,8 +82,9 @@ pub fn build_combat_visuals(
     };
     let reload_dip = (reload_t * std::f32::consts::PI).sin();
 
+    // Offset far enough past near plane (0.1m) so long stocks like PilotRailMusket never clip on recoil.
     let model_pos = viewmodel.camera.eye
-        + forward * (0.50 - viewmodel.weapon.recoil_kick)
+        + forward * (0.58 - viewmodel.weapon.recoil_kick)
         + right * (0.24 + bob_x)
         + up * (-0.19 - bob_y - reload_dip * 0.14);
 
@@ -322,20 +321,26 @@ fn append_tracer_ribbon(
     let dir_n = dir / len;
     let t = (tracer.age / tracer.lifetime.max(1e-4)).clamp(0.0, 1.0);
     let fade = 1.0 - t;
-    let half_w = match tracer.weapon {
-        WeaponKind::PilotRailMusket => 0.045 * fade,
-        WeaponKind::CrownCoilCarbine => 0.018 * fade,
-        WeaponKind::M76MinutemanRifle => 0.024 * fade,
+    let (base_half_w, color) = match tracer.weapon {
+        WeaponKind::PilotRailMusket => (0.045, [0.55, 0.88, 1.0, 1.0]),
+        WeaponKind::CrownCoilCarbine => (0.018, [1.0, 0.42, 0.36, 1.0]),
+        WeaponKind::M76MinutemanRifle => (0.024, [1.0, 0.86, 0.42, 1.0]),
     };
+    let half_w = base_half_w * fade;
     let mid = (tracer.start + tracer.end) * 0.5;
     let to_cam = (camera_eye - mid).normalize_or(Vec3::Y);
-    let side = dir_n.cross(to_cam).normalize_or(Vec3::X) * half_w;
-
-    let color = match tracer.weapon {
-        WeaponKind::PilotRailMusket => [0.55, 0.88, 1.0, 1.0],
-        WeaponKind::CrownCoilCarbine => [1.0, 0.42, 0.36, 1.0],
-        WeaponKind::M76MinutemanRifle => [1.0, 0.86, 0.42, 1.0],
+    let cross = dir_n.cross(to_cam);
+    let side_dir = if cross.length_squared() > 1e-4 {
+        cross.normalize()
+    } else {
+        let ref_up = if dir_n.y.abs() > 0.92 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
+        dir_n.cross(ref_up).normalize_or(Vec3::X)
     };
+    let side = side_dir * half_w;
     let n = to_cam.to_array();
     let base = verts.len() as u32;
     let corners = [

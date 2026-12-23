@@ -53,6 +53,7 @@ pub struct PilotSnapshot {
     pub grapple_target: Option<Vec3>,
     pub weapon: WeaponState,
     pub recoil_pitch_offset: f32,
+    pub slide_ready: bool,
     pub tick: u64,
 }
 
@@ -166,6 +167,17 @@ impl HeadlessSimulation {
 
     pub fn update_weapons(&mut self, weapons: WeaponCatalog) {
         self.weapons = weapons;
+        for pickup in &mut self.dropped_weapons {
+            let spec = self.weapons.spec(pickup.kind);
+            pickup.display_name = spec.display_name.clone();
+            pickup.ammo_in_mag = pickup.ammo_in_mag.min(spec.magazine_size);
+        }
+        let mut pilot = self
+            .ecs
+            .get::<&mut PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists");
+        let max_mag = self.weapons.spec(pilot.weapon.kind).magazine_size;
+        pilot.weapon.ammo_in_mag = pilot.weapon.ammo_in_mag.min(max_mag);
     }
 
     pub fn weapon_spec(&self, kind: WeaponKind) -> &WeaponSpec {
@@ -725,6 +737,7 @@ impl HeadlessSimulation {
             grapple_target,
             weapon: pilot.weapon,
             recoil_pitch_offset: pilot.recoil_pitch_offset,
+            slide_ready: pilot.slide_cooldown <= 0.0,
             tick: self.tick,
         }
     }
@@ -823,10 +836,16 @@ impl HeadlessSimulation {
             pilot.weapon.fire_cooldown = spec.fire_interval;
             pilot.weapon.recoil_kick = spec.recoil_kick;
 
-            // Fire along current aim (including existing recoil), then apply this shot's kick upward.
+            // Fire along current clamped aim (including existing recoil), then kick recoil upward.
             let eye = pilot.feet_pos + Vec3::Y * pilot.eye_offset_y;
-            let dir = look_direction(pilot.yaw, pilot.pitch + pilot.recoil_pitch_offset);
+            let shot_pitch = (pilot.pitch + pilot.recoil_pitch_offset).clamp(-1.54, 1.54);
+            let dir = look_direction(pilot.yaw, shot_pitch);
             pilot.recoil_pitch_offset = (pilot.recoil_pitch_offset + spec.recoil_pitch).min(0.22);
+
+            let (sin_y, cos_y) = pilot.yaw.sin_cos();
+            let right = Vec3::new(cos_y, 0.0, -sin_y);
+            let up = right.cross(dir).normalize_or(Vec3::Y);
+            let muzzle = eye + dir * 0.60 + right * 0.20 + up * -0.15;
 
             let ray = Ray::new(
                 Vector::new(eye.x, eye.y, eye.z),
@@ -885,7 +904,7 @@ impl HeadlessSimulation {
 
             let end = eye + dir * dist;
             self.tracers.push(TracerSnapshot {
-                start: eye + dir * 0.45,
+                start: muzzle,
                 end,
                 age: 0.0,
                 lifetime: TRACER_LIFETIME_SEC,

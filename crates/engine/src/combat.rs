@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
 
-pub const DUMMY_HALF_EXTENTS: Vec3 = Vec3::new(0.45, 0.90, 0.30);
+pub const DUMMY_HALF_EXTENTS: Vec3 = Vec3::new(0.50, 0.90, 0.30);
 pub const PICKUP_INTERACT_RANGE: f32 = 2.6;
 pub const TRACER_LIFETIME_SEC: f32 = 0.14;
 

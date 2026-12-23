@@ -309,7 +309,7 @@ impl ApplicationHandler for App {
                             }
                             CombatEvent::WeaponPickedUp { equipped, .. } => {
                                 let name = state.sim.weapon_spec(equipped).display_name.clone();
-                                state.toast = Some((format!("EQUIPPED {name}"), Instant::now()));
+                                state.toast = Some((format!("PICKED UP {name}"), Instant::now()));
                             }
                             _ => {}
                         }
@@ -717,15 +717,17 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                         speed, state_label, params.fps
                     ));
                     ui.label(format!(
-                        "POS ({:+.1}, {:+.1}, {:+.1})  |  DBL-JMP {}",
-                        snap.position.x,
-                        snap.position.y,
-                        snap.position.z,
+                        "DBL-JMP {}  |  SLIDE {}",
                         if snap.double_jump_available {
                             "READY"
                         } else {
                             "SPENT"
-                        }
+                        },
+                        if snap.slide_ready { "READY" } else { "CD" }
+                    ));
+                    ui.label(format!(
+                        "POS ({:+.1}, {:+.1}, {:+.1})",
+                        snap.position.x, snap.position.y, snap.position.z
                     ));
                 });
         });
@@ -800,7 +802,7 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
         .anchor(egui::Align2::LEFT_BOTTOM, [14.0, -14.0])
         .show(&ctx, |ui| {
             let prompt = if params.cursor_captured {
-                "WASD Move  ·  LMB Fire  ·  R Reload  ·  E Swap  ·  Shift Sprint  ·  Space Jump/Kick  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  F5 Reload Assets"
+                "WASD Move  ·  LMB Fire  ·  R Reload  ·  E Swap  ·  Space Jump/Kick  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  Backspace Respawn  ·  Esc Cursor  ·  F5 Assets"
             } else {
                 "Click to lock  ·  LMB Fire  ·  R Reload  ·  E Swap  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  Backspace Respawn  ·  F5 Assets"
             };
