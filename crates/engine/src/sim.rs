@@ -21,6 +21,11 @@ use crate::frame_combat::{
     SeveredLimbDebrisSnapshot, SocketSparkSmokeSnapshot, limb_local_bounds, socket_local_offset,
     solve_two_bone_ik,
 };
+use crate::knox::{
+    KnoxBarkCatalog, KnoxBarkEvent, KnoxBarkTrigger, KnoxBrain, KnoxCoreState, KnoxEvent,
+    KnoxPosture, KnoxSnapshot,
+};
+use crate::nav::DualScaleNavMaps;
 use crate::traversal::{
     MantleMotion, TraversalState, find_best_grapple_anchor, has_headroom_to_stand, look_direction,
     probe_ledge_mantle, probe_wall_run, sample_ground_normal, step_slide_velocity,
@@ -54,6 +59,8 @@ pub struct PilotInput {
     pub shield_block: bool,
     pub graft: bool,
     pub jettison_arm: Option<ArmSide>,
+    pub knox_posture: Option<KnoxPosture>,
+    pub cycle_knox_posture: bool,
     pub look_delta_x: f32,
     pub look_delta_y: f32,
 }
@@ -126,6 +133,12 @@ pub struct HeadlessSimulation {
     socket_hazards: Vec<SocketSparkSmokeSnapshot>,
     next_frame_weapon_id: u32,
     next_debris_id: u32,
+    nav_maps: Option<DualScaleNavMaps>,
+    knox: KnoxBrain,
+    knox_barks: KnoxBarkCatalog,
+    knox_events: Vec<KnoxEvent>,
+    knox_bark_events: Vec<KnoxBarkEvent>,
+    knox_fire_cooldown: f32,
     weapons: WeaponCatalog,
     controller: KinematicCharacterController,
     frame_controller: KinematicCharacterController,
@@ -237,6 +250,12 @@ impl HeadlessSimulation {
             socket_hazards: Vec::new(),
             next_frame_weapon_id: 1,
             next_debris_id: 1,
+            nav_maps: None,
+            knox: KnoxBrain::new(Some(LanternCoreId(1))),
+            knox_barks: KnoxBarkCatalog::default(),
+            knox_events: Vec::new(),
+            knox_bark_events: Vec::new(),
+            knox_fire_cooldown: 0.0,
             weapons,
             controller,
             frame_controller,
@@ -249,6 +268,33 @@ impl HeadlessSimulation {
         sim.rebuild_scene_colliders(scene);
         sim.spawn_scene_entities(scene);
         sim
+    }
+
+    pub fn with_nav_maps(mut self, nav: DualScaleNavMaps) -> Self {
+        self.nav_maps = Some(nav);
+        self
+    }
+
+    pub fn set_nav_maps(&mut self, nav: DualScaleNavMaps) {
+        self.nav_maps = Some(nav);
+        self.knox.path.clear();
+        self.knox.path_timer = 0.0;
+    }
+
+    pub fn update_knox_barks(&mut self, barks: KnoxBarkCatalog) {
+        self.knox_barks = barks;
+    }
+
+    pub fn knox_snapshot(&self) -> KnoxSnapshot {
+        self.knox.snapshot()
+    }
+
+    pub fn drain_knox_events(&mut self) -> Vec<KnoxEvent> {
+        std::mem::take(&mut self.knox_events)
+    }
+
+    pub fn drain_knox_barks(&mut self) -> Vec<KnoxBarkEvent> {
+        std::mem::take(&mut self.knox_bark_events)
     }
 
     pub fn update_weapons(&mut self, weapons: WeaponCatalog) {
@@ -583,6 +629,12 @@ impl HeadlessSimulation {
             }
             if remaining <= 0.0 {
                 self.down_frame(frame_idx);
+            } else if remaining <= self.frames[frame_idx].max_hull * 0.5
+                && !self.knox.heavy_damage_barked
+                && self.knox_controls_frame(frame_id)
+            {
+                self.knox.heavy_damage_barked = true;
+                self.emit_knox_bark(KnoxBarkTrigger::HeavyDamage);
             }
             return;
         }
@@ -626,6 +678,9 @@ impl HeadlessSimulation {
             LimbSocket::LeftPauldron | LimbSocket::RightPauldron | LimbSocket::Core => {}
         }
         if socket != LimbSocket::Core {
+            if self.knox_controls_frame(frame_id) {
+                self.emit_knox_bark(KnoxBarkTrigger::HeavyDamage);
+            }
             self.sever_socket(SeverSocketParams {
                 frame_id,
                 frame_kind,
@@ -649,6 +704,11 @@ impl HeadlessSimulation {
         let frame_yaw = self.frames[frame_idx].yaw;
         let tilt_rot = self.frame_combats[frame_idx].tilt_rotation();
 
+        let was_occupied = self.frames[frame_idx].occupied_by_pilot;
+        let docked_core = match self.frames[frame_idx].power {
+            ChassisPowerState::Powered { core } => Some(core),
+            ChassisPowerState::Inert => None,
+        };
         self.frame_combats[frame_idx].downed = true;
         self.frame_combats[frame_idx].shield_raised = false;
         self.frames[frame_idx].occupied_by_pilot = false;
@@ -678,6 +738,25 @@ impl HeadlessSimulation {
                 frame_id,
                 launch_velocity,
             });
+        } else if !was_occupied
+            && let Some(core) = docked_core
+        {
+            // Unmanned Chassis destruction wirelessly auto-recalls the Lantern Core intact to the Pilot.
+            self.frames[frame_idx].power = ChassisPowerState::Inert;
+            pilot.carried_core = Some(core);
+            *self
+                .ecs
+                .get::<&mut PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists") = pilot;
+            self.knox.state = KnoxCoreState::CarriedByPilot { core };
+            self.knox.path.clear();
+            self.knox.embark_ready = false;
+            self.knox.heavy_damage_barked = false;
+            self.knox_events.push(KnoxEvent::CoreAutoRecalled {
+                core,
+                destroyed_frame_id: frame_id,
+            });
+            self.emit_knox_bark(KnoxBarkTrigger::ChassisDestroyedRecall);
         }
 
         // Shed any surviving arms as salvageable debris carrying their remaining armor and mounted gear.
@@ -1049,6 +1128,12 @@ impl HeadlessSimulation {
             {
                 pilot.carried_core = Some(core);
             }
+            if let Some(core) = pilot.carried_core {
+                self.knox.state = KnoxCoreState::CarriedByPilot { core };
+            }
+            self.knox.path.clear();
+            self.knox.guard_anchor = None;
+            self.knox.embark_ready = false;
         }
         self.spawn_scene_entities(scene);
         let fell_out = self
@@ -1166,6 +1251,16 @@ impl HeadlessSimulation {
         }
         let sprinting = input.sprint && input.move_forward > 0.1;
 
+        self.knox.tick_timers(dt);
+        self.knox_fire_cooldown = (self.knox_fire_cooldown - dt).max(0.0);
+
+        let requested_posture = input
+            .knox_posture
+            .or_else(|| input.cycle_knox_posture.then(|| self.knox.posture.cycle_next()));
+        if let Some(next_posture) = requested_posture {
+            self.set_knox_posture(next_posture);
+        }
+
         if input.toggle_camera && pilot.active_frame_id.is_some() {
             pilot.camera_mode = match pilot.camera_mode {
                 CameraMode::ThirdPersonChase => CameraMode::FirstPersonCockpit,
@@ -1186,8 +1281,9 @@ impl HeadlessSimulation {
             return;
         }
 
-        // Let unoccupied airborne Frames settle cleanly onto the courtyard floor.
+        // Let unoccupied airborne Frames settle cleanly onto the courtyard floor, and step Knox AI.
         self.step_unoccupied_frames(dt);
+        self.step_knox_autonomous(pilot.feet_pos, pilot.grounded, dt);
 
         // Handle Lantern Core extraction or Frame embark before weapon pickup if closer/no pickup.
         if input.extract_core
@@ -1198,6 +1294,9 @@ impl HeadlessSimulation {
             let frame_id = self.frames[frame_idx].id;
             self.frames[frame_idx].power = ChassisPowerState::Inert;
             pilot.carried_core = Some(core);
+            self.knox.state = KnoxCoreState::CarriedByPilot { core };
+            self.knox.path.clear();
+            self.knox.embark_ready = false;
             self.frame_events
                 .push(FrameEvent::CoreExtracted { frame_id, core });
         }
@@ -1612,6 +1711,7 @@ impl HeadlessSimulation {
         if self.frame_combats[frame_idx].downed {
             return false;
         }
+        let mut slotted_kind = None;
         let frame = &mut self.frames[frame_idx];
         match frame.power {
             ChassisPowerState::Inert => {
@@ -1623,6 +1723,7 @@ impl HeadlessSimulation {
                     return false;
                 };
                 frame.power = ChassisPowerState::Powered { core };
+                slotted_kind = Some(frame.kind);
                 self.frame_events.push(FrameEvent::CoreSlotted {
                     frame_id: frame.id,
                     core,
@@ -1631,8 +1732,14 @@ impl HeadlessSimulation {
             }
             ChassisPowerState::Powered { .. } => {}
         }
+        let docked_core = match frame.power {
+            ChassisPowerState::Powered { core } => Some(core),
+            ChassisPowerState::Inert => None,
+        };
+        let frame_id = frame.id;
+        let frame_kind = frame.kind;
         frame.occupied_by_pilot = true;
-        pilot.active_frame_id = Some(frame.id);
+        pilot.active_frame_id = Some(frame_id);
         pilot.yaw = frame.yaw;
         pilot.velocity = Vec3::ZERO;
         pilot.traversal = TraversalState::Grounded;
@@ -1641,9 +1748,18 @@ impl HeadlessSimulation {
         pilot.roll = 0.0;
         pilot.sprinting = false;
         pilot.feet_pos = frame.position + Vec3::Y * 3.8;
+        if let Some(core) = docked_core {
+            self.knox.state = KnoxCoreState::PilotedByPlayer { core, frame_id };
+            self.knox.path.clear();
+            self.knox.embark_ready = false;
+            self.knox.heavy_damage_barked = false;
+        }
+        if let Some(kind) = slotted_kind {
+            self.emit_knox_bark(KnoxBarkTrigger::ChassisTransfer(kind));
+        }
         self.frame_events.push(FrameEvent::PilotEmbarked {
-            frame_id: frame.id,
-            kind: frame.kind,
+            frame_id,
+            kind: frame_kind,
         });
         true
     }
@@ -1678,6 +1794,17 @@ impl HeadlessSimulation {
             frame.velocity.x = 0.0;
             frame.velocity.z = 0.0;
             frame.dash_remaining = 0.0;
+            if let ChassisPowerState::Powered { core } = frame.power {
+                self.knox.state = KnoxCoreState::AutonomousFrame {
+                    core,
+                    frame_id,
+                    posture: self.knox.posture,
+                };
+                self.knox.path.clear();
+                self.knox.path_timer = 0.0;
+                self.knox.embark_ready = false;
+                self.knox.guard_anchor = Some(frame_pos);
+            }
             pilot.active_frame_id = None;
             pilot.feet_pos = frame_pos + Vec3::Y * 5.8 - forward * 0.8;
             let launch_velocity = Vec3::Y * ft.eject_up_velocity - forward * ft.eject_back_velocity;
@@ -1797,6 +1924,7 @@ impl HeadlessSimulation {
                     picked_up: picked.kind,
                     dropped,
                 });
+            self.emit_knox_bark(KnoxBarkTrigger::WeaponSwap);
         }
 
         // Manual jettison of an intact arm is blocked.
@@ -1863,7 +1991,14 @@ impl HeadlessSimulation {
         let capsule = Capsule::new_y(ft.capsule_half_height, ft.capsule_radius);
         for i in 0..self.frames.len() {
             let mut frame = self.frames[i];
-            if frame.occupied_by_pilot || (frame.grounded && frame.velocity.y.abs() < 1e-3) {
+            let is_knox_auto = matches!(
+                self.knox.state,
+                KnoxCoreState::AutonomousFrame { frame_id, .. } if frame_id == frame.id
+            );
+            if frame.occupied_by_pilot
+                || is_knox_auto
+                || (frame.grounded && frame.velocity.y.abs() < 1e-3)
+            {
                 continue;
             }
             frame.velocity.x = 0.0;
@@ -1888,6 +2023,254 @@ impl HeadlessSimulation {
             self.frame_combats[i].yaw = frame.yaw;
             let (forward, _) = yaw_basis(frame.yaw);
             self.step_frame_ik(i, frame.position + Vec3::Y * 5.0 + forward * 40.0, dt);
+        }
+    }
+
+    fn set_knox_posture(&mut self, posture: KnoxPosture) {
+        self.knox.posture = posture;
+        self.knox.path.clear();
+        self.knox.path_timer = 0.0;
+        self.knox.embark_ready = false;
+        if let KnoxCoreState::AutonomousFrame {
+            core,
+            frame_id,
+            posture: _,
+        } = self.knox.state
+        {
+            self.knox.state = KnoxCoreState::AutonomousFrame {
+                core,
+                frame_id,
+                posture,
+            };
+            if posture == KnoxPosture::Guard
+                && let Some(frame) = self.frames.iter().find(|f| f.id == frame_id)
+            {
+                let anchor = self
+                    .nav_maps
+                    .as_ref()
+                    .and_then(|n| n.frame.nearest_point(frame.position))
+                    .unwrap_or(frame.position);
+                self.knox.guard_anchor = Some(anchor);
+            }
+        }
+        self.knox_events.push(KnoxEvent::PostureChanged { posture });
+        self.emit_knox_bark(KnoxBarkTrigger::PostureOrder(posture));
+    }
+
+    fn knox_controls_frame(&self, frame_id: u32) -> bool {
+        matches!(
+            self.knox.state,
+            KnoxCoreState::PilotedByPlayer { frame_id: id, .. }
+                | KnoxCoreState::AutonomousFrame { frame_id: id, .. }
+                if id == frame_id
+        )
+    }
+
+    fn emit_knox_bark(&mut self, trigger: KnoxBarkTrigger) {
+        if let Some(ev) = self.knox.try_emit_bark(&self.knox_barks, trigger) {
+            self.knox_bark_events.push(ev);
+        }
+    }
+
+    fn step_knox_autonomous(&mut self, pilot_pos: Vec3, pilot_grounded: bool, dt: f32) {
+        let KnoxCoreState::AutonomousFrame {
+            frame_id, posture, ..
+        } = self.knox.state
+        else {
+            return;
+        };
+        let Some(frame_idx) = self.frames.iter().position(|f| f.id == frame_id) else {
+            return;
+        };
+        if self.frame_combats[frame_idx].downed {
+            return;
+        }
+        let ft = self.frame_tuning.clone();
+        let mut frame = self.frames[frame_idx];
+
+        // Choose highest-priority living target dummy (closest to Knox).
+        if pilot_grounded && pilot_pos.y >= 2.8 && self.knox.flank_bark_cooldown <= 0.0 {
+            self.knox.flank_bark_cooldown = 4.0;
+            self.emit_knox_bark(KnoxBarkTrigger::PilotFlank);
+        }
+        let target_dummy = self
+            .dummies
+            .iter()
+            .filter(|d| !d.destroyed)
+            .min_by(|a, b| {
+                (a.position - frame.position)
+                    .length_squared()
+                    .total_cmp(&(b.position - frame.position).length_squared())
+            })
+            .map(|d| (d.id, d.position + Vec3::Y * 1.0));
+        self.knox.target_pos = target_dummy.map(|(_, p)| p);
+
+        // Determine navigation goal and standoff radius on the 7.0m Frame navmap.
+        let (raw_goal, standoff) = match posture {
+            KnoxPosture::Follow => (Some(pilot_pos), 5.5),
+            KnoxPosture::Guard => {
+                let anchor = self.knox.guard_anchor.unwrap_or(frame.position);
+                self.knox.guard_anchor = Some(anchor);
+                (Some(anchor), 2.0)
+            }
+            KnoxPosture::Suppress => {
+                if let Some((_, t_pos)) = target_dummy {
+                    let away = Vec3::new(
+                        frame.position.x - t_pos.x,
+                        0.0,
+                        frame.position.z - t_pos.z,
+                    )
+                    .normalize_or(Vec3::Z);
+                    (Some(Vec3::new(t_pos.x, 0.05, t_pos.z) + away * 11.0), 2.5)
+                } else {
+                    (None, 0.0)
+                }
+            }
+            KnoxPosture::Hold => (None, 0.0),
+            KnoxPosture::Embark => (Some(pilot_pos), 3.4),
+        };
+
+        // Raise off-hand shield in Guard when hull damage accumulates.
+        self.frame_combats[frame_idx].shield_raised = posture == KnoxPosture::Guard
+            && frame.hull_damage_ratio > 0.15
+            && self.frame_combats[frame_idx].has_offhand_shield
+            && !self.frame_combats[frame_idx].limb(LimbSocket::LeftArm).severed;
+
+        let mut wish_horiz = Vec3::ZERO;
+        let mut arrived = false;
+        if let Some(goal_pos) = raw_goal {
+            let snapped_goal = self
+                .nav_maps
+                .as_ref()
+                .and_then(|n| n.frame.nearest_point(goal_pos))
+                .unwrap_or(goal_pos);
+            let dist_to_goal = Vec3::new(
+                snapped_goal.x - frame.position.x,
+                0.0,
+                snapped_goal.z - frame.position.z,
+            )
+            .length();
+            if dist_to_goal <= standoff {
+                arrived = true;
+                self.knox.path.clear();
+            } else {
+                if self.knox.path_timer <= 0.0 || self.knox.path.is_empty() {
+                    self.knox.path_timer = 0.35;
+                    if let Some(nav) = &self.nav_maps
+                        && let Some(pts) = nav.frame.find_path(frame.position, snapped_goal)
+                    {
+                        self.knox.path = pts;
+                    } else {
+                        self.knox.path = vec![snapped_goal];
+                    }
+                }
+                while let Some(&wp) = self.knox.path.first() {
+                    let to_wp = Vec3::new(wp.x - frame.position.x, 0.0, wp.z - frame.position.z);
+                    if to_wp.length() <= 1.1 {
+                        self.knox.path.remove(0);
+                    } else {
+                        wish_horiz = to_wp.normalize();
+                        break;
+                    }
+                }
+            }
+        } else {
+            self.knox.path.clear();
+        }
+        self.knox.embark_ready = posture == KnoxPosture::Embark && arrived;
+
+        // Apply movement through Frame KCC (clamped below walk_speed for steady autonomous pace).
+        let move_speed = ft.walk_speed * 0.9;
+        frame.velocity.x = wish_horiz.x * move_speed;
+        frame.velocity.z = wish_horiz.z * move_speed;
+        frame.velocity.y -= ft.gravity * dt;
+
+        let half_center_offset = ft.capsule_half_height + ft.capsule_radius;
+        let center = frame.position + Vec3::Y * half_center_offset;
+        let capsule = Capsule::new_y(ft.capsule_half_height, ft.capsule_radius);
+        let start_pose = Pose::from_translation(Vector::new(center.x, center.y, center.z));
+        let desired = Vector::new(
+            frame.velocity.x * dt,
+            frame.velocity.y * dt,
+            frame.velocity.z * dt,
+        );
+        let dispatcher = DefaultQueryDispatcher;
+        let queries = self.query_pipeline(&dispatcher);
+        let moved =
+            self.frame_controller
+                .move_shape(dt, &queries, &capsule, &start_pose, desired, |_| {});
+        let applied = Vec3::new(moved.translation.x, moved.translation.y, moved.translation.z);
+        frame.position += applied;
+        frame.grounded = moved.grounded;
+        if frame.grounded && frame.velocity.y < 0.0 {
+            frame.velocity.y = 0.0;
+        }
+
+        // Rotate Chassis yaw toward threat (when engaging) or travel direction.
+        let look_target = match posture {
+            KnoxPosture::Suppress | KnoxPosture::Hold | KnoxPosture::Guard => target_dummy
+                .map(|(_, p)| p - frame.position)
+                .or_else(|| (wish_horiz.length_squared() > 0.01).then_some(wish_horiz)),
+            KnoxPosture::Follow | KnoxPosture::Embark => (wish_horiz.length_squared() > 0.01)
+                .then_some(wish_horiz)
+                .or_else(|| target_dummy.map(|(_, p)| p - frame.position)),
+        };
+        if let Some(dir) = look_target {
+            let horiz = Vec3::new(dir.x, 0.0, dir.z);
+            if horiz.length_squared() > 1e-4 {
+                let desired_yaw = (-horiz.x).atan2(-horiz.z);
+                let diff = (desired_yaw - frame.yaw + std::f32::consts::PI)
+                    .rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                let max_step = 4.2 * dt;
+                frame.yaw += diff.clamp(-max_step, max_step);
+            }
+        }
+
+        self.frames[frame_idx] = frame;
+        self.frame_combats[frame_idx].position = frame.position;
+        self.frame_combats[frame_idx].yaw = frame.yaw;
+
+        let (forward, _) = yaw_basis(frame.yaw);
+        let aim_point = target_dummy
+            .map(|(_, p)| p)
+            .unwrap_or_else(|| frame.position + Vec3::Y * 5.0 + forward * 30.0);
+        self.step_frame_ik(frame_idx, aim_point, dt);
+
+        // Engage visible living target dummies from intact primary weapon.
+        let can_fire = !matches!(posture, KnoxPosture::Embark)
+            && !self.frame_combats[frame_idx].limb(LimbSocket::RightArm).severed
+            && self.knox_fire_cooldown <= 0.0;
+        if can_fire
+            && let Some((_dummy_id, t_pos)) = target_dummy
+            && let Some(wpn) = self.frame_combats[frame_idx].primary_weapon
+        {
+            let muzzle = self.frame_combats[frame_idx].right_arm_pose.wrist;
+            let to_target = t_pos - muzzle;
+            let dist = to_target.length();
+            if dist > 1.0 && dist <= 40.0 {
+                let aim_dir = to_target / dist;
+                let (hit_dist, hit) =
+                    self.raycast_combat_targets(muzzle, aim_dir, dist + 1.0, Some(frame_id));
+                if matches!(hit, Some(CombatHitTarget::Dummy(_))) {
+                    let spec = ft.weapon_spec(wpn);
+                    self.knox_fire_cooldown = spec.fire_interval.max(0.45);
+                    let hit_target = self.apply_combat_hit(hit, spec.damage * 0.5);
+                    let end = muzzle + aim_dir * hit_dist;
+                    let tracer_weapon = match wpn {
+                        FrameWeaponKind::FrameRailMusket => WeaponKind::PilotRailMusket,
+                        FrameWeaponKind::CrownHeavyAutocannon => WeaponKind::CrownCoilCarbine,
+                    };
+                    self.tracers.push(TracerSnapshot {
+                        start: muzzle,
+                        end,
+                        age: 0.0,
+                        lifetime: TRACER_LIFETIME_SEC,
+                        hit_target,
+                        weapon: tracer_weapon,
+                    });
+                }
+            }
         }
     }
 
@@ -2295,6 +2678,7 @@ impl HeadlessSimulation {
                 equipped: equipped_kind,
                 dropped: prev.kind,
             });
+            self.emit_knox_bark(KnoxBarkTrigger::WeaponSwap);
             return;
         }
 

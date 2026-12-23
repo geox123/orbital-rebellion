@@ -1,3 +1,4 @@
+mod audio;
 mod combat_visuals;
 mod frame_visuals;
 mod renderer;
@@ -9,15 +10,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use audio::KnoxRadioAudio;
 use combat_visuals::{DynamicMeshes, ViewmodelState, build_combat_visuals};
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, CameraMode, ChassisPowerState, CombatEvent,
-    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, FIXED_DT, FrameCombatEvent,
-    FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning,
-    HeadlessSimulation, LimbSocket, PilotInput, PilotSnapshot, PilotTuning, SectorScene,
-    SeveredLimbDebrisSnapshot, TraversalState, WeaponCatalog, WeaponSpec,
+    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT,
+    FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype,
+    FrameSnapshot, FrameTuning, HeadlessSimulation, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState,
+    KnoxEvent, KnoxPosture, KnoxSnapshot, LimbSocket, PilotInput, PilotSnapshot, PilotTuning,
+    SectorScene, SeveredLimbDebrisSnapshot, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -40,6 +43,9 @@ struct AssetPaths {
     pilot_tuning: PathBuf,
     frame_tuning: PathBuf,
     weapons_tuning: PathBuf,
+    knox_barks: PathBuf,
+    pilot_nav: PathBuf,
+    frame_nav: PathBuf,
     courtyard_scene: PathBuf,
     minuteman_model: PathBuf,
     royal_dragoon_model: PathBuf,
@@ -59,6 +65,9 @@ impl AssetPaths {
             pilot_tuning: root.join("assets/tuning/pilot.ron"),
             frame_tuning: root.join("assets/tuning/frame.ron"),
             weapons_tuning: root.join("assets/tuning/weapons.ron"),
+            knox_barks: root.join("assets/tuning/knox_barks.ron"),
+            pilot_nav: root.join("assets/nav/colonial_courtyard_pilot.nav"),
+            frame_nav: root.join("assets/nav/colonial_courtyard_frame.nav"),
             courtyard_scene: root.join("assets/scenes/colonial_courtyard.glb"),
             minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
             royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
@@ -73,6 +82,8 @@ struct AppState {
     egui_state: egui_winit::State,
     sim: HeadlessSimulation,
     watcher: AssetWatcher,
+    knox_audio: KnoxRadioAudio,
+    active_bark: Option<(KnoxBarkEvent, Instant)>,
 
     keys: HashSet<KeyCode>,
     cursor_captured: bool,
@@ -87,6 +98,8 @@ struct AppState {
     toggle_camera_queued: bool,
     extract_core_queued: bool,
     jettison_queued: bool,
+    knox_posture_queued: Option<KnoxPosture>,
+    cycle_knox_posture_queued: bool,
 
     dynamic_meshes: DynamicMeshes,
     frame_draws: Vec<FrameDrawCall>,
@@ -175,6 +188,19 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        let knox_barks = match KnoxBarkCatalog::load_ron(&self.paths.knox_barks) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("[knox] falling back to embedded knox_barks.ron: {e}");
+                KnoxBarkCatalog::embedded_default()
+            }
+        };
+        let nav_maps = DualScaleNavMaps::load_files(&self.paths.pilot_nav, &self.paths.frame_nav)
+            .map_err(|e| {
+                eprintln!("[nav] failed to load baked .nav maps ({e}); Knox using direct steering");
+                e
+            })
+            .ok();
         let minuteman =
             match FramePrototype::load_glb(FrameModelKind::Minuteman, &self.paths.minuteman_model) {
                 Ok(p) => p,
@@ -222,7 +248,12 @@ impl ApplicationHandler for App {
             None,
         );
 
-        let sim = HeadlessSimulation::with_catalogs(&scene, tuning, weapons, frame_tuning);
+        let mut sim = HeadlessSimulation::with_catalogs(&scene, tuning, weapons, frame_tuning);
+        sim.update_knox_barks(knox_barks);
+        if let Some(nav) = nav_maps {
+            sim.set_nav_maps(nav);
+        }
+        let knox_audio = KnoxRadioAudio::new();
         let prev_snap = sim.snapshot();
         let prev_frames = sim.frames();
         let prev_frame_combats = sim.frame_combat_snapshots();
@@ -239,6 +270,7 @@ impl ApplicationHandler for App {
             self.paths.pilot_tuning.clone(),
             self.paths.frame_tuning.clone(),
             self.paths.weapons_tuning.clone(),
+            self.paths.knox_barks.clone(),
             self.paths.courtyard_scene.clone(),
         );
 
@@ -249,6 +281,8 @@ impl ApplicationHandler for App {
             egui_state,
             sim,
             watcher,
+            knox_audio,
+            active_bark: None,
             keys: HashSet::new(),
             cursor_captured: false,
             fire_held: false,
@@ -262,6 +296,8 @@ impl ApplicationHandler for App {
             toggle_camera_queued: false,
             extract_core_queued: false,
             jettison_queued: false,
+            knox_posture_queued: None,
+            cycle_knox_posture_queued: false,
             dynamic_meshes: DynamicMeshes::default(),
             frame_draws: Vec::new(),
             hit_marker_timer: 0.0,
@@ -351,6 +387,24 @@ impl ApplicationHandler for App {
                                 state.extract_core_queued = true;
                             } else if code == KeyCode::KeyJ && !event.repeat {
                                 state.jettison_queued = true;
+                            } else if code == KeyCode::KeyQ && !event.repeat {
+                                state.cycle_knox_posture_queued = true;
+                            } else if code == KeyCode::Digit1 && !event.repeat {
+                                state.knox_posture_queued = Some(KnoxPosture::Follow);
+                            } else if code == KeyCode::Digit2 && !event.repeat {
+                                state.knox_posture_queued = Some(KnoxPosture::Guard);
+                            } else if code == KeyCode::Digit3 && !event.repeat {
+                                state.knox_posture_queued = Some(KnoxPosture::Suppress);
+                            } else if code == KeyCode::Digit4 && !event.repeat {
+                                state.knox_posture_queued = Some(KnoxPosture::Hold);
+                            } else if code == KeyCode::Digit5 && !event.repeat {
+                                state.knox_posture_queued = Some(KnoxPosture::Embark);
+                            } else if cfg!(debug_assertions) && code == KeyCode::KeyB && !event.repeat {
+                                if let KnoxCoreState::AutonomousFrame { frame_id, .. } =
+                                    state.sim.knox_snapshot().state
+                                {
+                                    state.sim.damage_frame_limb(frame_id, LimbSocket::Core, 500.0);
+                                }
                             } else if cfg!(debug_assertions) && code == KeyCode::KeyK && !event.repeat {
                                 if let Some(active) = state.sim.active_frame() {
                                     state.sim.damage_frame(active.id, 80.0);
@@ -376,6 +430,7 @@ impl ApplicationHandler for App {
                                     pilot_tuning: true,
                                     frame_tuning: true,
                                     weapons_tuning: true,
+                                    knox_barks: true,
                                     courtyard_scene: true,
                                 };
                                 apply_reloads(state, &self.paths, all);
@@ -515,6 +570,26 @@ impl ApplicationHandler for App {
                             state.toast = Some((m, Instant::now()));
                         }
                     }
+                    for ev in state.sim.drain_knox_events() {
+                        match ev {
+                            KnoxEvent::PostureChanged { posture } => {
+                                state.toast = Some((
+                                    format!("KNOX ORDER: {}", posture.label()),
+                                    Instant::now(),
+                                ));
+                            }
+                            KnoxEvent::CoreAutoRecalled { .. } => {
+                                state.toast = Some((
+                                    "CHASSIS LOST — LANTERN CORE AUTO-RECALLED".to_string(),
+                                    Instant::now(),
+                                ));
+                            }
+                        }
+                    }
+                    for bark in state.sim.drain_knox_barks() {
+                        state.knox_audio.play_bark(&bark);
+                        state.active_bark = Some((bark, Instant::now()));
+                    }
                     state.pending_look = (0.0, 0.0);
                     state.jump_queued = false;
                     state.grapple_queued = false;
@@ -524,6 +599,8 @@ impl ApplicationHandler for App {
                     state.toggle_camera_queued = false;
                     state.extract_core_queued = false;
                     state.jettison_queued = false;
+                    state.knox_posture_queued = None;
+                    state.cycle_knox_posture_queued = false;
                     state.accumulator -= FIXED_DT;
                 }
 
@@ -726,6 +803,13 @@ impl ApplicationHandler for App {
                     state.toast = None;
                 }
 
+                if let Some((ref bark, at)) = state.active_bark
+                    && at.elapsed().as_secs_f32() > bark.duration_sec.max(2.6)
+                {
+                    state.active_bark = None;
+                }
+                let knox_snap = state.sim.knox_snapshot();
+
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
                     let params = HudParams {
@@ -737,6 +821,8 @@ impl ApplicationHandler for App {
                         nearby_frame: nearby_frame.as_ref(),
                         nearby_frame_weapon: nearby_frame_weapon.as_ref(),
                         nearby_debris: nearby_debris.as_ref(),
+                        knox: &knox_snap,
+                        active_bark: state.active_bark.as_ref().map(|(b, _)| b),
                         hit_marker: state.hit_marker_timer > 0.0,
                         kill_marker: state.kill_marker_timer > 0.0,
                         fps: state.fps_smooth,
@@ -849,6 +935,8 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
                 || state.keys.contains(&KeyCode::KeyC)),
         graft: state.keys.contains(&KeyCode::KeyH),
         jettison_arm: state.jettison_queued.then_some(ArmSide::Right),
+        knox_posture: state.knox_posture_queued,
+        cycle_knox_posture: state.cycle_knox_posture_queued,
         look_delta_x: state.pending_look.0,
         look_delta_y: state.pending_look.1,
     }
@@ -947,6 +1035,16 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
             Err(e) => errors.push(e.to_string()),
         }
     }
+    if changed.knox_barks {
+        match KnoxBarkCatalog::load_ron(&paths.knox_barks) {
+            Ok(barks) => {
+                state.sim.update_knox_barks(barks);
+                succeeded.knox_barks = true;
+                reloaded.push("knox_barks.ron");
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
     if changed.courtyard_scene {
         match SectorScene::load_glb(&paths.courtyard_scene) {
             Ok(scene) => {
@@ -984,6 +1082,8 @@ struct HudParams<'a> {
     nearby_frame: Option<&'a FrameSnapshot>,
     nearby_frame_weapon: Option<&'a DroppedFrameWeaponSnapshot>,
     nearby_debris: Option<&'a SeveredLimbDebrisSnapshot>,
+    knox: &'a KnoxSnapshot,
+    active_bark: Option<&'a KnoxBarkEvent>,
     hit_marker: bool,
     kill_marker: bool,
     fps: f32,
@@ -1273,6 +1373,102 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                     });
             });
     }
+
+    // Top-right Knox Lantern Core comms portrait & posture order card.
+    egui::Area::new(egui::Id::unique("knox_comms_card"))
+        .anchor(egui::Align2::RIGHT_TOP, [-14.0, 14.0])
+        .show(&ctx, |ui| {
+            let speaking = params.active_bark.is_some();
+            let frame_stroke = if speaking {
+                egui::Color32::from_rgb(245, 198, 92)
+            } else {
+                egui::Color32::from_rgb(138, 112, 68)
+            };
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(18, 18, 22, 195))
+                .stroke(egui::Stroke::new(1.2, frame_stroke))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_max_width(290.0);
+                    ui.horizontal(|ui| {
+                        let (port_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
+                        let p = ui.painter();
+                        let c = port_rect.center();
+                        // Brass-lantern octagonal housing + glowing amber Lantern Core lens.
+                        p.rect_filled(
+                            port_rect,
+                            4.0,
+                            egui::Color32::from_rgb(28, 24, 22),
+                        );
+                        p.rect_stroke(
+                            port_rect.shrink(3.0),
+                            6.0,
+                            egui::Stroke::new(2.0, egui::Color32::from_rgb(198, 152, 74)),
+                            egui::StrokeKind::Inside,
+                        );
+                        let pulse = if speaking {
+                            0.78 + 0.22 * (params.time_sec * 18.0).sin().abs()
+                        } else {
+                            0.65
+                        };
+                        let lens = egui::Color32::from_rgb(
+                            (255.0 * pulse) as u8,
+                            (186.0 * pulse) as u8,
+                            (58.0 * pulse) as u8,
+                        );
+                        p.circle_filled(c, 11.0, lens);
+                        p.circle_stroke(
+                            c,
+                            13.0,
+                            egui::Stroke::new(1.2, egui::Color32::from_rgb(245, 222, 158)),
+                        );
+                        if speaking {
+                            for i in -2..=2 {
+                                let h = 4.0
+                                    + ((params.time_sec * 19.0 + i as f32 * 1.4).sin().abs()) * 9.0;
+                                let x = c.x + i as f32 * 5.0;
+                                p.line_segment(
+                                    [egui::pos2(x, c.y + 18.0), egui::pos2(x, c.y + 18.0 - h)],
+                                    egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 214, 118)),
+                                );
+                            }
+                        }
+                        ui.vertical(|ui| {
+                            let mode_txt = match params.knox.state {
+                                KnoxCoreState::CarriedByPilot { .. } => "ON HARNESS",
+                                KnoxCoreState::PilotedByPlayer { .. } => "CO-PILOT LINK",
+                                KnoxCoreState::AutonomousFrame { posture, .. } => {
+                                    if params.knox.embark_ready {
+                                        "READY TO EMBARK"
+                                    } else {
+                                        posture.label()
+                                    }
+                                }
+                            };
+                            ui.colored_label(
+                                egui::Color32::from_rgb(245, 212, 132),
+                                egui::RichText::new(format!("KNOX // {mode_txt}")).strong(),
+                            );
+                            if let Some(bark) = params.active_bark {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(240, 232, 214),
+                                    egui::RichText::new(format!("\"{}\"", bark.subtitle)).size(11.5),
+                                );
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(184, 178, 166),
+                                    egui::RichText::new(
+                                        "[Q] Cycle · [1]FLW [2]GRD [3]SUP [4]HLD [5]EMB",
+                                    )
+                                    .size(10.5),
+                                );
+                            }
+                        });
+                    });
+                });
+        });
 
     // Bottom-right Weapon & Ammo card.
     egui::Area::new(egui::Id::unique("weapon_hud"))

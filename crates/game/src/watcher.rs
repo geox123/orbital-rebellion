@@ -12,6 +12,7 @@ pub struct ChangedAssets {
     pub pilot_tuning: bool,
     pub frame_tuning: bool,
     pub weapons_tuning: bool,
+    pub knox_barks: bool,
     pub courtyard_scene: bool,
 }
 
@@ -23,6 +24,7 @@ impl ChangedAssets {
             || self.pilot_tuning
             || self.frame_tuning
             || self.weapons_tuning
+            || self.knox_barks
             || self.courtyard_scene
     }
 }
@@ -34,6 +36,7 @@ pub struct AssetWatcher {
     tuning_path: PathBuf,
     frame_tuning_path: PathBuf,
     weapons_path: PathBuf,
+    knox_barks_path: PathBuf,
     scene_path: PathBuf,
     sky_mtime: Option<SystemTime>,
     toon_mtime: Option<SystemTime>,
@@ -41,11 +44,13 @@ pub struct AssetWatcher {
     tuning_mtime: Option<SystemTime>,
     frame_tuning_mtime: Option<SystemTime>,
     weapons_mtime: Option<SystemTime>,
+    knox_barks_mtime: Option<SystemTime>,
     scene_mtime: Option<SystemTime>,
     last_poll: Instant,
 }
 
 impl AssetWatcher {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         sky_path: PathBuf,
         toon_path: PathBuf,
@@ -53,6 +58,7 @@ impl AssetWatcher {
         tuning_path: PathBuf,
         frame_tuning_path: PathBuf,
         weapons_path: PathBuf,
+        knox_barks_path: PathBuf,
         scene_path: PathBuf,
     ) -> Self {
         Self {
@@ -62,6 +68,7 @@ impl AssetWatcher {
             tuning_mtime: file_mtime(&tuning_path),
             frame_tuning_mtime: file_mtime(&frame_tuning_path),
             weapons_mtime: file_mtime(&weapons_path),
+            knox_barks_mtime: file_mtime(&knox_barks_path),
             scene_mtime: file_mtime(&scene_path),
             sky_path,
             toon_path,
@@ -69,6 +76,7 @@ impl AssetWatcher {
             tuning_path,
             frame_tuning_path,
             weapons_path,
+            knox_barks_path,
             scene_path,
             last_poll: Instant::now(),
         }
@@ -87,6 +95,7 @@ impl AssetWatcher {
         changed.pilot_tuning = is_modified(&self.tuning_path, self.tuning_mtime);
         changed.frame_tuning = is_modified(&self.frame_tuning_path, self.frame_tuning_mtime);
         changed.weapons_tuning = is_modified(&self.weapons_path, self.weapons_mtime);
+        changed.knox_barks = is_modified(&self.knox_barks_path, self.knox_barks_mtime);
         changed.courtyard_scene = is_modified(&self.scene_path, self.scene_mtime);
         changed
     }
@@ -110,6 +119,9 @@ impl AssetWatcher {
         }
         if done.weapons_tuning {
             self.weapons_mtime = file_mtime(&self.weapons_path);
+        }
+        if done.knox_barks {
+            self.knox_barks_mtime = file_mtime(&self.knox_barks_path);
         }
         if done.courtyard_scene {
             self.scene_mtime = file_mtime(&self.scene_path);

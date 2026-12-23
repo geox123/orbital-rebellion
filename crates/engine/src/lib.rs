@@ -3,6 +3,8 @@
 pub mod combat;
 pub mod frame;
 pub mod frame_combat;
+pub mod knox;
+pub mod nav;
 pub mod scene;
 pub mod sim;
 pub mod traversal;
@@ -22,6 +24,14 @@ pub use frame_combat::{
     FrameCombatSnapshot, FrameRigDimensions, FrameWeaponKind, FrameWeaponSpec, LimbSocket,
     LimbState, SeveredLimbDebrisSnapshot, SocketSparkSmokeSnapshot, limb_local_bounds,
     socket_local_offset, solve_two_bone_ik,
+};
+pub use knox::{
+    KnoxBarkCatalog, KnoxBarkEntry, KnoxBarkEvent, KnoxBarkKey, KnoxBarkTrigger, KnoxCoreState,
+    KnoxEvent, KnoxPosture, KnoxSnapshot,
+};
+pub use nav::{
+    BakedNavMap, DualScaleNavMaps, NavActorScale, NavBakePreset, bake_nav_map,
+    scene_colliders_to_trimesh,
 };
 pub use scene::{
     ColliderSpec, FrameSpawn, FrameWeaponPickupSpawn, GrappleAnchor, GrappleAnchorKind,
@@ -43,4 +53,6 @@ pub enum EngineError {
     Ron(String),
     #[error("failed to load glTF scene: {0}")]
     Gltf(String),
+    #[error("navigation mesh error: {0}")]
+    Nav(String),
 }

@@ -1,0 +1,115 @@
+(
+    callsign: "KNOX",
+    entries: [
+        (
+            trigger: Follow,
+            lines: [
+                "On your six, Pilot. Keeping pace on ground level.",
+                "Tracking your signal — clearing the lane below.",
+            ],
+            pitch_hz: 195.0,
+            duration_sec: 1.1,
+            cooldown_sec: 1.0,
+        ),
+        (
+            trigger: Guard,
+            lines: [
+                "Anchoring this position. Shield ready.",
+                "Locking down the sector perimeter.",
+            ],
+            pitch_hz: 175.0,
+            duration_sec: 1.0,
+            cooldown_sec: 1.0,
+        ),
+        (
+            trigger: Suppress,
+            lines: [
+                "Advancing for a clear firing lane — suppressing!",
+                "Pins down, Pilot. Take the flank!",
+            ],
+            pitch_hz: 215.0,
+            duration_sec: 1.15,
+            cooldown_sec: 1.0,
+        ),
+        (
+            trigger: Hold,
+            lines: [
+                "Holding ground. Weapons hot on sightlines.",
+                "Bracing here — call when to push.",
+            ],
+            pitch_hz: 165.0,
+            duration_sec: 0.95,
+            cooldown_sec: 1.0,
+        ),
+        (
+            trigger: Embark,
+            lines: [
+                "Closing in for embark — hatch unlocked.",
+                "Moving to your nearest ground drop for pickup.",
+            ],
+            pitch_hz: 205.0,
+            duration_sec: 1.05,
+            cooldown_sec: 1.0,
+        ),
+        (
+            trigger: PilotFlank,
+            lines: [
+                "High-ground flank spotted — I've got their eyes down here!",
+                "Nice elevation, Pilot. Pulling fire off your balcony.",
+            ],
+            pitch_hz: 230.0,
+            duration_sec: 1.35,
+            cooldown_sec: 4.0,
+        ),
+        (
+            trigger: HeavyDamage,
+            lines: [
+                "Taking heavy fire — armor's taking a beating!",
+                "Warning: structural integrity dropping fast!",
+            ],
+            pitch_hz: 255.0,
+            duration_sec: 1.30,
+            cooldown_sec: 3.5,
+        ),
+        (
+            trigger: WeaponSwap,
+            lines: [
+                "Fresh iron in hand — keep the cadence tight.",
+                "Weapon swap logged. Ready to lay down fire.",
+            ],
+            pitch_hz: 190.0,
+            duration_sec: 1.05,
+            cooldown_sec: 2.0,
+        ),
+        (
+            trigger: ChassisTransferMinuteman,
+            lines: [
+                "Back in a militia Chassis. Lantern reactor warm.",
+                "Navy and buff again — feels like home.",
+            ],
+            pitch_hz: 185.0,
+            duration_sec: 1.30,
+            cooldown_sec: 1.5,
+        ),
+        (
+            trigger: ChassisTransferRoyalDragoon,
+            lines: [
+                "Crown porcelain Chassis? Fancy brass, Pilot — let's put it to work!",
+                "Borrowed Dragoon hardware online. Try not to scratch the gold.",
+            ],
+            pitch_hz: 240.0,
+            duration_sec: 1.45,
+            cooldown_sec: 1.5,
+        ),
+        (
+            trigger: ChassisDestroyedRecall,
+            lines: [
+                "Chassis cooked off — Lantern tether pulled me home. Find us a fresh rig!",
+                "Unmanned Chassis lost! Lantern Core intact and back on your harness.",
+            ],
+            pitch_hz: 265.0,
+            duration_sec: 1.55,
+            cooldown_sec: 1.0,
+        ),
+    ],
+)
