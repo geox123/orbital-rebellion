@@ -2,7 +2,7 @@
 
 **[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Vote on the 6 Core Gameplay Calls (Interactive Poll) ->](https://geox123.github.io/orbital-rebellion/decisions.html)** · **[Read the Full Technical Blueprint ->](docs/TECHNICAL_BLUEPRINT.md)**
 
-Fourteen visual concept mockups built across three rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Mobile Suits**, a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted *Gundam* story** culminating in a heroic **"Last Shooting" sacrifice finale**.
+Eighteen visual concept mockups built across four rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Tactical Frames** (pristine Roman **Orbital Crown** Gen-IV vs. older, rusted, exposed-wire **Continental Militia** Gen-II), a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted orbital-elites story** culminating in a heroic **"Last Shooting" sacrifice finale**.
 
 ## The Pitch at a Glance
 
@@ -13,6 +13,34 @@ Fourteen visual concept mockups built across three rounds of brainstorming: **fa
 
 > [!IMPORTANT]
 > **Why the Portable "Lantern" AI Core unlocks the whole pitch:** Instead of choosing between *"use a mech until it breaks"* and *"build a deep BT-style bond with your AI"*, separating the **soul (the brass Lantern cylinder)** from the **body (any 7m frame on the field)** lets you burn through ten wrecked chassis in a campaign and still make the finale sacrifice hurt.
+
+---
+
+## Round 4: Roman Imperial vs. Older Salvaged Lineage & 4-Variant Lineups
+
+- **Design Shift:** Replaced the vertical slit faceplate with a sculpted **Roman *galea* helmet** (solid jaw plate, cheek-guards, glowing horizontal visor) and made the **Continental Militia** frames visibly **older, rusted, exposed-wire ancestors** of the **Orbital Crown** line—making both the wealth disparity and mid-battle **Field Grafting** read instantly.
+
+| [![15 — Gen-IV Imperial vs. Gen-II Salvaged Frame lineage comparison](docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg)](docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg) | [![16 — Updated Centurion Dragoon Roman T-pose reference](docs/mockups/16_roman_dragoon_tpose_v2.jpg)](docs/mockups/16_roman_dragoon_tpose_v2.jpg) |
+| :---: | :---: |
+| **15 · Gen-IV Imperial vs. Gen-II Salvaged Lineage** | **16 · Centurion Dragoon T-Pose v2 (Roman Galea)** |
+| [![17 — Orbital Crown Gen-IV 4-variant Frame lineup](docs/mockups/17_orbital_crown_4_variants.jpg)](docs/mockups/17_orbital_crown_4_variants.jpg) | [![18 — Continental Militia Gen-II Salvaged 4-variant Frame lineup](docs/mockups/18_continental_militia_4_variants.jpg)](docs/mockups/18_continental_militia_4_variants.jpg) |
+| **17 · Orbital Crown (4 Variants)** | **18 · Continental Militia (4 Variants)** |
+
+### 15. Frame Lineage Comparison *(Gen-IV Imperial vs. Gen-II Salvaged)*
+![15 — Frame lineage comparison sheet](docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg)
+
+### 16. Centurion Dragoon T-Pose v2 *(Ready for 3D Regeneration)*
+![16 — Centurion Dragoon T-pose v2](docs/mockups/16_roman_dragoon_tpose_v2.jpg)
+
+### 17. Orbital Crown Lineup *(4 Gen-IV Roman Imperial Variants)*
+![17 — Orbital Crown 4-variant lineup](docs/mockups/17_orbital_crown_4_variants.jpg)
+
+- **`CENTURION DRAGOON`** (Balanced Assault) · **`VELITES SKIRMISHER`** (Winged Recon & Wrist Blades) · **`TESTUDO LEGIONARY`** (Heavy *Scutum* Shield & Rotary Cannon) · **`PRAETORIAN BALLISTA`** (Twin Shoulder Rail-Lances)
+
+### 18. Continental Militia Lineup *(4 Gen-II Salvaged Variants)*
+![18 — Continental Militia 4-variant lineup](docs/mockups/18_continental_militia_4_variants.jpg)
+
+- **`MINUTEMAN MK.II`** (Balanced Guerrilla) · **`RANGER COURIER`** (Exposed-Piston Scout & Grapple Winch) · **`IRONWALL SAPPER`** (Boiler-Plate Shield & Mining Hammer) · **`LONGHUNTER RIFLEMAN`** (Burlap Hood & Copper-Coil Sniper Rail-Cannon)
 
 ---
 

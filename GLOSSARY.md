@@ -33,7 +33,7 @@ Line soldiers fighting on foot alongside **Pilots** across a **Sector**.
 _Avoid_: Grunts, minions, mobs
 
 **Tactical Frame**:
-A seven-meter bipedal armored war machine (short: **Frame**) operated by a **Pilot** and brought to life by a **Lantern Core**.
+A seven-meter bipedal armored war machine (commonly called a **Frame**) operated by a **Pilot** and brought to life by a **Lantern Core**.
 _Avoid_: Mobile Suit, Gundam, Titan, Mech, Robot
 
 **Chassis**:
@@ -53,11 +53,11 @@ The **Continental Militia** lead **Pilot**'s loyal AI partner residing inside a 
 _Avoid_: BT, companion bot
 
 **Minuteman**:
-The **Continental Militia**'s rugged, tricorn-hooded **Tactical Frame** built for guerrilla endurance and field salvage.
+The **Continental Militia**'s rugged, older-generation **Tactical Frame** scavenged from retired **Orbital Crown** armor—repainted in navy and buff over chipped white with rust streaks, welded patch plates, and small exposed wiring bundles.
 _Avoid_: Rebel Gundam, Militia Suit
 
 **Royal Dragoon**:
-The **Orbital Crown**'s ornate porcelain-white and crimson **Tactical Frame** bearing a smooth fencing-mask dome and Hussar half-cape.
+The **Orbital Crown**'s pristine, Roman-inspired porcelain-white, crimson, and gold **Tactical Frame** featuring a galea-style plumed crest, horizontal brow visor, *lorica*-segmented pauldrons, and Hussar half-cape.
 _Avoid_: Crown Enforcer, White Gundam, Noble Mech
 
 ### Gear & Salvage
@@ -67,7 +67,7 @@ A long-barreled electromagnetic kinetic rifle combining colonial walnut stock cr
 _Avoid_: Beam rifle, laser musket
 
 **Field Grafting**:
-Clamping a severed arm from a downed **Tactical Frame** directly onto a **Chassis** shoulder socket during active combat.
+Clamping a severed arm from a downed **Tactical Frame** directly onto a damaged or destroyed **Chassis** shoulder socket during active combat (healthy arms simply pick up and fire dropped weapons without replacing the limb).
 _Avoid_: Looting, equipping
 
 **Barn Hangar**:

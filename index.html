@@ -461,6 +461,11 @@
       color: var(--brass-bright);
     }
 
+    .card-round.r4 {
+      border-color: rgba(240, 101, 88, 0.55);
+      color: #ff9c92;
+    }
+
     .card-round.r2 {
       border-color: rgba(76, 201, 160, 0.45);
       color: var(--emerald);
@@ -602,7 +607,7 @@
 <body>
   <div class="wrap">
     <header>
-      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 14 Visual Mockups</div>
+      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 18 Visual Mockups</div>
       <div class="hero-top">
         <div>
           <h1>Orbital <span>Rebellion</span></h1>
@@ -635,7 +640,8 @@
       <div class="section-head">
         <h2>Interactive Mockup Viewer</h2>
         <div class="tabs" role="tablist" aria-label="Filter mockup round">
-          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (14)</button>
+          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (18)</button>
+          <button class="tab-btn" data-filter="r4" role="tab" aria-selected="false">Round 4: Roman Lineage &amp; 8 Variants (4)</button>
           <button class="tab-btn" data-filter="r3" role="tab" aria-selected="false">Round 3: AI Partner &amp; Original Design (4)</button>
           <button class="tab-btn" data-filter="r2" role="tab" aria-selected="false">Round 2: 7m Scale &amp; Battlefield (4)</button>
           <button class="tab-btn" data-filter="r1" role="tab" aria-selected="false">Round 1: Core Pitch &amp; Lore (6)</button>
@@ -644,8 +650,8 @@
 
       <div class="stage" id="carousel-stage">
         <div class="stage-media" id="stage-media">
-          <img id="stage-img" src="docs/mockups/11_bandai_safe_original_mech_redesign.jpg" alt="Mockup preview" />
-          <span class="stage-badge mono" id="stage-badge">ROUND 3 &middot; 11</span>
+          <img id="stage-img" src="docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg" alt="Mockup preview" />
+          <span class="stage-badge mono" id="stage-badge">ROUND 4 &middot; 15</span>
           <button class="nav-btn nav-prev" id="prev-btn" aria-label="Previous mockup">&lsaquo;</button>
           <button class="nav-btn nav-next" id="next-btn" aria-label="Next mockup">&rsaquo;</button>
           <button class="zoom-btn mono" id="zoom-btn">Full-Screen Zoom &#x2922;</button>
@@ -699,7 +705,7 @@
 
     <section aria-label="All Concept Mockups">
       <div class="section-head">
-        <h2>All 14 Concept Mockups</h2>
+        <h2>All 18 Concept Mockups</h2>
         <span class="mono" style="font-size:12px;color:var(--muted);">Click any image for full-screen zoom</span>
       </div>
       <div class="grid" id="gallery-grid"></div>
@@ -755,6 +761,55 @@
 
   <script>
     const MOCKUPS = [
+      {
+        id: "15",
+        round: "r4",
+        roundLabel: "Round 4 · 15",
+        src: "docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg",
+        title: "Frame Lineage: Gen-IV Imperial vs. Gen-II Salvaged (7.0m)",
+        bullets: [
+          "Same mechanical skeleton across generations: makes both the wealth disparity and live Field Grafting read visually.",
+          "Orbital Crown Centurion Dragoon features a sculpted Roman galea helmet, solid jaw guard, glowing horizontal visor, marble-white lorica armor, and gold glaive.",
+          "Continental Militia Salvaged Mk.II shows chipped navy/tan over old white paint, rust streaks, exposed cables/wiring, stubby crest, Lantern Core, and Rail-Musket."
+        ]
+      },
+      {
+        id: "16",
+        round: "r4",
+        roundLabel: "Round 4 · 16",
+        src: "docs/mockups/16_roman_dragoon_tpose_v2.jpg",
+        title: "Centurion Dragoon T-Pose v2 (Roman Galea Head)",
+        bullets: [
+          "Pure white front-orthographic T-pose reference replacing the vertical slit helmet with a solid Roman cheek-guarded face and glowing horizontal visor.",
+          "Unobstructed joints and zero weapons/cape ready for a clean 3D Meshy regeneration whenever desired."
+        ]
+      },
+      {
+        id: "17",
+        round: "r4",
+        roundLabel: "Round 4 · 17",
+        src: "docs/mockups/17_orbital_crown_4_variants.jpg",
+        title: "Orbital Crown Gen-IV Lineup (4 Variants)",
+        bullets: [
+          "Centurion Dragoon (Balanced Assault): crimson half-cape, golden glaive, coil-carbine.",
+          "Velites Skirmisher (Recon): swept jump-thruster wings, dual wrist blades, burst-carbine.",
+          "Testudo Legionary (Heavy): transverse crest, scutum tower shield, rotary cannon.",
+          "Praetorian Ballista (Support): twin shoulder electromagnetic rail-lances & rangefinder brow."
+        ]
+      },
+      {
+        id: "18",
+        round: "r4",
+        roundLabel: "Round 4 · 18",
+        src: "docs/mockups/18_continental_militia_4_variants.jpg",
+        title: "Continental Militia Gen-II Salvaged Lineup (4 Variants)",
+        bullets: [
+          "Minuteman Mk.II (Guerrilla): stubby crest, canvas tarp, Rail-Musket & boarding tomahawk.",
+          "Ranger Courier (Flanker): exposed pistons/wiring, external jump drums, grapple winch.",
+          "Ironwall Sapper (Breacher): rusted boiler-plate tower shield & hydraulic mining hammer.",
+          "Longhunter Rifleman (Sniper): burlap camo hood & tape-wrapped copper-coil rail-cannon."
+        ]
+      },
       {
         id: "11",
         round: "r3",
