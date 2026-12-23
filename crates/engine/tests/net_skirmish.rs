@@ -4,13 +4,14 @@ use std::time::Duration;
 
 use glam::Vec3;
 use orbital_rebellion_engine::{
-    ArmSide, CapturePointId, CROWN_SPAWN_PAD, ChassisLoadout, ChassisPowerState,
-    ClientConnectionState, ClientControlMessage, ClientNetSession, FIXED_DT,
+    ArmSide, AuthoritativeSnapshotPacket, CROWN_SPAWN_PAD, CapturePointId, ChassisLoadout,
+    ChassisPowerState, ClientConnectionState, ClientControlMessage, ClientNetSession, FIXED_DT,
     FRAME_DROP_COOLDOWN_SEC, FRAME_TICKET_COST, Faction, FrameModelKind, FrameNetState,
     FrameTuning, FrameVariantCatalog, HeadlessSimulation, HostNetSession, KnoxPosture,
     LanternCoreId, LimbSocket, MILITIA_SPAWN_PAD, MatchOutcome, MatchPhase, NetCoreOwnership,
     NetInputFrame, PILOT_MAX_HEALTH, PILOT_RESPAWN_DURATION_SEC, PILOT_TICKET_COST, PilotTuning,
-    PlayerId, ReactorKind, SectorScene, SkirmishConfig, WeaponCatalog, faction_spawn_pad,
+    PlayerId, ReactorKind, SectorScene, SkirmishConfig, SpawnerUnitKind, UnitSpawner,
+    WeaponCatalog, faction_spawn_pad,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -1109,21 +1110,68 @@ fn split_faction_zone_capture_and_downed_pilot_adds_no_weight() {
     }
     host.deploy_match();
 
-    let zone_c = host
+    let zone_c_snap = host
         .sim
         .skirmish_snapshot()
         .unwrap()
         .zones
         .into_iter()
         .find(|z| z.id == CapturePointId::C)
-        .unwrap()
-        .position;
-    // Crown Pilot stands alone inside Zone C -> shifts control negative toward Crown.
-    for _ in 0..40 {
-        host.sim.set_extra_pilots(&[(zone_c, Faction::OrbitalCrown)]);
-        host.sim
-            .step(orbital_rebellion_engine::PilotInput::default(), FIXED_DT);
+        .unwrap();
+    let zone_c = zone_c_snap.position;
+    let zone_c_radius = zone_c_snap.radius;
+    let horiz = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+
+    // Drive Crown Pilot (c1) into Zone C through HostSessionCore::step (no set_extra_pilots bypass),
+    // while parking Militia Host just outside Zone C so Host can walk in right after downing c1.
+    let host_wait_pos = zone_c + Vec3::new(-(zone_c_radius + 8.0), 0.0, 0.0);
+    for _ in 0..600 {
+        let host_pos = Vec3::from_array(host.player_state(PlayerId(1)).unwrap().position);
+        let to_wait = host_wait_pos - host_pos;
+        let h_input = NetInputFrame {
+            yaw: (-to_wait.x).atan2(-to_wait.z),
+            move_forward: if horiz(host_pos, host_wait_pos) > 1.5 {
+                1.0
+            } else {
+                0.0
+            },
+            frame_dash: true,
+            ..NetInputFrame::default()
+        };
+        let c1_pos = Vec3::from_array(host.player_state(p1_id).unwrap().position);
+        let to_c = zone_c - c1_pos;
+        let c1_input = NetInputFrame {
+            yaw: (-to_c.x).atan2(-to_c.z),
+            move_forward: if horiz(c1_pos, zone_c) > 2.0 {
+                1.0
+            } else {
+                0.0
+            },
+            frame_dash: true,
+            ..NetInputFrame::default()
+        };
+        host.step(h_input, FIXED_DT);
+        c1.step(c1_input, FIXED_DT);
+        let host_arrived = horiz(host_pos, host_wait_pos) <= 2.5;
+        let ctrl = host
+            .sim
+            .skirmish_snapshot()
+            .unwrap()
+            .zones
+            .into_iter()
+            .find(|z| z.id == CapturePointId::C)
+            .unwrap()
+            .control;
+        if ctrl < -0.5 && host_arrived {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
+    let c1_pos_inside = Vec3::from_array(host.player_state(p1_id).unwrap().position);
+    assert!(
+        horiz(c1_pos_inside, zone_c) <= zone_c_radius,
+        "Crown Pilot must be inside Zone C before being downed"
+    );
     let ctrl_crown = host
         .sim
         .skirmish_snapshot()
@@ -1138,36 +1186,58 @@ fn split_faction_zone_capture_and_downed_pilot_adds_no_weight() {
         "Orbital Crown Pilot must shift zone control negative toward Crown, got {ctrl_crown}"
     );
 
-    // Down the Crown Pilot -> 0 weight; move Host (Militia) onto Zone C -> flips positive!
+    // Down the Crown Pilot while STILL inside Zone C -> 0 weight!
     assert!(host.damage_player(p1_id, 999.0, Some(Faction::ContinentalMilitia)));
     assert!(host.player_state(p1_id).unwrap().downed);
-    for _ in 0..60 {
+    assert!(
+        horiz(
+            Vec3::from_array(host.player_state(p1_id).unwrap().position),
+            zone_c
+        ) <= zone_c_radius,
+        "downed Crown Pilot must remain physically inside Zone C"
+    );
+
+    // Drive Militia Host inside Zone C through HostSessionCore::step while Crown Pilot is still downed inside.
+    let mut saw_downed_crown_inside_during_flip = false;
+    for _ in 0..180 {
         let host_pos = Vec3::from_array(host.player_state(PlayerId(1)).unwrap().position);
         let to_c = zone_c - host_pos;
-        let dist = Vec3::new(to_c.x, 0.0, to_c.z).length();
-        // Fast-walk / direct step on Zone C once close.
-        if dist > 4.0 {
-            host.step(
-                NetInputFrame {
-                    yaw: (-to_c.x).atan2(-to_c.z),
-                    move_forward: 1.0,
-                    frame_dash: true,
-                    ..NetInputFrame::default()
-                },
-                FIXED_DT,
-            );
-        } else {
-            host.step(NetInputFrame::default(), FIXED_DT);
-        }
+        let h_input = NetInputFrame {
+            yaw: (-to_c.x).atan2(-to_c.z),
+            move_forward: if horiz(host_pos, zone_c) > 2.0 {
+                1.0
+            } else {
+                0.0
+            },
+            frame_dash: true,
+            ..NetInputFrame::default()
+        };
+        host.step(h_input, FIXED_DT);
         c1.step(NetInputFrame::default(), FIXED_DT);
+        let p1_now = host.player_state(p1_id).unwrap();
+        let ctrl = host
+            .sim
+            .skirmish_snapshot()
+            .unwrap()
+            .zones
+            .into_iter()
+            .find(|z| z.id == CapturePointId::C)
+            .unwrap()
+            .control;
+        if p1_now.downed
+            && horiz(Vec3::from_array(p1_now.position), zone_c) <= zone_c_radius
+            && ctrl > ctrl_crown + 0.1
+        {
+            saw_downed_crown_inside_during_flip = true;
+        }
+        if ctrl > 0.0 {
+            break;
+        }
     }
-    // Wait until downed timer is still > 0; check that direct sim step with Host alive flips positive.
-    for _ in 0..80 {
-        host.sim
-            .set_extra_pilots(&[(zone_c, Faction::ContinentalMilitia)]);
-        host.sim
-            .step(orbital_rebellion_engine::PilotInput::default(), FIXED_DT);
-    }
+    assert!(
+        saw_downed_crown_inside_during_flip,
+        "Zone C must swing toward Militia while Crown Pilot is still downed inside Zone C"
+    );
     let ctrl_militia = host
         .sim
         .skirmish_snapshot()
@@ -1179,7 +1249,7 @@ fn split_faction_zone_capture_and_downed_pilot_adds_no_weight() {
         .control;
     assert!(
         ctrl_militia > 0.0,
-        "Continental Militia Pilot must flip control positive when Crown Pilot is downed/absent, got {ctrl_militia}"
+        "Continental Militia Pilot must flip control positive when Crown Pilot is downed inside Zone C, got {ctrl_militia}"
     );
 }
 
@@ -1412,4 +1482,373 @@ fn return_to_lobby_resets_match_and_keeps_connected_players_with_selection() {
     assert_eq!(p1.health, PILOT_MAX_HEALTH);
     assert_eq!(p1.frame_drop_cooldown_sec, 0.0);
     assert_eq!(p1.core_state, NetCoreOwnership::CarriedByPilot);
+    assert!(
+        c1.latest_snapshot
+            .as_ref()
+            .is_none_or(|s| s.match_round == host.match_round()
+                && s.phase == MatchPhase::StagingLobby
+                && s.outcome == MatchOutcome::InProgress)
+    );
+    assert!(c1.cosmetic_debris.is_empty());
+    assert!(c1.synced_grafts.is_empty());
+    assert!(c1.synced_core_events.is_empty());
+    assert!(c1.synced_zone_captures.is_empty());
+    assert!(host.match_round() >= 1);
+    assert_eq!(c1.match_round, host.match_round());
+}
+
+#[test]
+fn stale_previous_round_snapshot_dropped_after_return_to_lobby() {
+    let mut host = build_host(SkirmishConfig::default());
+    let addr = host.local_addr();
+    let mut c1 = ClientNetSession::connect_loopback(addr, 9501).unwrap();
+    pump_connected(&mut host, &mut [&mut c1]);
+
+    host.deploy_match();
+    for _ in 0..15 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.match_phase(), MatchPhase::ActiveMatch);
+    assert_eq!(c1.match_phase, MatchPhase::ActiveMatch);
+    let mut stale_pkt: AuthoritativeSnapshotPacket =
+        c1.latest_snapshot.clone().expect("active round snapshot");
+    stale_pkt.match_round = 0;
+    stale_pkt.phase = MatchPhase::ActiveMatch;
+
+    host.return_to_lobby();
+    for _ in 0..15 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(host.match_round(), 1);
+    assert_eq!(c1.match_round, 1);
+    assert_eq!(c1.match_phase, MatchPhase::StagingLobby);
+    assert!(
+        c1.latest_snapshot
+            .as_ref()
+            .is_none_or(|s| s.match_round == 1 && s.phase == MatchPhase::StagingLobby)
+    );
+
+    // Inject an in-flight previous-round (round 0, ActiveMatch) snapshot directly from the server.
+    host.core.server.broadcast_message(
+        renet::DefaultChannel::Unreliable,
+        serde_json::to_vec(&stale_pkt).unwrap(),
+    );
+    for _ in 0..10 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(
+        c1.match_phase,
+        MatchPhase::StagingLobby,
+        "stale previous-round snapshot must NOT flip client back out of StagingLobby"
+    );
+    assert_eq!(c1.match_round, 1);
+    assert!(
+        c1.latest_snapshot
+            .as_ref()
+            .is_none_or(|s| s.match_round >= 1 && s.phase == MatchPhase::StagingLobby),
+        "stale previous-round snapshot must be dropped"
+    );
+}
+
+#[test]
+fn enemy_infantry_damages_opposing_human_chassis_and_blocks_friendly_fire() {
+    let mut scene = SectorScene::load_glb(repo_path("assets/scenes/concord_valley.glb")).unwrap();
+    scene.unit_spawners.clear();
+    // Place one Militia Infantry near MILITIA_SPAWN_PAD and one Crown Infantry near CROWN_SPAWN_PAD.
+    scene.unit_spawners.push(UnitSpawner {
+        name: "TestMilitiaInf".to_string(),
+        unit: SpawnerUnitKind::Infantry,
+        faction: Faction::ContinentalMilitia,
+        position: MILITIA_SPAWN_PAD + Vec3::new(10.0, 0.0, 0.0),
+        yaw: 0.0,
+    });
+    scene.unit_spawners.push(UnitSpawner {
+        name: "TestCrownInf".to_string(),
+        unit: SpawnerUnitKind::Infantry,
+        faction: Faction::OrbitalCrown,
+        position: CROWN_SPAWN_PAD + Vec3::new(-10.0, 0.0, 0.0),
+        yaw: 0.0,
+    });
+    let pilot_tuning = PilotTuning::load_ron(repo_path("assets/tuning/pilot.ron")).unwrap();
+    let frame_tuning = FrameTuning::load_ron(repo_path("assets/tuning/frame.ron")).unwrap();
+    let variants =
+        FrameVariantCatalog::load_ron(repo_path("assets/tuning/frame_variants.ron")).unwrap();
+    let sim = HeadlessSimulation::with_all_catalogs(
+        &scene,
+        pilot_tuning,
+        WeaponCatalog::default(),
+        frame_tuning,
+        variants,
+    );
+    let mut host = HostNetSession::bind_loopback(0, &scene, sim, SkirmishConfig::default()).unwrap();
+    let addr = host.local_addr();
+    let mut c_crown = ClientNetSession::connect_loopback(addr, 9601).unwrap();
+    pump_connected(&mut host, &mut [&mut c_crown]);
+    let crown_id = match c_crown.state {
+        ClientConnectionState::Connected { player_id, .. } => player_id,
+        _ => panic!("crown not connected"),
+    };
+    c_crown.send_lobby_selection(Faction::OrbitalCrown, FrameModelKind::Vanguard, true);
+    for _ in 0..20 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c_crown.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+    host.deploy_match();
+
+    let militia_fid = match host.player_state(PlayerId(1)).unwrap().core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("expected Militia host frame, got {other:?}"),
+    };
+    let crown_fid = match host.player_state(crown_id).unwrap().core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("expected Crown frame, got {other:?}"),
+    };
+    // Place Crown Chassis right in range of Militia Infantry (and far from Crown Infantry? No:
+    // test Militia Chassis near Militia Infantry ONLY first -> zero friendly fire).
+    let militia_hull_before = host
+        .sim
+        .frames()
+        .into_iter()
+        .find(|f| f.id == militia_fid)
+        .unwrap()
+        .hull;
+    let crown_hull_before = host
+        .sim
+        .frames()
+        .into_iter()
+        .find(|f| f.id == crown_fid)
+        .unwrap()
+        .hull;
+    // Move Crown Chassis right next to Militia Infantry so Militia Infantry shoots Crown Chassis.
+    let mil_inf_pos = host
+        .sim
+        .skirmish_snapshot()
+        .unwrap()
+        .infantry
+        .into_iter()
+        .find(|i| i.faction == Faction::ContinentalMilitia)
+        .unwrap()
+        .position;
+    host.sim
+        .set_frame_pose(crown_fid, mil_inf_pos + Vec3::new(6.0, 0.0, 0.0), 0.0);
+    // Keep Militia Chassis right next to Militia Infantry too -> friendly fire MUST NOT damage it.
+    host.sim
+        .set_frame_pose(militia_fid, mil_inf_pos + Vec3::new(2.0, 0.0, 0.0), 0.0);
+
+    for _ in 0..90 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c_crown.step(NetInputFrame::default(), FIXED_DT);
+    }
+
+    let militia_hull_after = host
+        .sim
+        .frames()
+        .into_iter()
+        .find(|f| f.id == militia_fid)
+        .unwrap()
+        .hull;
+    let crown_hull_after = host
+        .sim
+        .frames()
+        .into_iter()
+        .find(|f| f.id == crown_fid)
+        .unwrap()
+        .hull;
+    assert!(
+        crown_hull_after < crown_hull_before,
+        "opposing Militia Infantry must damage Crown human Chassis ({crown_hull_after} vs {crown_hull_before})"
+    );
+    assert!(
+        (militia_hull_after - militia_hull_before).abs() < 1e-4,
+        "friendly Militia Infantry must NOT damage Militia human Chassis ({militia_hull_after} vs {militia_hull_before})"
+    );
+}
+
+#[test]
+fn remote_fire_pvp_hitscan_replicates_health_downed_and_cooldowns() {
+    let mut scene = SectorScene::load_glb(repo_path("assets/scenes/concord_valley.glb")).unwrap();
+    scene.unit_spawners.clear();
+    let pilot_tuning = PilotTuning::load_ron(repo_path("assets/tuning/pilot.ron")).unwrap();
+    let frame_tuning = FrameTuning::load_ron(repo_path("assets/tuning/frame.ron")).unwrap();
+    let variants =
+        FrameVariantCatalog::load_ron(repo_path("assets/tuning/frame_variants.ron")).unwrap();
+    let sim = HeadlessSimulation::with_all_catalogs(
+        &scene,
+        pilot_tuning,
+        WeaponCatalog::default(),
+        frame_tuning,
+        variants,
+    );
+    let mut host = HostNetSession::bind_loopback(0, &scene, sim, SkirmishConfig::default()).unwrap();
+    let addr = host.local_addr();
+    let mut c_shooter = ClientNetSession::connect_loopback(addr, 9701).unwrap();
+    let mut c_target = ClientNetSession::connect_loopback(addr, 9702).unwrap();
+    pump_connected(&mut host, &mut [&mut c_shooter, &mut c_target]);
+
+    let shooter_id = match c_shooter.state {
+        ClientConnectionState::Connected { player_id, .. } => player_id,
+        _ => panic!("shooter not connected"),
+    };
+    let target_id = match c_target.state {
+        ClientConnectionState::Connected { player_id, .. } => player_id,
+        _ => panic!("target not connected"),
+    };
+    c_shooter.send_lobby_selection(Faction::OrbitalCrown, FrameModelKind::Vanguard, true);
+    c_target.send_lobby_selection(Faction::ContinentalMilitia, FrameModelKind::Minuteman, true);
+    for _ in 0..20 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c_shooter.step(NetInputFrame::default(), FIXED_DT);
+        c_target.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+    host.deploy_match();
+
+    // Walk shooter (Crown) within 10m of target (Militia) at the Militia pad.
+    let target_pos = Vec3::from_array(host.player_state(target_id).unwrap().position);
+    let firing_spot = target_pos + Vec3::new(10.0, 0.0, 0.0);
+    for _ in 0..600 {
+        let s_pos = Vec3::from_array(host.player_state(shooter_id).unwrap().position);
+        let to_spot = firing_spot - s_pos;
+        let dist = Vec3::new(to_spot.x, 0.0, to_spot.z).length();
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c_shooter.step(
+            NetInputFrame {
+                yaw: (-to_spot.x).atan2(-to_spot.z),
+                move_forward: if dist > 1.2 { 1.0 } else { 0.0 },
+                frame_dash: true,
+                ..NetInputFrame::default()
+            },
+            FIXED_DT,
+        );
+        c_target.step(NetInputFrame::default(), FIXED_DT);
+        if dist <= 1.5 {
+            break;
+        }
+    }
+    // Wait a moment for server ack so shooter stands still, then fire directly at target until downed!
+    let target_now = Vec3::from_array(host.player_state(target_id).unwrap().position);
+    let shooter_now = Vec3::from_array(host.player_state(shooter_id).unwrap().position);
+    let aim = target_now - shooter_now;
+    let aim_yaw = (-aim.x).atan2(-aim.z);
+    for tick in 0..160 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c_shooter.step(
+            NetInputFrame {
+                yaw: aim_yaw,
+                pitch: 0.0,
+                // Pulse fire every few ticks so both auto and semi-auto weapons fire cleanly.
+                fire: tick % 2 == 0,
+                ..NetInputFrame::default()
+            },
+            FIXED_DT,
+        );
+        c_target.step(NetInputFrame::default(), FIXED_DT);
+        if host.player_state(target_id).unwrap().downed {
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    // Also destroy target's Chassis so frame_drop_cooldown_sec replicates non-zero.
+    if let NetCoreOwnership::AutonomousFrame(fid) = host.player_state(target_id).unwrap().core_state
+    {
+        host.destroy_frame_and_sync(fid);
+    }
+    for _ in 0..12 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c_shooter.step(NetInputFrame::default(), FIXED_DT);
+        c_target.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let rep_target = c_target
+        .latest_snapshot
+        .as_ref()
+        .expect("target snapshot")
+        .players
+        .iter()
+        .find(|p| p.player_id == target_id)
+        .expect("target replicated in snapshot");
+    assert!(rep_target.downed, "remote PvP hitscan must down opposing Pilot and replicate downed=true");
+    assert_eq!(rep_target.health, 0.0, "replicated health must be 0.0 when downed");
+    assert!(
+        rep_target.respawn_timer_sec > 0.0,
+        "replicated respawn_timer_sec must be > 0.0 when downed"
+    );
+    assert!(
+        rep_target.frame_drop_cooldown_sec > 0.0,
+        "replicated frame_drop_cooldown_sec must be > 0.0 after Chassis loss"
+    );
+}
+
+#[test]
+fn switching_from_autonomous_frame_a_to_b_leaves_a_inert_without_duplicate_core() {
+    let mut host = build_host(SkirmishConfig::default());
+    let addr = host.local_addr();
+    let mut c1 = ClientNetSession::connect_loopback(addr, 9801).unwrap();
+    pump_connected(&mut host, &mut [&mut c1]);
+    let (p1_id, p1_core) = match c1.state {
+        ClientConnectionState::Connected { player_id, core_id } => (player_id, core_id),
+        _ => panic!("c1 not connected"),
+    };
+    host.deploy_match();
+
+    let frame_a = match host.player_state(p1_id).unwrap().core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("expected AutonomousFrame(A), got {other:?}"),
+    };
+    let p1_pos = Vec3::from_array(host.player_state(p1_id).unwrap().position);
+    let frame_b = host
+        .sim
+        .spawn_frame(FrameModelKind::RangerCourier, p1_pos + Vec3::new(1.5, 0.0, 0.0), 0.0);
+
+    // Embark into inert Chassis B via interact_frame while AutonomousFrame(A) holds p1_core.
+    for _ in 0..10 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(
+            NetInputFrame {
+                interact_frame: true,
+                ..NetInputFrame::default()
+            },
+            FIXED_DT,
+        );
+        if matches!(
+            host.player_state(p1_id).unwrap().core_state,
+            NetCoreOwnership::PilotedFrame(fid) if fid == frame_b
+        ) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    assert_eq!(
+        host.player_state(p1_id).unwrap().core_state,
+        NetCoreOwnership::PilotedFrame(frame_b)
+    );
+    let frames = host.sim.frames();
+    let fa = frames.iter().find(|f| f.id == frame_a).unwrap();
+    let fb = frames.iter().find(|f| f.id == frame_b).unwrap();
+    assert_eq!(
+        fa.power,
+        ChassisPowerState::Inert,
+        "old AutonomousFrame(A) must become Inert when Pilot switches to Chassis B"
+    );
+    assert!(!fa.occupied_by_pilot);
+    assert_eq!(fb.power, ChassisPowerState::Powered { core: p1_core });
+    assert!(fb.occupied_by_pilot);
+    let core_count = frames
+        .iter()
+        .filter(|f| matches!(f.power, ChassisPowerState::Powered { core } if core == p1_core))
+        .count();
+    assert_eq!(
+        core_count, 1,
+        "personal LanternCoreId must never exist in two Chassis simultaneously"
+    );
 }

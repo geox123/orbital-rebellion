@@ -788,6 +788,12 @@ impl HeadlessSimulation {
         }
     }
 
+    pub fn cancel_frame_graft(&mut self, frame_id: u32) {
+        if let Some(idx) = self.frames.iter().position(|f| f.id == frame_id) {
+            self.frame_combats[idx].active_graft = None;
+        }
+    }
+
     pub fn step_frame_graft_for_frame(
         &mut self,
         frame_id: u32,
@@ -909,12 +915,15 @@ impl HeadlessSimulation {
         self.skirmish_events.clear();
         self.knox_events.clear();
         self.knox_bark_events.clear();
+        self.knox_fire_cooldown = 0.0;
         self.spawn_scene_entities(scene);
         self.enable_skirmish(scene, config);
         if let Some(director) = &mut self.skirmish {
             director.multiplayer_managed = true;
         }
         self.knox = KnoxRuntime::new(Some(LanternCoreId(1)));
+        let starting_weapon =
+            WeaponState::from_spec(self.weapons.spec(WeaponKind::M76MinutemanRifle));
         let mut pilot = *self
             .ecs
             .get::<&PilotComponent>(self.pilot_entity)
@@ -923,10 +932,24 @@ impl HeadlessSimulation {
         pilot.velocity = Vec3::ZERO;
         pilot.yaw = scene.pilot_spawn_yaw;
         pilot.pitch = 0.0;
-        pilot.active_frame_id = None;
-        pilot.carried_core = Some(LanternCoreId(1));
+        pilot.roll = 0.0;
+        pilot.eye_offset_y = self.tuning.eye_height;
+        pilot.grounded = false;
+        pilot.sprinting = false;
+        pilot.traversal = TraversalState::Airborne;
+        pilot.slide_cooldown = 0.0;
+        pilot.double_jump_available = true;
+        pilot.wall_run_timer = 0.0;
+        pilot.last_kicked_wall_normal = None;
+        pilot.mantle = None;
+        pilot.grapple_timer = 0.0;
+        pilot.weapon = starting_weapon;
+        pilot.recoil_pitch_offset = 0.0;
         pilot.fire_held_last_tick = false;
         pilot.graft_held_last_tick = false;
+        pilot.active_frame_id = None;
+        pilot.carried_core = Some(LanternCoreId(1));
+        pilot.camera_mode = CameraMode::ThirdPersonChase;
         *self
             .ecs
             .get::<&mut PilotComponent>(self.pilot_entity)

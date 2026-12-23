@@ -1609,6 +1609,11 @@ impl ApplicationHandler for App {
                     state.keys.clear();
                     state.fire_held = false;
                     state.rmb_held = false;
+                    state.prev_frames.clear();
+                    state.prev_frame_combats.clear();
+                    state.cam_blend = None;
+                    state.hit_marker_timer = 0.0;
+                    state.kill_marker_timer = 0.0;
                     set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                     let (scene_path, _) = self.paths.sector_paths(ActiveSector::ConcordValley);
                     if let Ok(scene) = SectorScene::load_glb(scene_path) {
@@ -2764,17 +2769,26 @@ impl ApplicationHandler for App {
                 match match_ended_action {
                     MatchEndedAction::None => {}
                     MatchEndedAction::ReturnToLobby => {
+                        let mut returned_to_lobby = false;
                         if let Some(host) = state
                             .net_runtime
                             .as_mut()
                             .and_then(GameNetRuntime::host_core_mut)
                         {
                             host.return_to_lobby();
+                            returned_to_lobby = true;
+                        }
+                        if returned_to_lobby {
                             state.local_mp_ready = false;
                             state.tactical_map_open = false;
                             state.keys.clear();
                             state.fire_held = false;
                             state.rmb_held = false;
+                            state.prev_frames.clear();
+                            state.prev_frame_combats.clear();
+                            state.cam_blend = None;
+                            state.hit_marker_timer = 0.0;
+                            state.kill_marker_timer = 0.0;
                             set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                             state.screen = AppScreen::StagingLobby;
                             state.toast =

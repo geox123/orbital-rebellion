@@ -474,33 +474,36 @@ impl SectorDirector {
                 }
             }
 
-            self.infantry[idx].fire_cooldown = (self.infantry[idx].fire_cooldown - dt).max(0.0);
-            if self.infantry[idx].fire_cooldown <= 0.0
-                && (self.ai_tick_counter + idx as u64).is_multiple_of(3)
-                && self.outcome == MatchOutcome::InProgress
-            {
-                let my_pos = self.infantry[idx].snap.position;
-                let my_faction = self.infantry[idx].snap.faction;
-                if let Some(&(target_id, _, target_pos)) = alive_snap
-                    .iter()
-                    .filter(|(_, f, p)| {
-                        *f != my_faction && horiz_dist(my_pos, *p) <= INFANTRY_FIRE_RANGE
-                    })
-                    .min_by(|a, b| {
-                        (a.2 - my_pos)
-                            .length_squared()
-                            .total_cmp(&(b.2 - my_pos).length_squared())
-                    })
+            if !self.multiplayer_managed {
+                self.infantry[idx].fire_cooldown = (self.infantry[idx].fire_cooldown - dt).max(0.0);
+                if self.infantry[idx].fire_cooldown <= 0.0
+                    && (self.ai_tick_counter + idx as u64).is_multiple_of(3)
+                    && self.outcome == MatchOutcome::InProgress
                 {
-                    self.infantry[idx].fire_cooldown = 0.85;
-                    if let Some(t_idx) = self.infantry.iter().position(|i| i.snap.id == target_id) {
-                        pending_damage.push((t_idx, 9.0));
+                    let my_pos = self.infantry[idx].snap.position;
+                    let my_faction = self.infantry[idx].snap.faction;
+                    if let Some(&(target_id, _, target_pos)) = alive_snap
+                        .iter()
+                        .filter(|(_, f, p)| {
+                            *f != my_faction && horiz_dist(my_pos, *p) <= INFANTRY_FIRE_RANGE
+                        })
+                        .min_by(|a, b| {
+                            (a.2 - my_pos)
+                                .length_squared()
+                                .total_cmp(&(b.2 - my_pos).length_squared())
+                        })
+                    {
+                        self.infantry[idx].fire_cooldown = 0.85;
+                        if let Some(t_idx) = self.infantry.iter().position(|i| i.snap.id == target_id)
+                        {
+                            pending_damage.push((t_idx, 9.0));
+                        }
+                        tracers.push(InfantryTracer {
+                            start: my_pos + Vec3::Y * 1.25,
+                            end: target_pos + Vec3::Y * 1.15,
+                            faction: my_faction,
+                        });
                     }
-                    tracers.push(InfantryTracer {
-                        start: my_pos + Vec3::Y * 1.25,
-                        end: target_pos + Vec3::Y * 1.15,
-                        faction: my_faction,
-                    });
                 }
             }
         }

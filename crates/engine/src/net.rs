@@ -285,6 +285,7 @@ pub struct InfantryNetState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthoritativeSnapshotPacket {
     pub tick: u64,
+    pub match_round: u32,
     pub phase: MatchPhase,
     pub militia_tickets: f32,
     pub crown_tickets: f32,
@@ -307,6 +308,7 @@ pub enum ReliableNetEvent {
     },
     LobbyStateSync {
         phase: MatchPhase,
+        match_round: u32,
         roster: Vec<LobbyPlayerSummary>,
     },
     LimbSeveredSync {
@@ -475,6 +477,7 @@ pub struct HostSessionCore {
     initial_scene: SectorScene,
     initial_config: SkirmishConfig,
     phase: MatchPhase,
+    match_round: u32,
     players: Vec<HostedPlayer>,
     client_to_player: HashMap<ClientId, PlayerId>,
     remembered_players: HashMap<String, RememberedLobbyPref>,
@@ -531,6 +534,7 @@ impl HostSessionCore {
             initial_scene: scene.clone(),
             initial_config: config,
             phase: MatchPhase::StagingLobby,
+            match_round: 0,
             players: vec![host_player],
             client_to_player: HashMap::new(),
             remembered_players: HashMap::new(),
@@ -545,6 +549,10 @@ impl HostSessionCore {
 
     pub fn match_phase(&self) -> MatchPhase {
         self.phase
+    }
+
+    pub fn match_round(&self) -> u32 {
+        self.match_round
     }
 
     pub fn connected_player_count(&self) -> usize {
@@ -698,6 +706,7 @@ impl HostSessionCore {
     fn broadcast_lobby_state(&mut self) {
         let ev = ReliableNetEvent::LobbyStateSync {
             phase: self.phase,
+            match_round: self.match_round,
             roster: self.lobby_roster(),
         };
         self.broadcast_reliable(&ev);
@@ -839,6 +848,7 @@ impl HostSessionCore {
             return;
         }
         self.phase = MatchPhase::StagingLobby;
+        self.match_round = self.match_round.wrapping_add(1);
         self.sim
             .reset_for_rematch(&self.initial_scene, self.initial_config);
         self.inf_attack_timers.clear();
@@ -889,11 +899,58 @@ impl HostSessionCore {
         frame_id: u32,
         piloted: bool,
     ) -> Result<(), String> {
-        let Some(player) = self.players.iter_mut().find(|p| p.player_id == player_id) else {
+        let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
             return Err(format!("unknown player {player_id:?}"));
         };
-        let core_id = player.core_id;
-        let faction = player.faction;
+        let (core_id, faction, old_core_frame, old_personal_frame) = {
+            let player = &self.players[p_idx];
+            let old_core_frame = match player.core_state {
+                NetCoreOwnership::AutonomousFrame(old_id)
+                | NetCoreOwnership::PilotedFrame(old_id)
+                    if old_id != frame_id =>
+                {
+                    Some(old_id)
+                }
+                _ => None,
+            };
+            let old_personal_frame = player
+                .personal_frame_id
+                .filter(|&old_id| old_id != frame_id);
+            (player.core_id, player.faction, old_core_frame, old_personal_frame)
+        };
+
+        // Release any previous Chassis A != B so one Lantern Core never exists in two Frames.
+        let mut released_ids: Vec<u32> = Vec::new();
+        if let Some(old_id) = old_core_frame {
+            released_ids.push(old_id);
+        }
+        if let Some(old_id) = old_personal_frame
+            && !released_ids.contains(&old_id)
+        {
+            released_ids.push(old_id);
+        }
+        let mut emitted_release = false;
+        for old_id in released_ids {
+            let old_frame = self.sim.frames().into_iter().find(|f| f.id == old_id);
+            self.sim.set_frame_occupied(old_id, false);
+            if old_frame.is_some_and(|f| {
+                matches!(f.power, ChassisPowerState::Powered { core } if core == core_id)
+            }) {
+                self.sim.set_frame_power(old_id, ChassisPowerState::Inert);
+                emitted_release = true;
+            }
+            self.sim.set_frame_owner_faction(old_id, None);
+        }
+        if emitted_release {
+            self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
+                player_id,
+                core_id,
+                target_frame_id: None,
+                auto_recalled: false,
+            });
+        }
+
+        let player = &mut self.players[p_idx];
         player.personal_frame_id = Some(frame_id);
         player.active_frame_id = piloted.then_some(frame_id);
         player.core_state = if piloted {
@@ -919,6 +976,15 @@ impl HostSessionCore {
         let Some(frame) = self.sim.frames().into_iter().find(|f| f.id == frame_id) else {
             return;
         };
+        let already_downed = self
+            .sim
+            .frame_combat_snapshots()
+            .into_iter()
+            .find(|c| c.frame_id == frame_id)
+            .is_some_and(|c| c.downed);
+        if already_downed {
+            return;
+        }
         self.sim.damage_frame_limb(frame_id, LimbSocket::Core, 9999.0);
         self.broadcast_limb_severed(frame_id, LimbSocket::Core, frame.kind, [2.5, 5.2, -1.8]);
         self.on_frame_downed(frame_id);
@@ -987,9 +1053,12 @@ impl HostSessionCore {
             p.downed = true;
             p.respawn_timer_sec = PILOT_RESPAWN_DURATION_SEC;
             p.velocity = Vec3::ZERO;
+            p.graft_held_last_tick = false;
             if let Some(fid) = p.active_frame_id.take() {
                 p.core_state = NetCoreOwnership::AutonomousFrame(fid);
                 self.sim.set_frame_occupied(fid, false);
+                self.sim.set_frame_shield_raised(fid, false);
+                self.sim.cancel_frame_graft(fid);
             }
             self.sim
                 .deduct_faction_tickets(target_faction, PILOT_TICKET_COST);
@@ -1130,6 +1199,11 @@ impl HostSessionCore {
                 self.sim.set_frame_owner_faction(fid, None);
                 recalled = Some((p.player_id, p.core_id, fid));
             }
+            if let Some(personal_fid) = p.personal_frame_id
+                && Some(personal_fid) != frame_to_release
+            {
+                self.sim.set_frame_owner_faction(personal_fid, None);
+            }
         }
         if let Some((player_id, core_id, _fid)) = recalled {
             self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
@@ -1247,7 +1321,9 @@ impl HostSessionCore {
                 if let Some(&pid) = self.client_to_player.get(&cid)
                     && let Some(player) = self.players.iter_mut().find(|p| p.player_id == pid)
                 {
+                    let mut fire_rising = false;
                     if pkt.seq >= player.ack_seq {
+                        fire_rising = pkt.input.fire && !player.latest_input.fire;
                         player.ack_seq = pkt.seq;
                         player.latest_input = pkt.input;
                     }
@@ -1255,6 +1331,7 @@ impl HostSessionCore {
                         || pkt.input.eject
                         || pkt.input.extract_core
                         || pkt.input.reload
+                        || fire_rising
                         || pkt.input.order_zone.is_some()
                     {
                         actions.push((pid, pkt.input));
@@ -1350,9 +1427,13 @@ impl HostSessionCore {
         }
         self.apply_player_actions(PlayerId(1), &host_input);
         let mut reload_queued: HashMap<PlayerId, bool> = HashMap::new();
+        let mut fire_queued: HashMap<PlayerId, bool> = HashMap::new();
         for (pid, input) in pending_actions {
             if input.reload {
                 reload_queued.insert(pid, true);
+            }
+            if input.fire {
+                fire_queued.insert(pid, true);
             }
             self.apply_player_actions(pid, &input);
         }
@@ -1369,21 +1450,32 @@ impl HostSessionCore {
         let pids: Vec<PlayerId> = self.players.iter().map(|p| p.player_id).collect();
         for pid in pids {
             let extra_reload = reload_queued.get(&pid).copied().unwrap_or(false);
-            self.step_player_combat(pid, extra_reload, dt);
+            let extra_fire = fire_queued.get(&pid).copied().unwrap_or(false);
+            self.step_player_combat(pid, extra_reload, extra_fire, dt);
         }
     }
 
-    fn step_player_combat(&mut self, player_id: PlayerId, extra_reload: bool, dt: f32) {
+    fn step_player_combat(
+        &mut self,
+        player_id: PlayerId,
+        extra_reload: bool,
+        extra_fire: bool,
+        dt: f32,
+    ) {
         let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
             return;
         };
-        let (downed, active_fid, shooter_faction, pos, input, prev_fire, prev_graft) = {
+        let (downed, active_fid, shooter_faction, pos, input, latest_fire, prev_fire, prev_graft) = {
             let p = &mut self.players[p_idx];
             p.weapon.fire_cooldown = (p.weapon.fire_cooldown - dt).max(0.0);
             p.frame_fire_cooldown = (p.frame_fire_cooldown - dt).max(0.0);
+            let latest_fire = p.latest_input.fire;
             let mut inp = p.latest_input;
             if extra_reload {
                 inp.reload = true;
+            }
+            if extra_fire {
+                inp.fire = true;
             }
             (
                 p.downed,
@@ -1391,6 +1483,7 @@ impl HostSessionCore {
                 p.faction,
                 p.position,
                 inp,
+                latest_fire,
                 p.fire_held_last_tick,
                 p.graft_held_last_tick,
             )
@@ -1408,7 +1501,7 @@ impl HostSessionCore {
 
             let Some((primary_wpn, muzzle, right_severed)) = self.sim.frame_primary_weapon_info(fid)
             else {
-                self.players[p_idx].fire_held_last_tick = input.fire;
+                self.players[p_idx].fire_held_last_tick = latest_fire;
                 return;
             };
             let spec = primary_wpn.map(|w| self.sim.frame_tuning().weapon_spec(w));
@@ -1418,6 +1511,8 @@ impl HostSessionCore {
             };
             if trigger_ok && self.players[p_idx].frame_fire_cooldown <= 0.0 {
                 if right_severed || spec.is_none() {
+                    self.players[p_idx].frame_fire_cooldown =
+                        spec.as_ref().map_or(0.35, |s| s.fire_interval.max(0.35));
                     self.sim.push_primary_weapon_offline(fid);
                 } else if let Some(s) = spec {
                     self.players[p_idx].frame_fire_cooldown = s.fire_interval;
@@ -1434,7 +1529,7 @@ impl HostSessionCore {
                     );
                 }
             }
-            self.players[p_idx].fire_held_last_tick = input.fire;
+            self.players[p_idx].fire_held_last_tick = latest_fire;
             return;
         }
 
@@ -1454,7 +1549,7 @@ impl HostSessionCore {
                 w.ammo_in_mag += transfer;
                 w.reserve_ammo -= transfer;
             }
-            self.players[p_idx].fire_held_last_tick = input.fire;
+            self.players[p_idx].fire_held_last_tick = latest_fire;
             return;
         }
         if input.reload
@@ -1462,7 +1557,7 @@ impl HostSessionCore {
             && self.players[p_idx].weapon.reserve_ammo > 0
         {
             self.players[p_idx].weapon.reload_remaining = spec.reload_duration;
-            self.players[p_idx].fire_held_last_tick = input.fire;
+            self.players[p_idx].fire_held_last_tick = latest_fire;
             return;
         }
         let trigger_ok = if spec.automatic {
@@ -1494,7 +1589,7 @@ impl HostSessionCore {
                 spec.kind,
             );
         }
-        self.players[p_idx].fire_held_last_tick = input.fire;
+        self.players[p_idx].fire_held_last_tick = latest_fire;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1569,8 +1664,17 @@ impl HostSessionCore {
             })
             .collect();
 
-        // Enemy Infantry -> opposing unembarked human Pilots.
+        // Unified multiplayer Infantry firing (single `inf_attack_timers` cooldown per unit):
+        // targets closest opposing unembarked human Pilot, opposing Chassis, or opposing Infantry.
+        enum InfTarget {
+            Pilot(PlayerId, Vec3),
+            Frame(u32, Vec3),
+            Infantry(usize, Vec3),
+        }
+        let inf_range_sq = INFANTRY_FIRE_RANGE * INFANTRY_FIRE_RANGE;
         let mut pilot_hits: Vec<(PlayerId, Faction, f32, Vec3, Vec3)> = Vec::new();
+        let mut frame_hits: Vec<(u32, f32, Vec3, Vec3, WeaponKind)> = Vec::new();
+        let mut infantry_hits: Vec<(usize, Faction, f32, Vec3, Vec3)> = Vec::new();
         for inf in &sk.infantry {
             if !inf.alive {
                 continue;
@@ -1580,28 +1684,77 @@ impl HostSessionCore {
             if *cd > 0.0 {
                 continue;
             }
-            if let Some(&(target_pid, _, target_pos)) = pilot_targets
-                .iter()
-                .filter(|(_, f, p)| *f != inf.faction && p.distance(inf.position) <= INFANTRY_FIRE_RANGE)
-                .min_by(|a, b| {
-                    a.2.distance_squared(inf.position)
-                        .total_cmp(&b.2.distance_squared(inf.position))
-                })
-            {
+            let mut best: Option<(f32, InfTarget)> = None;
+            let mut consider = |dist_sq: f32, target: InfTarget| {
+                if dist_sq <= inf_range_sq && best.as_ref().is_none_or(|(d, _)| dist_sq < *d) {
+                    best = Some((dist_sq, target));
+                }
+            };
+            for &(target_pid, f, target_pos) in &pilot_targets {
+                if f != inf.faction {
+                    consider(
+                        target_pos.distance_squared(inf.position),
+                        InfTarget::Pilot(target_pid, target_pos),
+                    );
+                }
+            }
+            for &(target_fid, f, target_pos) in &player_frame_targets {
+                if f != inf.faction {
+                    consider(
+                        target_pos.distance_squared(inf.position),
+                        InfTarget::Frame(target_fid, target_pos),
+                    );
+                }
+            }
+            for (t_idx, t_inf) in sk.infantry.iter().enumerate() {
+                if t_inf.alive && t_inf.faction != inf.faction {
+                    consider(
+                        t_inf.position.distance_squared(inf.position),
+                        InfTarget::Infantry(t_idx, t_inf.position),
+                    );
+                }
+            }
+            if let Some((_, target)) = best {
                 *cd = INFANTRY_VS_PILOT_INTERVAL_SEC;
-                pilot_hits.push((
-                    target_pid,
-                    inf.faction,
-                    INFANTRY_VS_PILOT_DAMAGE,
-                    inf.position + Vec3::Y * 1.25,
-                    target_pos + Vec3::Y * 1.15,
-                ));
+                let start = inf.position + Vec3::Y * 1.25;
+                let wpn = match inf.faction {
+                    Faction::ContinentalMilitia => WeaponKind::M76MinutemanRifle,
+                    Faction::OrbitalCrown => WeaponKind::CrownCoilCarbine,
+                };
+                match target {
+                    InfTarget::Pilot(target_pid, target_pos) => {
+                        pilot_hits.push((
+                            target_pid,
+                            inf.faction,
+                            INFANTRY_VS_PILOT_DAMAGE,
+                            start,
+                            target_pos + Vec3::Y * 1.15,
+                        ));
+                    }
+                    InfTarget::Frame(target_fid, target_pos) => {
+                        frame_hits.push((
+                            target_fid,
+                            INFANTRY_VS_PILOT_DAMAGE,
+                            start,
+                            target_pos + Vec3::Y * 2.5,
+                            wpn,
+                        ));
+                    }
+                    InfTarget::Infantry(target_idx, target_pos) => {
+                        infantry_hits.push((
+                            target_idx,
+                            inf.faction,
+                            INFANTRY_VS_PILOT_DAMAGE,
+                            start,
+                            target_pos + Vec3::Y * 1.15,
+                        ));
+                    }
+                }
             }
         }
 
         // AI Hero Frames -> closest opposing Frame (AI or player-owned) or unembarked human Pilot.
         let bot_frames = self.sim.bot_frames_snapshot();
-        let mut frame_hits: Vec<(u32, f32, Vec3, Vec3, WeaponKind)> = Vec::new();
         for (bf_id, bf_faction, bf_kind, bf_pos) in bot_frames {
             let cd = self.bot_attack_timers.entry(bf_id).or_insert(0.6);
             *cd = (*cd - dt).max(0.0);
@@ -1685,6 +1838,16 @@ impl HostSessionCore {
                 .damage_frame_limb(target_fid, LimbSocket::Core, dmg);
             self.sim.push_tracer(start, end, true, wpn);
         }
+        for (target_idx, att_faction, dmg, start, end) in infantry_hits {
+            let hit = self
+                .sim
+                .apply_combat_hit_pub(Some(CombatHitTarget::Infantry(target_idx)), dmg);
+            let wpn = match att_faction {
+                Faction::ContinentalMilitia => WeaponKind::M76MinutemanRifle,
+                Faction::OrbitalCrown => WeaponKind::CrownCoilCarbine,
+            };
+            self.sim.push_tracer(start, end, hit, wpn);
+        }
     }
 
     fn step_autonomous_frames(&mut self, dt: f32) {
@@ -1765,16 +1928,15 @@ impl HostSessionCore {
     }
 
     fn apply_player_actions(&mut self, player_id: PlayerId, input: &NetInputFrame) {
-        if let Some(zone) = input.order_zone {
-            self.sim
-                .issue_tactical_command(TacticalCommand::OrderSquadObjective(zone));
-        }
-
         let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
             return;
         };
         if self.players[p_idx].downed {
             return;
+        }
+        if let Some(zone) = input.order_zone {
+            self.sim
+                .issue_tactical_command(TacticalCommand::OrderSquadObjective(zone));
         }
         let p_pos = self.players[p_idx].position;
         let p_core = self.players[p_idx].core_id;
@@ -1812,23 +1974,30 @@ impl HostSessionCore {
                 auto_recalled: false,
             });
         } else if input.interact_frame
-            && let Some(frame) = self
-                .sim
-                .frames()
-                .into_iter()
-                .filter(|f| {
-                    !f.occupied_by_pilot
-                        && f.position.distance(p_pos) <= FRAME_INTERACT_RANGE
-                        && match f.power {
-                            ChassisPowerState::Inert => true,
-                            ChassisPowerState::Powered { core } => core == p_core,
-                        }
-                })
-                .min_by(|a, b| {
-                    a.position
-                        .distance_squared(p_pos)
-                        .total_cmp(&b.position.distance_squared(p_pos))
-                })
+            && let Some(frame) = {
+                let combats = self.sim.frame_combat_snapshots();
+                self.sim
+                    .frames()
+                    .into_iter()
+                    .filter(|f| {
+                        let downed = combats
+                            .iter()
+                            .find(|c| c.frame_id == f.id)
+                            .is_some_and(|c| c.downed);
+                        !f.occupied_by_pilot
+                            && !downed
+                            && f.position.distance(p_pos) <= FRAME_INTERACT_RANGE
+                            && match f.power {
+                                ChassisPowerState::Inert => true,
+                                ChassisPowerState::Powered { core } => core == p_core,
+                            }
+                    })
+                    .min_by(|a, b| {
+                        a.position
+                            .distance_squared(p_pos)
+                            .total_cmp(&b.position.distance_squared(p_pos))
+                    })
+            }
         {
             let _ = self.assign_player_frame(player_id, frame.id, true);
         }
@@ -1920,6 +2089,7 @@ impl HostSessionCore {
         let active_debris_count = self.sim.severed_debris().len() as u16;
         Some(AuthoritativeSnapshotPacket {
             tick: self.tick,
+            match_round: self.match_round,
             phase: self.phase,
             militia_tickets: sk.militia_tickets,
             crown_tickets: sk.crown_tickets,
@@ -2092,6 +2262,7 @@ pub struct ClientSessionCore {
     pub client: RenetClient,
     pub state: ClientConnectionState,
     pub match_phase: MatchPhase,
+    pub match_round: u32,
     pub lobby_roster: Vec<LobbyPlayerSummary>,
     local_display_name: String,
     local_reconnect_key: String,
@@ -2126,6 +2297,7 @@ impl ClientSessionCore {
             client: RenetClient::new(ConnectionConfig::default()),
             state: ClientConnectionState::Connecting,
             match_phase: MatchPhase::StagingLobby,
+            match_round: 0,
             lobby_roster: Vec::new(),
             local_display_name: String::new(),
             local_reconnect_key: String::new(),
@@ -2265,11 +2437,22 @@ impl ClientSessionCore {
                         self.send_lobby_hello();
                     }
                 }
-                ReliableNetEvent::LobbyStateSync { phase, roster } => {
-                    if phase == MatchPhase::StagingLobby && self.match_phase != MatchPhase::StagingLobby
+                ReliableNetEvent::LobbyStateSync {
+                    phase,
+                    match_round,
+                    roster,
+                } => {
+                    if match_round < self.match_round {
+                        continue;
+                    }
+                    let round_advanced = match_round > self.match_round;
+                    if round_advanced {
+                        self.match_round = match_round;
+                    }
+                    if phase == MatchPhase::StagingLobby
+                        && (round_advanced || self.match_phase != MatchPhase::StagingLobby)
                     {
-                        self.synced_match_winner = None;
-                        self.pending_inputs.clear();
+                        self.clear_round_state(true);
                     }
                     self.match_phase = phase;
                     self.lobby_roster = roster;
@@ -2376,7 +2559,33 @@ impl ClientSessionCore {
         }
     }
 
+    fn clear_round_state(&mut self, clear_delayed: bool) {
+        if clear_delayed {
+            self.delayed_in.clear();
+        } else {
+            let round = self.match_round;
+            self.delayed_in.retain(|(_, p)| p.match_round >= round);
+        }
+        self.latest_snapshot = None;
+        self.prev_snapshot = None;
+        self.cosmetic_debris.clear();
+        self.synced_grafts.clear();
+        self.synced_core_events.clear();
+        self.synced_zone_captures.clear();
+        self.pending_inputs.clear();
+        self.synced_match_winner = None;
+    }
+
     fn apply_authoritative_snapshot(&mut self, mut pkt: AuthoritativeSnapshotPacket, dt: f32) {
+        if pkt.match_round < self.match_round {
+            return;
+        }
+        if pkt.match_round > self.match_round {
+            self.match_round = pkt.match_round;
+            if pkt.phase == MatchPhase::StagingLobby {
+                self.clear_round_state(false);
+            }
+        }
         self.match_phase = pkt.phase;
         if pkt.phase == MatchPhase::StagingLobby {
             self.synced_match_winner = None;
