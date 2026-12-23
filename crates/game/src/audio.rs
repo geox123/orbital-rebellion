@@ -17,7 +17,8 @@ pub struct KnoxRadioAudio {
     exploration_stem: Option<StaticSoundHandle>,
     combat_stem: Option<StaticSoundHandle>,
     climax_stem: Option<StaticSoundHandle>,
-    current_intensity: f32,
+    last_combat_intensity: f32,
+    last_climax_weight: f32,
 }
 
 impl KnoxRadioAudio {
@@ -31,7 +32,8 @@ impl KnoxRadioAudio {
                 exploration_stem: None,
                 combat_stem: None,
                 climax_stem: None,
-                current_intensity: 0.0,
+                last_combat_intensity: -1.0,
+                last_climax_weight: -1.0,
             };
         };
 
@@ -57,15 +59,16 @@ impl KnoxRadioAudio {
             }
         };
 
-        let exploration_stem = manager
-            .play(synthesize_music_stem(110.0, 1.0, false))
-            .ok();
-        let combat_stem = manager
-            .play(synthesize_music_stem(146.83, 2.5, true))
-            .ok();
-        let climax_stem = manager
-            .play(synthesize_music_stem(164.81, 4.0, true))
-            .ok();
+        let play_stem = |mgr: &mut AudioManager<DefaultBackend>, label: &str, data| match mgr.play(data) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                eprintln!("[audio] failed to start {label} music stem: {err}");
+                None
+            }
+        };
+        let exploration_stem = play_stem(&mut manager, "exploration", synthesize_music_stem(110.0, 1.0, false));
+        let combat_stem = play_stem(&mut manager, "combat", synthesize_music_stem(146.75, 2.5, true));
+        let climax_stem = play_stem(&mut manager, "climax", synthesize_music_stem(164.75, 4.0, true));
 
         Self {
             _manager: Some(manager),
@@ -73,26 +76,33 @@ impl KnoxRadioAudio {
             exploration_stem,
             combat_stem,
             climax_stem,
-            current_intensity: 0.0,
+            last_combat_intensity: -1.0,
+            last_climax_weight: -1.0,
         }
     }
 
     /// Smoothly crossfades synchronized exploration, heavy combat, and climax music stems.
     pub fn set_music_intensity(&mut self, combat_intensity: f32, climax_weight: f32) {
-        let c = combat_intensity.clamp(0.0, 1.0);
-        let x = climax_weight.clamp(0.0, 1.0);
-        self.current_intensity = c;
+        let combat = combat_intensity.clamp(0.0, 1.0);
+        let climax = climax_weight.clamp(0.0, 1.0);
+        if (combat - self.last_combat_intensity).abs() < 0.01
+            && (climax - self.last_climax_weight).abs() < 0.01
+        {
+            return;
+        }
+        self.last_combat_intensity = combat;
+        self.last_climax_weight = climax;
         let tween = Tween::default();
         if let Some(stem) = self.exploration_stem.as_mut() {
-            let db = -18.0 - 16.0 * (c * 0.7 + x * 0.5).clamp(0.0, 1.0);
+            let db = -18.0 - 16.0 * (combat * 0.7 + climax * 0.5).clamp(0.0, 1.0);
             stem.set_volume(Decibels(db), tween);
         }
         if let Some(stem) = self.combat_stem.as_mut() {
-            let db = -42.0 + 24.0 * c;
+            let db = -48.0 + 30.0 * combat;
             stem.set_volume(Decibels(db), tween);
         }
         if let Some(stem) = self.climax_stem.as_mut() {
-            let db = -52.0 + 34.0 * x;
+            let db = -60.0 + 42.0 * climax;
             stem.set_volume(Decibels(db), tween);
         }
     }
@@ -179,7 +189,7 @@ fn synthesize_music_stem(root_hz: f32, pulse_hz: f32, percussive: bool) -> Stati
         sample_rate: SAMPLE_RATE,
         frames: Arc::from(frames),
         settings: StaticSoundSettings::new()
-            .volume(Decibels(-38.0))
+            .volume(Decibels(-60.0))
             .loop_region(0.0..),
         slice: None,
     }

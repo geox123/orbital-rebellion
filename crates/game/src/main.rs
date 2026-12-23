@@ -957,6 +957,31 @@ impl ApplicationHandler for App {
                     };
                     draw_pilot_hud(ui, &params);
                     if let Some(ref sk) = skirmish_snap {
+                        if let orbital_rebellion_engine::MatchOutcome::Victory { winner } = sk.outcome {
+                            let is_win = winner == sk.pilot_faction;
+                            let banner = if is_win {
+                                format!("VICTORY — {} HOLDS CONCORD VALLEY", winner.label())
+                            } else {
+                                format!("DEFEAT — {} CAPTURED CONCORD VALLEY", winner.label())
+                            };
+                            let col = if is_win {
+                                egui::Color32::from_rgb(130, 224, 150)
+                            } else {
+                                egui::Color32::from_rgb(248, 118, 118)
+                            };
+                            egui::Area::new(egui::Id::unique("skirmish_outcome"))
+                                .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::new()
+                                        .fill(egui::Color32::from_rgba_unmultiplied(18, 16, 22, 228))
+                                        .stroke(egui::Stroke::new(1.5, col))
+                                        .corner_radius(4.0)
+                                        .inner_margin(egui::Margin::symmetric(16, 8))
+                                        .show(ui, |ui| {
+                                            ui.colored_label(col, banner);
+                                        });
+                                });
+                        }
                         egui::Area::new(egui::Id::unique("skirmish_tickets"))
                             .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
                             .show(ui.ctx(), |ui| {

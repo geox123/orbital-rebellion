@@ -472,24 +472,7 @@ impl GpuRenderer {
         self.queue
             .write_buffer(&self.pip_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
-        while self.frame_object_bgs.len() < frame_draws.len() {
-            let idx = self.frame_object_bgs.len();
-            self.frame_object_bgs.push(create_object_uniform(
-                &self.device,
-                &self.object_bgl,
-                &format!("frame_object_{idx}"),
-                Mat4::IDENTITY,
-                [1.0; 4],
-            ));
-        }
-        for (i, draw) in frame_draws.iter().enumerate() {
-            let obj = ObjectUniforms {
-                model: draw.model.to_cols_array_2d(),
-                tint: draw.tint,
-            };
-            self.queue
-                .write_buffer(&self.frame_object_bgs[i].0, 0, bytemuck::bytes_of(&obj));
-        }
+        self.upload_frame_draw_uniforms(frame_draws);
 
         let mut encoder = self
             .device
@@ -550,8 +533,46 @@ impl GpuRenderer {
                 pass.set_pipeline(&self.toon_pipeline);
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
+            if self.dynamic_outlined.index_count > 0 {
+                pass.set_bind_group(1, &self.identity_object_bg, &[]);
+                pass.set_vertex_buffer(0, self.dynamic_outlined.vb.slice(..));
+                pass.set_index_buffer(
+                    self.dynamic_outlined.ib.slice(..),
+                    wgpu::IndexFormat::Uint32,
+                );
+                pass.set_pipeline(&self.toon_pipeline);
+                pass.draw_indexed(0..self.dynamic_outlined.index_count, 0, 0..1);
+            }
+            if self.tracers.index_count > 0 {
+                pass.set_bind_group(1, &self.identity_object_bg, &[]);
+                pass.set_vertex_buffer(0, self.tracers.vb.slice(..));
+                pass.set_index_buffer(self.tracers.ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.toon_pipeline);
+                pass.draw_indexed(0..self.tracers.index_count, 0, 0..1);
+            }
         }
         self.queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    fn upload_frame_draw_uniforms(&mut self, frame_draws: &[FrameDrawCall]) {
+        while self.frame_object_bgs.len() < frame_draws.len() {
+            let idx = self.frame_object_bgs.len();
+            self.frame_object_bgs.push(create_object_uniform(
+                &self.device,
+                &self.object_bgl,
+                &format!("frame_object_{idx}"),
+                Mat4::IDENTITY,
+                [1.0; 4],
+            ));
+        }
+        for (i, draw) in frame_draws.iter().enumerate() {
+            let obj = ObjectUniforms {
+                model: draw.model.to_cols_array_2d(),
+                tint: draw.tint,
+            };
+            self.queue
+                .write_buffer(&self.frame_object_bgs[i].0, 0, bytemuck::bytes_of(&obj));
+        }
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -649,24 +670,7 @@ impl GpuRenderer {
         self.queue
             .write_buffer(&self.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
 
-        while self.frame_object_bgs.len() < frame_draws.len() {
-            let idx = self.frame_object_bgs.len();
-            self.frame_object_bgs.push(create_object_uniform(
-                &self.device,
-                &self.object_bgl,
-                &format!("frame_object_{idx}"),
-                Mat4::IDENTITY,
-                [1.0; 4],
-            ));
-        }
-        for (i, draw) in frame_draws.iter().enumerate() {
-            let obj = ObjectUniforms {
-                model: draw.model.to_cols_array_2d(),
-                tint: draw.tint,
-            };
-            self.queue
-                .write_buffer(&self.frame_object_bgs[i].0, 0, bytemuck::bytes_of(&obj));
-        }
+        self.upload_frame_draw_uniforms(frame_draws);
 
         if let Some(overlay) = cockpit_overlay {
             let aspect = (self.config.width as f32 / self.config.height.max(1) as f32).max(0.5);

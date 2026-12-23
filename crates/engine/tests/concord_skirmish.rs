@@ -66,16 +66,17 @@ fn concord_valley_loads_dual_navmaps_objectives_and_tiered_24v24_roster() {
 }
 
 #[test]
-fn capture_ownership_drives_ticket_bleed_and_match_termination() {
-    let config = SkirmishConfig {
-        starting_tickets: 12.0,
-        ticket_bleed_per_sec: 12.0,
-        capture_rate_per_sec: 2.0,
+fn capture_ownership_drives_ticket_bleed_and_match_win_and_loss_termination() {
+    // 1. Militia Victory via Zone B capture + majority ticket bleed.
+    let win_cfg = SkirmishConfig {
+        starting_tickets: 10.0,
+        ticket_bleed_per_sec: 10.0,
+        capture_rate_per_sec: 4.0,
         respawn_delay_sec: 1.0,
         pilot_faction: Faction::ContinentalMilitia,
     };
-    let (mut sim, _) = load_concord_sim(config);
-    let zone_b = sim
+    let (mut win_sim, _) = load_concord_sim(win_cfg);
+    let zone_b = win_sim
         .skirmish_snapshot()
         .unwrap()
         .zones
@@ -83,39 +84,62 @@ fn capture_ownership_drives_ticket_bleed_and_match_termination() {
         .find(|z| z.id == CapturePointId::B)
         .unwrap()
         .position;
-
-    // Place Pilot inside [B] and move Infantry away so capture resolves deterministically.
-    sim.set_pilot_pose(zone_b + Vec3::Y * 0.2, 0.0, 0.0);
+    win_sim.set_pilot_pose(zone_b + Vec3::Y * 0.2, 0.0, 0.0);
     let mut captured_b = false;
-    let mut ended = false;
-    for _ in 0..600 {
-        sim.step(PilotInput::default(), FIXED_DT);
-        for ev in sim.drain_skirmish_events() {
+    let mut won = false;
+    for _ in 0..300 {
+        win_sim.step(PilotInput::default(), FIXED_DT);
+        for ev in win_sim.drain_skirmish_events() {
             match ev {
                 SkirmishEvent::ZoneCaptured {
                     zone: CapturePointId::B,
                     owner: Some(Faction::ContinentalMilitia),
                 } => captured_b = true,
-                SkirmishEvent::MatchEnded { winner } => {
-                    assert!(matches!(
-                        winner,
-                        Faction::ContinentalMilitia | Faction::OrbitalCrown
-                    ));
-                    ended = true;
-                }
+                SkirmishEvent::MatchEnded {
+                    winner: Faction::ContinentalMilitia,
+                } => won = true,
                 _ => {}
             }
         }
-        if ended {
+        if won {
             break;
         }
     }
-    assert!(captured_b, "expected Pilot presence to capture Zone B");
-    assert!(ended, "expected ticket bleed to terminate match");
-    assert!(matches!(
-        sim.skirmish_snapshot().unwrap().outcome,
-        MatchOutcome::Victory { .. }
-    ));
+    assert!(captured_b, "expected Militia Pilot to capture Zone B");
+    assert!(won, "expected majority ticket bleed to terminate with Militia victory");
+    assert_eq!(
+        win_sim.skirmish_snapshot().unwrap().outcome,
+        MatchOutcome::Victory {
+            winner: Faction::ContinentalMilitia
+        }
+    );
+
+    // 2. Crown Victory (Militia Defeat) when Orbital Crown holds majority zone.
+    let lose_cfg = SkirmishConfig {
+        starting_tickets: 8.0,
+        ticket_bleed_per_sec: 10.0,
+        capture_rate_per_sec: 4.0,
+        respawn_delay_sec: 1.0,
+        pilot_faction: Faction::OrbitalCrown,
+    };
+    let (mut lose_sim, _) = load_concord_sim(lose_cfg);
+    lose_sim.set_pilot_pose(zone_b + Vec3::Y * 0.2, 0.0, 0.0);
+    let mut crown_won = false;
+    for _ in 0..300 {
+        lose_sim.step(PilotInput::default(), FIXED_DT);
+        if lose_sim.drain_skirmish_events().iter().any(|e| {
+            matches!(
+                e,
+                SkirmishEvent::MatchEnded {
+                    winner: Faction::OrbitalCrown
+                }
+            )
+        }) {
+            crown_won = true;
+            break;
+        }
+    }
+    assert!(crown_won, "expected Crown majority zone bleed to end in Crown victory");
 }
 
 #[test]
@@ -147,6 +171,22 @@ fn tactical_map_orders_respawn_sectors_and_refuses_infantry_mind_hopping() {
 
     // OrderPartnerPosture delegates cleanly (ignored while CarriedByPilot).
     sim.issue_tactical_command(TacticalCommand::OrderPartnerPosture(KnoxPosture::Guard));
+
+    // Selecting an unowned zone (C) falls back safely to HomeBase on respawn.
+    sim.issue_tactical_command(TacticalCommand::SelectRespawn(RespawnSectorChoice::Zone(
+        CapturePointId::C,
+    )));
+    sim.damage_pilot(999.0);
+    for _ in 0..45 {
+        sim.step(PilotInput::default(), FIXED_DT);
+    }
+    assert!(sim.drain_skirmish_events().iter().any(|e| matches!(
+        e,
+        SkirmishEvent::PilotRespawned {
+            choice: RespawnSectorChoice::HomeBase,
+            ..
+        }
+    )));
 
     // Capture [A], select it as respawn, down Pilot, verify respawn lands at [A].
     let zone_a = sim

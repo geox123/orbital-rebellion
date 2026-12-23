@@ -4,6 +4,12 @@ use orbital_rebellion_engine::{
     RespawnSectorChoice, SkirmishSnapshot, TacticalCommand,
 };
 
+const MAP_MIN_X: f32 = -105.0;
+const MAP_MAX_X: f32 = 105.0;
+const MAP_MIN_Z: f32 = -85.0;
+const MAP_MAX_Z: f32 = 85.0;
+const CREEK_WORLD_X: f32 = -36.0;
+
 pub struct TacticalMapUiResult {
     pub commands: Vec<TacticalCommand>,
     pub pip_focus: Vec3,
@@ -70,8 +76,8 @@ pub fn draw_tactical_map(
 
                 // Project world X in [-105, 105], Z in [-85, 85] onto the tactical canvas.
                 let world_to_map = |p: Vec3| {
-                    let tx = ((p.x + 105.0) / 210.0).clamp(0.0, 1.0);
-                    let tz = ((p.z + 85.0) / 170.0).clamp(0.0, 1.0);
+                    let tx = ((p.x - MAP_MIN_X) / (MAP_MAX_X - MAP_MIN_X)).clamp(0.0, 1.0);
+                    let tz = ((p.z - MAP_MIN_Z) / (MAP_MAX_Z - MAP_MIN_Z)).clamp(0.0, 1.0);
                     egui::pos2(rect.left() + tx * rect.width(), rect.top() + tz * rect.height())
                 };
 
@@ -81,7 +87,7 @@ pub fn draw_tactical_map(
                     [egui::pos2(rect.left() + 30.0, road_y), egui::pos2(rect.right() - 30.0, road_y)],
                     egui::Stroke::new(4.0, egui::Color32::from_rgb(82, 68, 52)),
                 );
-                let creek_x = world_to_map(Vec3::new(-36.0, 0.0, 0.0)).x;
+                let creek_x = world_to_map(Vec3::new(CREEK_WORLD_X, 0.0, 0.0)).x;
                 painter.line_segment(
                     [egui::pos2(creek_x, rect.top() + 8.0), egui::pos2(creek_x, rect.bottom() - 8.0)],
                     egui::Stroke::new(5.0, egui::Color32::from_rgb(44, 86, 118)),
@@ -146,8 +152,8 @@ pub fn draw_tactical_map(
                 if resp.clicked()
                     && let Some(pos) = resp.interact_pointer_pos()
                 {
-                    let wx = ((pos.x - rect.left()) / rect.width()) * 210.0 - 105.0;
-                    let wz = ((pos.y - rect.top()) / rect.height()) * 170.0 - 85.0;
+                    let wx = MAP_MIN_X + ((pos.x - rect.left()) / rect.width()) * (MAP_MAX_X - MAP_MIN_X);
+                    let wz = MAP_MIN_Z + ((pos.y - rect.top()) / rect.height()) * (MAP_MAX_Z - MAP_MIN_Z);
                     pip_focus = Vec3::new(wx, 0.0, wz);
                 }
 

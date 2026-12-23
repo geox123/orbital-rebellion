@@ -131,7 +131,7 @@ def build_concord_valley():
     add_empty("Anchor_MillBalcony", (0.0, 6.2, 3.75), {"grapple_anchor": "balcony"})
 
     # 4. Objective [C]: Crashed Crown Drop-Carrier (east, x=48, y=0)
-    add_box("CarrierHullMain", (48.0, 0.0, 2.6), (18.0, 7.5, 4.8), mat_crown, "cuboid", (0.0, 0.08, 0.18))
+    add_box("CarrierFuselageMain", (48.0, 0.0, 2.6), (18.0, 7.5, 4.8), mat_crown, "cuboid", (0.0, 0.08, 0.18))
     add_box("CarrierStripe", (48.0, -3.8, 2.6), (17.2, 0.35, 1.4), mat_crimson, "none", (0.0, 0.08, 0.18))
     add_box("CarrierWingNorth", (46.0, 8.2, 1.8), (11.0, 6.0, 0.6), mat_crown, "cuboid", (0.12, 0.0, 0.25))
     add_box("CarrierWingSouth", (50.0, -8.2, 1.5), (11.0, 6.0, 0.6), mat_crown, "cuboid", (-0.12, 0.0, -0.22))

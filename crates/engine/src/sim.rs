@@ -29,7 +29,8 @@ use crate::knox::{
 use crate::nav::DualScaleNavMaps;
 use crate::scene::SpawnerUnitKind;
 use crate::skirmish::{
-    BotFrameOrder, MatchOutcome, PILOT_MAX_HEALTH, SectorDirector, SkirmishConfig, SkirmishEvent,
+    BOT_FRAME_FIRE_INTERVAL_SEC, BOT_FRAME_REPATH_SEC, BotFrameState, FRAME_TICKET_COST,
+    MatchOutcome, PILOT_MAX_HEALTH, SectorDirector, SkirmishConfig, SkirmishEvent,
     SkirmishSnapshot, TacticalCommand,
 };
 use crate::traversal::{
@@ -414,20 +415,16 @@ impl HeadlessSimulation {
                         core: LanternCoreId(100 + frame_id),
                     };
                 }
-                let objective = match director.bot_frames.len() % 3 {
-                    0 => crate::scene::CapturePointId::A,
-                    1 => crate::scene::CapturePointId::B,
-                    _ => crate::scene::CapturePointId::C,
-                };
-                director.bot_frames.push(BotFrameOrder {
+                let objective =
+                    crate::scene::CapturePointId::ALL[director.bot_frames.len() % 3];
+                director.bot_frames.push(BotFrameState {
                     frame_id,
                     faction: sp.faction,
                     kind,
-                    home_pos: sp.position,
-                    home_yaw: sp.yaw,
                     objective,
                     fire_cooldown: 0.5,
-                    respawn_timer: 0.0,
+                    path: Vec::new(),
+                    path_timer: 0.0,
                 });
             }
         }
@@ -436,7 +433,17 @@ impl HeadlessSimulation {
     }
 
     pub fn skirmish_snapshot(&self) -> Option<SkirmishSnapshot> {
-        let dir = self.skirmish.as_ref()?;
+        let director = self.skirmish.as_ref()?;
+        let active_hero_frames = director
+            .bot_frames
+            .iter()
+            .filter(|bf| {
+                self.frames
+                    .iter()
+                    .position(|f| f.id == bf.frame_id)
+                    .is_some_and(|i| !self.frame_combats[i].downed)
+            })
+            .count();
         let abandoned = self
             .frames
             .iter()
@@ -448,7 +455,7 @@ impl HeadlessSimulation {
                 .then_some(f.id)
             })
             .collect();
-        Some(dir.snapshot(abandoned))
+        Some(director.snapshot(active_hero_frames, abandoned))
     }
 
     pub fn drain_skirmish_events(&mut self) -> Vec<SkirmishEvent> {
@@ -461,22 +468,24 @@ impl HeadlessSimulation {
                 self.set_knox_posture(posture);
             }
             TacticalCommand::SelectRespawn(choice) => {
-                if let Some(dir) = &mut self.skirmish {
-                    dir.selected_respawn = choice;
+                if let Some(director) = &mut self.skirmish {
+                    director.selected_respawn = choice;
                 }
             }
             TacticalCommand::OrderSquadObjective(zone) => {
-                if let Some(dir) = &mut self.skirmish {
-                    let ally = dir.config.pilot_faction;
-                    dir.ordered_objective = zone;
-                    for inf in &mut dir.infantry {
-                        if inf.faction == ally {
-                            inf.objective = zone;
+                if let Some(director) = &mut self.skirmish {
+                    let ally = director.config.pilot_faction;
+                    director.ordered_objective = zone;
+                    for inf in &mut director.infantry {
+                        if inf.snap.faction == ally {
+                            inf.snap.objective = zone;
                         }
                     }
-                    for bf in &mut dir.bot_frames {
+                    for bf in &mut director.bot_frames {
                         if bf.faction == ally {
                             bf.objective = zone;
+                            bf.path.clear();
+                            bf.path_timer = 0.0;
                         }
                     }
                     self.skirmish_events
@@ -492,180 +501,172 @@ impl HeadlessSimulation {
 
     pub fn damage_pilot(&mut self, damage: f32) {
         let damage = damage.max(0.0);
-        let Some(dir) = &mut self.skirmish else {
+        let Some(director) = &mut self.skirmish else {
             return;
         };
-        if dir.pilot_downed || damage <= 0.0 {
+        if director.pilot_downed || damage <= 0.0 {
             return;
         }
-        dir.pilot_health = (dir.pilot_health - damage).max(0.0);
-        if dir.pilot_health <= 0.0 {
-            dir.pilot_downed = true;
-            dir.pilot_respawn_timer = dir.config.respawn_delay_sec;
+        director.pilot_health = (director.pilot_health - damage).max(0.0);
+        if director.pilot_health <= 0.0 {
+            director.pilot_downed = true;
+            director.pilot_respawn_timer = director.config.respawn_delay_sec;
             self.skirmish_events.push(SkirmishEvent::PilotDowned {
-                respawn_delay_sec: dir.config.respawn_delay_sec,
+                respawn_delay_sec: director.config.respawn_delay_sec,
             });
         }
     }
 
     fn step_skirmish(&mut self, pilot_pos: Vec3, dt: f32) {
-        if self.skirmish.is_none() {
+        let Some(mut director) = self.skirmish.take() else {
             return;
-        }
+        };
+
         // Handle Pilot respawn timer when downed.
-        let mut respawn_at: Option<(crate::skirmish::RespawnSectorChoice, Vec3)> = None;
-        if let Some(dir) = &mut self.skirmish
-            && dir.pilot_downed
-        {
-            dir.pilot_respawn_timer = (dir.pilot_respawn_timer - dt).max(0.0);
-            if dir.pilot_respawn_timer == 0.0 && dir.outcome == MatchOutcome::InProgress {
-                let (choice, pos) = dir.resolve_respawn_position();
-                dir.pilot_downed = false;
-                dir.pilot_health = PILOT_MAX_HEALTH;
-                respawn_at = Some((choice, pos));
+        if director.pilot_downed {
+            director.pilot_respawn_timer = (director.pilot_respawn_timer - dt).max(0.0);
+            if director.pilot_respawn_timer == 0.0 && director.outcome == MatchOutcome::InProgress {
+                let (choice, pos) = director.resolve_respawn_position();
+                director.pilot_downed = false;
+                director.pilot_health = PILOT_MAX_HEALTH;
+                self.set_pilot_pose(pos, 0.0, 0.0);
+                self.skirmish_events
+                    .push(SkirmishEvent::PilotRespawned { choice, position: pos });
             }
-        }
-        if let Some((choice, pos)) = respawn_at {
-            self.set_pilot_pose(pos, 0.0, 0.0);
-            self.skirmish_events
-                .push(SkirmishEvent::PilotRespawned { choice, position: pos });
         }
 
-        // Move AI hero Frames toward their assigned [A]/[B]/[C] objective along the 7.0m navmap
-        // (ground-clamped to Concord Valley terrain) and engage rival hero Frames within 45m.
-        let bot_orders: Vec<(usize, BotFrameOrder, Option<Vec3>)> = {
-            let dir = self.skirmish.as_ref().unwrap();
-            dir.bot_frames
-                .iter()
-                .enumerate()
-                .map(|(i, bf)| (i, *bf, dir.zone_pos(bf.objective)))
-                .collect()
-        };
+        // Move AI hero Frames toward their assigned [A]/[B]/[C] objective (throttled navmesh repath).
+        struct FrameFireJob {
+            dst_frame_id: u32,
+            start: Vec3,
+            end: Vec3,
+            weapon: FrameWeaponKind,
+            damage: f32,
+        }
         let mut frame_positions: Vec<(Faction, Vec3)> = Vec::new();
-        let mut frame_fire_jobs: Vec<(u32, u32, Vec3, Vec3, FrameWeaponKind, f32)> = Vec::new();
-        for (idx, order, goal_opt) in &bot_orders {
-            let Some(f_idx) = self.frames.iter().position(|f| f.id == order.frame_id) else {
-                continue;
-            };
-            if self.frame_combats[f_idx].downed || self.frames[f_idx].occupied_by_pilot {
-                continue;
-            }
-            if let Some(goal) = *goal_opt {
-                let pos = self.frames[f_idx].position;
-                let steer_goal = self
-                    .nav_maps
-                    .as_ref()
-                    .and_then(|n| n.frame.find_path_to_closest_reachable(pos, goal))
-                    .and_then(|pts| {
-                        pts.into_iter()
-                            .find(|wp| Vec3::new(wp.x - pos.x, 0.0, wp.z - pos.z).length() > 2.0)
-                    })
-                    .unwrap_or(goal);
-                let to_goal = Vec3::new(steer_goal.x - pos.x, 0.0, steer_goal.z - pos.z);
-                let dist = to_goal.length();
-                let speed = self.frame_variants.spec(order.kind).walk_speed * 0.65;
-                if dist > 6.5 {
-                    let dir_v = to_goal / dist;
-                    let mut next = pos + dir_v * speed * dt;
-                    if let Some(gy) = self.sample_ground_y(next.x, next.z, next.y + 4.0) {
-                        next.y = gy;
-                    }
-                    self.frames[f_idx].position = next;
-                    self.frames[f_idx].yaw = (-dir_v.x).atan2(-dir_v.z);
-                    self.frame_combats[f_idx].position = next;
-                    self.frame_combats[f_idx].yaw = self.frames[f_idx].yaw;
+        let mut frame_fire_jobs: Vec<FrameFireJob> = Vec::new();
+        let bot_snapshot: Vec<(usize, u32, Faction, Vec3)> = director
+            .bot_frames
+            .iter()
+            .enumerate()
+            .filter_map(|(i, bf)| {
+                let fi = self.frames.iter().position(|f| f.id == bf.frame_id)?;
+                (!self.frame_combats[fi].downed).then_some((i, bf.frame_id, bf.faction, self.frames[fi].position))
+            })
+            .collect();
+
+        if director.outcome == MatchOutcome::InProgress {
+            for idx in 0..director.bot_frames.len() {
+                let bf_id = director.bot_frames[idx].frame_id;
+                let bf_faction = director.bot_frames[idx].faction;
+                let bf_kind = director.bot_frames[idx].kind;
+                let goal_opt = director.zone_pos(director.bot_frames[idx].objective);
+                let Some(f_idx) = self.frames.iter().position(|f| f.id == bf_id) else {
+                    continue;
+                };
+                if self.frame_combats[f_idx].downed || self.frames[f_idx].occupied_by_pilot {
+                    continue;
                 }
-            }
-            let my_pos = self.frames[f_idx].position;
-            frame_positions.push((order.faction, my_pos));
-            let ready_to_fire = if let Some(dir) = &mut self.skirmish
-                && let Some(bf) = dir.bot_frames.get_mut(*idx)
-            {
-                bf.fire_cooldown = (bf.fire_cooldown - dt).max(0.0);
-                if bf.fire_cooldown <= 0.0 && dir.outcome == MatchOutcome::InProgress {
-                    bf.fire_cooldown = 1.4;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            if ready_to_fire
-                && let Some(wpn) = self.frame_combats[f_idx].primary_weapon
-                && let Some((_, &(_, enemy_order, _))) = bot_orders
-                    .iter()
-                    .filter(|(_, other, _)| other.faction != order.faction)
-                    .find_map(|entry| {
-                        let e_idx = self.frames.iter().position(|f| f.id == entry.1.frame_id)?;
-                        if self.frame_combats[e_idx].downed {
-                            return None;
+                let bf = &mut director.bot_frames[idx];
+                bf.path_timer = (bf.path_timer - dt).max(0.0);
+                if let Some(goal) = goal_opt {
+                    let pos = self.frames[f_idx].position;
+                    let to_final = Vec3::new(goal.x - pos.x, 0.0, goal.z - pos.z);
+                    if to_final.length() > 6.5 {
+                        if bf.path_timer <= 0.0 || bf.path.is_empty() {
+                            bf.path_timer = BOT_FRAME_REPATH_SEC;
+                            bf.path = self
+                                .nav_maps
+                                .as_ref()
+                                .and_then(|n| n.frame.find_path_to_closest_reachable(pos, goal))
+                                .unwrap_or_default();
                         }
-                        let d = (self.frames[e_idx].position - my_pos).length();
-                        (d <= 45.0).then_some((d, entry))
-                    })
-                && let Some(e_idx) = self.frames.iter().position(|f| f.id == enemy_order.frame_id)
-            {
-                let dmg = self.frame_tuning.weapon_spec(wpn).damage * 0.25;
-                frame_fire_jobs.push((
-                    order.frame_id,
-                    enemy_order.frame_id,
-                    my_pos + Vec3::Y * 4.6,
-                    self.frames[e_idx].position + Vec3::Y * 4.2,
-                    wpn,
-                    dmg,
-                ));
+                        while let Some(&wp) = bf.path.first() {
+                            if Vec3::new(wp.x - pos.x, 0.0, wp.z - pos.z).length() <= 2.0 {
+                                bf.path.remove(0);
+                            } else {
+                                break;
+                            }
+                        }
+                        let steer_goal = bf.path.first().copied().unwrap_or(goal);
+                        let to_steer = Vec3::new(steer_goal.x - pos.x, 0.0, steer_goal.z - pos.z);
+                        let dist = to_steer.length();
+                        if dist > 0.1 {
+                            let move_dir = to_steer / dist;
+                            let speed = self.frame_variants.spec(bf_kind).walk_speed * 0.65;
+                            let mut next = pos + move_dir * speed * dt;
+                            if let Some(gy) = self.sample_ground_y(next.x, next.z, next.y + 4.0) {
+                                next.y = gy;
+                            }
+                            self.frames[f_idx].position = next;
+                            self.frames[f_idx].yaw = (-move_dir.x).atan2(-move_dir.z);
+                            self.frame_combats[f_idx].position = next;
+                            self.frame_combats[f_idx].yaw = self.frames[f_idx].yaw;
+                        }
+                    }
+                }
+                let my_pos = self.frames[f_idx].position;
+                frame_positions.push((bf_faction, my_pos));
+
+                bf.fire_cooldown = (bf.fire_cooldown - dt).max(0.0);
+                if bf.fire_cooldown <= 0.0
+                    && let Some(wpn) = self.frame_combats[f_idx].primary_weapon
+                    && let Some(&(_, enemy_id, _, enemy_pos)) = bot_snapshot
+                        .iter()
+                        .find(|&&(_, _, f, p)| f != bf_faction && (p - my_pos).length() <= 45.0)
+                {
+                    bf.fire_cooldown = BOT_FRAME_FIRE_INTERVAL_SEC;
+                    let dmg = self.frame_tuning.weapon_spec(wpn).damage * 0.25;
+                    frame_fire_jobs.push(FrameFireJob {
+                        dst_frame_id: enemy_id,
+                        start: my_pos + Vec3::Y * 4.6,
+                        end: enemy_pos + Vec3::Y * 4.2,
+                        weapon: wpn,
+                        damage: dmg,
+                    });
+                }
             }
         }
-        for (_src, dst, start, end, wpn, dmg) in frame_fire_jobs {
-            self.damage_frame_limb(dst, LimbSocket::Core, dmg);
+
+        // Include the Pilot's autonomous Knox Frame if active.
+        if let KnoxCoreState::AutonomousFrame { frame_id, .. } = self.knox.state()
+            && let Some(f) = self.frames.iter().find(|f| f.id == frame_id)
+        {
+            frame_positions.push((director.config.pilot_faction, f.position));
+        }
+
+        let (inf_tracers, moved_inf) = director.step_infantry(dt);
+        director.step_zones_and_tickets(pilot_pos, &frame_positions, dt, &mut self.skirmish_events);
+
+        // Ground-clamp only Infantry bots that moved or respawned this tick.
+        for idx in moved_inf {
+            let p = director.infantry[idx].snap.position;
+            if let Some(gy) = self.sample_ground_y(p.x, p.z, p.y + 3.0) {
+                director.infantry[idx].snap.position.y = gy;
+            }
+        }
+
+        self.skirmish = Some(director);
+
+        for job in frame_fire_jobs {
+            self.damage_frame_limb(job.dst_frame_id, LimbSocket::Core, job.damage);
             self.tracers.push(TracerSnapshot {
-                start,
-                end,
+                start: job.start,
+                end: job.end,
                 age: 0.0,
                 lifetime: TRACER_LIFETIME_SEC,
                 hit_target: true,
-                weapon: frame_weapon_tracer(wpn),
+                weapon: frame_weapon_tracer(job.weapon),
             });
         }
-
-        // Also include the Pilot's autonomous Knox Frame if active.
-        if let KnoxCoreState::AutonomousFrame { frame_id, .. } = self.knox.state()
-            && let Some(f) = self.frames.iter().find(|f| f.id == frame_id)
-            && let Some(dir) = &self.skirmish
-        {
-            frame_positions.push((dir.config.pilot_faction, f.position));
-        }
-
-        let dir = self.skirmish.as_mut().unwrap();
-        let inf_tracers = dir.step_infantry(dt);
-        dir.step_zones_and_tickets(pilot_pos, &frame_positions, dt, &mut self.skirmish_events);
-        // Ground-clamp alive Infantry bots to valley hills & bridge deck.
-        let inf_positions: Vec<(usize, f32, f32, f32)> = self
-            .skirmish
-            .as_ref()
-            .unwrap()
-            .infantry
-            .iter()
-            .enumerate()
-            .filter(|(_, i)| i.alive)
-            .map(|(idx, i)| (idx, i.position.x, i.position.z, i.position.y + 3.0))
-            .collect();
-        for (idx, x, z, probe_y) in inf_positions {
-            if let Some(gy) = self.sample_ground_y(x, z, probe_y)
-                && let Some(dir) = &mut self.skirmish
-            {
-                dir.infantry[idx].position.y = gy;
-            }
-        }
-        for (start, end, faction) in inf_tracers {
-            let weapon = match faction {
+        for tracer in inf_tracers {
+            let weapon = match tracer.faction {
                 Faction::ContinentalMilitia => WeaponKind::M76MinutemanRifle,
                 Faction::OrbitalCrown => WeaponKind::CrownCoilCarbine,
             };
             self.tracers.push(TracerSnapshot {
-                start,
-                end,
+                start: tracer.start,
+                end: tracer.end,
                 age: 0.0,
                 lifetime: TRACER_LIFETIME_SEC,
                 hit_target: false,
@@ -1109,15 +1110,17 @@ impl HeadlessSimulation {
         self.frame_combat_events
             .push(FrameCombatEvent::FrameDowned { frame_id });
 
-        // Deduct 5 tickets when a hero Tactical Frame is downed in skirmish mode.
-        if let Some(dir) = &mut self.skirmish {
-            match frame_kind.faction() {
-                Faction::ContinentalMilitia => {
-                    dir.militia_tickets = (dir.militia_tickets - 5.0).max(0.0);
-                }
-                Faction::OrbitalCrown => {
-                    dir.crown_tickets = (dir.crown_tickets - 5.0).max(0.0);
-                }
+        // Deduct tickets only if a controlled/powered Frame (AI bot or Knox-controlled) is downed.
+        let knox_controls = self.knox_controls_frame(frame_id);
+        if let Some(director) = &mut self.skirmish {
+            let controlling_faction = director
+                .bot_frames
+                .iter()
+                .find(|bf| bf.frame_id == frame_id)
+                .map(|bf| bf.faction)
+                .or_else(|| knox_controls.then_some(director.config.pilot_faction));
+            if let Some(faction) = controlling_faction {
+                director.deduct_tickets(faction, FRAME_TICKET_COST);
             }
         }
 
@@ -2865,13 +2868,13 @@ impl HeadlessSimulation {
             }
         }
         // Test alive Infantry bot capsules (1.8m tall) when skirmish is enabled.
-        if let Some(dir_state) = &self.skirmish {
-            for (idx, inf) in dir_state.infantry.iter().enumerate() {
-                if !inf.alive {
+        if let Some(director) = &self.skirmish {
+            for (idx, inf) in director.infantry.iter().enumerate() {
+                if !inf.snap.alive {
                     continue;
                 }
-                let min = inf.position + Vec3::new(-0.42, 0.0, -0.42);
-                let max = inf.position + Vec3::new(0.42, 1.80, 0.42);
+                let min = inf.snap.position + Vec3::new(-0.42, 0.0, -0.42);
+                let max = inf.snap.position + Vec3::new(0.42, 1.80, 0.42);
                 if let Some(toi) = ray_aabb_toi(origin, dir, min, max, best_dist) {
                     best_dist = toi;
                     best_hit = Some(CombatHitTarget::Infantry(idx));
@@ -2895,29 +2898,10 @@ impl HeadlessSimulation {
                 self.damage_frame_limb(frame_id, socket, damage);
                 true
             }
-            Some(CombatHitTarget::Infantry(idx)) => {
-                if let Some(dir) = &mut self.skirmish
-                    && let Some(inf) = dir.infantry.get_mut(idx)
-                    && inf.alive
-                {
-                    inf.health = (inf.health - damage).max(0.0);
-                    if inf.health <= 0.0 {
-                        inf.alive = false;
-                        inf.respawn_timer = 6.0;
-                        match inf.faction {
-                            Faction::ContinentalMilitia => {
-                                dir.militia_tickets = (dir.militia_tickets - 1.0).max(0.0);
-                            }
-                            Faction::OrbitalCrown => {
-                                dir.crown_tickets = (dir.crown_tickets - 1.0).max(0.0);
-                            }
-                        }
-                    }
-                    true
-                } else {
-                    false
-                }
-            }
+            Some(CombatHitTarget::Infantry(idx)) => self
+                .skirmish
+                .as_mut()
+                .is_some_and(|director| director.damage_infantry(idx, damage)),
             None => false,
         }
     }

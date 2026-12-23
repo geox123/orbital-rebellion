@@ -11,8 +11,13 @@ pub const PILOT_RESPAWN_DURATION_SEC: f32 = 4.0;
 pub const INFANTRY_MAX_HEALTH: f32 = 55.0;
 pub const INFANTRY_MOVE_SPEED: f32 = 5.4;
 pub const INFANTRY_FIRE_RANGE: f32 = 42.0;
+pub const INFANTRY_RESPAWN_SEC: f32 = 6.0;
+pub const INFANTRY_TICKET_COST: f32 = 1.0;
+pub const FRAME_TICKET_COST: f32 = 5.0;
 pub const TICKET_BLEED_PER_EXCESS_ZONE_PER_SEC: f32 = 4.5;
 pub const ZONE_CAPTURE_RATE_PER_SEC: f32 = 0.24;
+pub const BOT_FRAME_REPATH_SEC: f32 = 0.5;
+pub const BOT_FRAME_FIRE_INTERVAL_SEC: f32 = 1.4;
 
 /// Configuration for a combined-arms Sector skirmish match.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,17 +67,30 @@ pub struct InfantryBotSnapshot {
     pub respawn_timer: f32,
 }
 
-/// Spawn record for an AI-controlled hero Tactical Frame managed by `SectorDirector`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BotFrameOrder {
+pub(crate) struct InfantryRuntime {
+    pub snap: InfantryBotSnapshot,
+    pub home: Vec3,
+    pub fire_cooldown: f32,
+}
+
+/// Runtime AI state for an active hero Tactical Frame managed by `SectorDirector`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BotFrameState {
     pub frame_id: u32,
     pub faction: Faction,
     pub kind: FrameModelKind,
-    pub home_pos: Vec3,
-    pub home_yaw: f32,
     pub objective: CapturePointId,
     pub fire_cooldown: f32,
-    pub respawn_timer: f32,
+    pub path: Vec<Vec3>,
+    pub path_timer: f32,
+}
+
+/// Tracer emitted by a lightweight Infantry bot shot.
+#[derive(Clone, Copy, Debug)]
+pub struct InfantryTracer {
+    pub start: Vec3,
+    pub end: Vec3,
+    pub faction: Faction,
 }
 
 /// Respawn location selectable from the overhead tactical command map.
@@ -150,10 +168,8 @@ pub(crate) struct SectorDirector {
     pub crown_tickets: f32,
     pub outcome: MatchOutcome,
     pub zones: Vec<CaptureZoneState>,
-    pub infantry: Vec<InfantryBotSnapshot>,
-    pub infantry_homes: Vec<Vec3>,
-    pub infantry_fire_cd: Vec<f32>,
-    pub bot_frames: Vec<BotFrameOrder>,
+    pub infantry: Vec<InfantryRuntime>,
+    pub bot_frames: Vec<BotFrameState>,
     pub pilot_health: f32,
     pub pilot_downed: bool,
     pub pilot_respawn_timer: f32,
@@ -180,29 +196,25 @@ impl SectorDirector {
             .collect();
 
         let mut infantry = Vec::new();
-        let mut infantry_homes = Vec::new();
-        let mut infantry_fire_cd = Vec::new();
         let mut next_inf_id = 1u32;
         for sp in &scene.unit_spawners {
             if matches!(sp.unit, SpawnerUnitKind::Infantry) {
-                let objective = match (next_inf_id as usize) % 3 {
-                    0 => CapturePointId::A,
-                    1 => CapturePointId::B,
-                    _ => CapturePointId::C,
-                };
-                infantry.push(InfantryBotSnapshot {
-                    id: next_inf_id,
-                    faction: sp.faction,
-                    position: sp.position,
-                    yaw: sp.yaw,
-                    health: INFANTRY_MAX_HEALTH,
-                    max_health: INFANTRY_MAX_HEALTH,
-                    alive: true,
-                    objective,
-                    respawn_timer: 0.0,
+                let objective = CapturePointId::ALL[(next_inf_id as usize) % CapturePointId::ALL.len()];
+                infantry.push(InfantryRuntime {
+                    snap: InfantryBotSnapshot {
+                        id: next_inf_id,
+                        faction: sp.faction,
+                        position: sp.position,
+                        yaw: sp.yaw,
+                        health: INFANTRY_MAX_HEALTH,
+                        max_health: INFANTRY_MAX_HEALTH,
+                        alive: true,
+                        objective,
+                        respawn_timer: 0.0,
+                    },
+                    home: sp.position,
+                    fire_cooldown: 0.4 + (next_inf_id % 7) as f32 * 0.12,
                 });
-                infantry_homes.push(sp.position);
-                infantry_fire_cd.push(0.4 + (next_inf_id % 7) as f32 * 0.12);
                 next_inf_id += 1;
             }
         }
@@ -214,8 +226,6 @@ impl SectorDirector {
             outcome: MatchOutcome::InProgress,
             zones,
             infantry,
-            infantry_homes,
-            infantry_fire_cd,
             bot_frames: Vec::new(),
             pilot_health: PILOT_MAX_HEALTH,
             pilot_downed: false,
@@ -232,6 +242,38 @@ impl SectorDirector {
         self.zones.iter().find(|z| z.id == id).map(|z| z.position)
     }
 
+    pub fn deduct_tickets(&mut self, faction: Faction, amount: f32) {
+        if self.outcome != MatchOutcome::InProgress {
+            return;
+        }
+        let loss = amount.max(0.0);
+        match faction {
+            Faction::ContinentalMilitia => {
+                self.militia_tickets = (self.militia_tickets - loss).max(0.0);
+            }
+            Faction::OrbitalCrown => {
+                self.crown_tickets = (self.crown_tickets - loss).max(0.0);
+            }
+        }
+    }
+
+    pub fn damage_infantry(&mut self, idx: usize, damage: f32) -> bool {
+        let Some(bot) = self.infantry.get_mut(idx) else {
+            return false;
+        };
+        if !bot.snap.alive {
+            return false;
+        }
+        bot.snap.health = (bot.snap.health - damage.max(0.0)).max(0.0);
+        if bot.snap.health <= 0.0 {
+            bot.snap.alive = false;
+            bot.snap.respawn_timer = INFANTRY_RESPAWN_SEC;
+            let faction = bot.snap.faction;
+            self.deduct_tickets(faction, INFANTRY_TICKET_COST);
+        }
+        true
+    }
+
     pub fn resolve_respawn_position(&self) -> (RespawnSectorChoice, Vec3) {
         if let RespawnSectorChoice::Zone(id) = self.selected_respawn
             && let Some(zone) = self.zones.iter().find(|z| z.id == id)
@@ -245,13 +287,17 @@ impl SectorDirector {
         (RespawnSectorChoice::HomeBase, self.home_spawn)
     }
 
-    pub fn snapshot(&self, abandoned_chassis_ids: Vec<u32>) -> SkirmishSnapshot {
+    pub fn snapshot(
+        &self,
+        active_hero_frames: usize,
+        abandoned_chassis_ids: Vec<u32>,
+    ) -> SkirmishSnapshot {
         SkirmishSnapshot {
             militia_tickets: self.militia_tickets,
             crown_tickets: self.crown_tickets,
             outcome: self.outcome,
             zones: self.zones.clone(),
-            infantry: self.infantry.clone(),
+            infantry: self.infantry.iter().map(|i| i.snap.clone()).collect(),
             pilot_faction: self.config.pilot_faction,
             pilot_health: self.pilot_health,
             pilot_downed: self.pilot_downed,
@@ -259,7 +305,7 @@ impl SectorDirector {
             selected_respawn: self.selected_respawn,
             ordered_objective: self.ordered_objective,
             combat_intensity: self.combat_intensity,
-            active_hero_frames: self.bot_frames.len(),
+            active_hero_frames,
             abandoned_chassis_ids,
         }
     }
@@ -282,17 +328,15 @@ impl SectorDirector {
             let mut militia_weight = 0.0_f32;
             let mut crown_weight = 0.0_f32;
 
-            if !self.pilot_downed
-                && horiz_dist(pilot_pos, zone.position) <= zone.radius
-            {
+            if !self.pilot_downed && horiz_dist(pilot_pos, zone.position) <= zone.radius {
                 match self.config.pilot_faction {
                     Faction::ContinentalMilitia => militia_weight += 1.5,
                     Faction::OrbitalCrown => crown_weight += 1.5,
                 }
             }
             for inf in &self.infantry {
-                if inf.alive && horiz_dist(inf.position, zone.position) <= zone.radius {
-                    match inf.faction {
+                if inf.snap.alive && horiz_dist(inf.snap.position, zone.position) <= zone.radius {
+                    match inf.snap.faction {
                         Faction::ContinentalMilitia => militia_weight += 0.35,
                         Faction::OrbitalCrown => crown_weight += 0.35,
                     }
@@ -339,12 +383,16 @@ impl SectorDirector {
 
         if militia_zones > crown_zones {
             let diff = (militia_zones - crown_zones) as f32;
-            self.crown_tickets =
-                (self.crown_tickets - diff * self.config.ticket_bleed_per_sec * dt).max(0.0);
+            self.deduct_tickets(
+                Faction::OrbitalCrown,
+                diff * self.config.ticket_bleed_per_sec * dt,
+            );
         } else if crown_zones > militia_zones {
             let diff = (crown_zones - militia_zones) as f32;
-            self.militia_tickets =
-                (self.militia_tickets - diff * self.config.ticket_bleed_per_sec * dt).max(0.0);
+            self.deduct_tickets(
+                Faction::ContinentalMilitia,
+                diff * self.config.ticket_bleed_per_sec * dt,
+            );
         }
 
         let target_intensity = (0.18 + contested_count as f32 * 0.30).clamp(0.15, 1.0);
@@ -367,95 +415,91 @@ impl SectorDirector {
         }
     }
 
-    pub fn step_infantry(&mut self, dt: f32) -> Vec<(Vec3, Vec3, Faction)> {
+    pub fn step_infantry(&mut self, dt: f32) -> (Vec<InfantryTracer>, Vec<usize>) {
         self.ai_tick_counter += 1;
         let mut tracers = Vec::new();
+        let mut moved_indices = Vec::new();
         let count = self.infantry.len();
         let zone_positions: Vec<(CapturePointId, Vec3)> =
             self.zones.iter().map(|z| (z.id, z.position)).collect();
 
-        // Snapshot alive positions for cheap skirmish targeting (avoid quadratic clone churn).
         let alive_snap: Vec<(u32, Faction, Vec3)> = self
             .infantry
             .iter()
-            .filter(|i| i.alive)
-            .map(|i| (i.id, i.faction, i.position))
+            .filter(|i| i.snap.alive)
+            .map(|i| (i.snap.id, i.snap.faction, i.snap.position))
             .collect();
 
         let mut pending_damage: Vec<(usize, f32)> = Vec::new();
 
         for idx in 0..count {
-            if !self.infantry[idx].alive {
-                self.infantry[idx].respawn_timer = (self.infantry[idx].respawn_timer - dt).max(0.0);
-                if self.infantry[idx].respawn_timer == 0.0 && self.outcome == MatchOutcome::InProgress
+            if !self.infantry[idx].snap.alive {
+                self.infantry[idx].snap.respawn_timer =
+                    (self.infantry[idx].snap.respawn_timer - dt).max(0.0);
+                if self.infantry[idx].snap.respawn_timer == 0.0
+                    && self.outcome == MatchOutcome::InProgress
                 {
-                    self.infantry[idx].alive = true;
-                    self.infantry[idx].health = INFANTRY_MAX_HEALTH;
-                    self.infantry[idx].position = self.infantry_homes[idx];
+                    self.infantry[idx].snap.alive = true;
+                    self.infantry[idx].snap.health = INFANTRY_MAX_HEALTH;
+                    self.infantry[idx].snap.position = self.infantry[idx].home;
+                    moved_indices.push(idx);
                 }
                 continue;
             }
 
-            let obj = self.infantry[idx].objective;
-            if let Some(&(_, goal)) = zone_positions.iter().find(|(id, _)| *id == obj) {
-                let to_goal = Vec3::new(
-                    goal.x - self.infantry[idx].position.x,
-                    0.0,
-                    goal.z - self.infantry[idx].position.z,
-                );
-                let dist = to_goal.length();
-                if dist > 4.5 {
-                    let dir = to_goal / dist;
-                    self.infantry[idx].position += dir * INFANTRY_MOVE_SPEED * dt;
-                    self.infantry[idx].yaw = (-dir.x).atan2(-dir.z);
+            if self.outcome == MatchOutcome::InProgress {
+                let obj = self.infantry[idx].snap.objective;
+                if let Some(&(_, goal)) = zone_positions.iter().find(|(id, _)| *id == obj) {
+                    let to_goal = Vec3::new(
+                        goal.x - self.infantry[idx].snap.position.x,
+                        0.0,
+                        goal.z - self.infantry[idx].snap.position.z,
+                    );
+                    let dist = to_goal.length();
+                    if dist > 4.5 {
+                        let dir_to_goal = to_goal / dist;
+                        self.infantry[idx].snap.position += dir_to_goal * INFANTRY_MOVE_SPEED * dt;
+                        self.infantry[idx].snap.yaw = (-dir_to_goal.x).atan2(-dir_to_goal.z);
+                        moved_indices.push(idx);
+                    }
                 }
             }
 
-            // Throttled Infantry firing ticks (every 3 ticks staggered by index).
-            self.infantry_fire_cd[idx] = (self.infantry_fire_cd[idx] - dt).max(0.0);
-            if self.infantry_fire_cd[idx] <= 0.0
+            self.infantry[idx].fire_cooldown = (self.infantry[idx].fire_cooldown - dt).max(0.0);
+            if self.infantry[idx].fire_cooldown <= 0.0
                 && (self.ai_tick_counter + idx as u64).is_multiple_of(3)
                 && self.outcome == MatchOutcome::InProgress
             {
-                let my_pos = self.infantry[idx].position;
-                let my_faction = self.infantry[idx].faction;
+                let my_pos = self.infantry[idx].snap.position;
+                let my_faction = self.infantry[idx].snap.faction;
                 if let Some(&(target_id, _, target_pos)) = alive_snap
                     .iter()
-                    .filter(|(_, f, p)| *f != my_faction && horiz_dist(my_pos, *p) <= INFANTRY_FIRE_RANGE)
+                    .filter(|(_, f, p)| {
+                        *f != my_faction && horiz_dist(my_pos, *p) <= INFANTRY_FIRE_RANGE
+                    })
                     .min_by(|a, b| {
                         (a.2 - my_pos)
                             .length_squared()
                             .total_cmp(&(b.2 - my_pos).length_squared())
                     })
                 {
-                    self.infantry_fire_cd[idx] = 0.85;
-                    if let Some(t_idx) = self.infantry.iter().position(|i| i.id == target_id) {
+                    self.infantry[idx].fire_cooldown = 0.85;
+                    if let Some(t_idx) = self.infantry.iter().position(|i| i.snap.id == target_id) {
                         pending_damage.push((t_idx, 9.0));
                     }
-                    tracers.push((my_pos + Vec3::Y * 1.25, target_pos + Vec3::Y * 1.15, my_faction));
+                    tracers.push(InfantryTracer {
+                        start: my_pos + Vec3::Y * 1.25,
+                        end: target_pos + Vec3::Y * 1.15,
+                        faction: my_faction,
+                    });
                 }
             }
         }
 
         for (t_idx, dmg) in pending_damage {
-            if !self.infantry[t_idx].alive {
-                continue;
-            }
-            self.infantry[t_idx].health = (self.infantry[t_idx].health - dmg).max(0.0);
-            if self.infantry[t_idx].health <= 0.0 {
-                self.infantry[t_idx].alive = false;
-                self.infantry[t_idx].respawn_timer = 6.0;
-                match self.infantry[t_idx].faction {
-                    Faction::ContinentalMilitia => {
-                        self.militia_tickets = (self.militia_tickets - 1.0).max(0.0);
-                    }
-                    Faction::OrbitalCrown => {
-                        self.crown_tickets = (self.crown_tickets - 1.0).max(0.0);
-                    }
-                }
-            }
+            self.damage_infantry(t_idx, dmg);
         }
-        tracers
+        (tracers, moved_indices)
     }
 }
 

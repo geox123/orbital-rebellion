@@ -366,28 +366,31 @@ fn visit_node(
         .as_ref()
         .and_then(|v| v.get("capture_zone"))
         .and_then(Value::as_str)
-        && let Some(id) = CapturePointId::from_tag(zone_tag)
     {
-        let (_scale, _rot, translation) = world.to_scale_rotation_translation();
-        let title = extras
-            .as_ref()
-            .and_then(|v| v.get("title"))
-            .and_then(Value::as_str)
-            .unwrap_or(zone_tag)
-            .to_string();
-        let radius = extras
-            .as_ref()
-            .and_then(|v| v.get("radius"))
-            .and_then(Value::as_f64)
-            .map(|r| r as f32)
-            .unwrap_or(18.0)
-            .max(4.0);
-        out.capture_zones.push(CaptureZoneSpawn {
-            id,
-            title,
-            position: translation,
-            radius,
-        });
+        if let Some(id) = CapturePointId::from_tag(zone_tag) {
+            let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+            let title = extras
+                .as_ref()
+                .and_then(|v| v.get("title"))
+                .and_then(Value::as_str)
+                .unwrap_or(zone_tag)
+                .to_string();
+            let radius = extras
+                .as_ref()
+                .and_then(|v| v.get("radius"))
+                .and_then(Value::as_f64)
+                .map(|r| r as f32)
+                .unwrap_or(18.0)
+                .max(4.0);
+            out.capture_zones.push(CaptureZoneSpawn {
+                id,
+                title,
+                position: translation,
+                radius,
+            });
+        } else {
+            eprintln!("[scene] unknown capture_zone tag {zone_tag:?} on node {node_name:?}");
+        }
     }
 
     if let Some(spawner_tag) = extras
@@ -418,6 +421,8 @@ fn visit_node(
                     yaw,
                 });
             }
+        } else {
+            eprintln!("[scene] unknown team tag {team_tag:?} on node {node_name:?}");
         }
     }
 
