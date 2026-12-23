@@ -2,6 +2,7 @@ mod audio;
 mod combat_visuals;
 mod frame_visuals;
 mod hangar_ui;
+mod menu_ui;
 mod net_steam;
 mod renderer;
 mod story_ui;
@@ -10,7 +11,7 @@ mod watcher;
 
 use std::collections::HashSet;
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +22,10 @@ use combat_visuals::{
 };
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
+use menu_ui::{
+    AppScreen, MultiplayerModalAction, PauseAction, StorySaveSummary, TitleAction,
+    barn_hangar_orbit_camera,
+};
 use net_steam::{SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, BarnHangarProfile, CameraMode, ChassisPowerState,
@@ -73,13 +78,29 @@ struct AssetPaths {
     royal_dragoon_model: PathBuf,
 }
 
+const ASSET_SENTINEL: &str = "assets/scenes/colonial_courtyard.glb";
+
+fn resolve_asset_root(exe_dir: Option<&Path>, cwd: Option<&Path>, manifest_fallback: &Path) -> PathBuf {
+    if let Some(dir) = exe_dir
+        && dir.join(ASSET_SENTINEL).exists()
+    {
+        return dir.to_path_buf();
+    }
+    if let Some(dir) = cwd
+        && dir.join(ASSET_SENTINEL).exists()
+    {
+        return dir.to_path_buf();
+    }
+    manifest_fallback.to_path_buf()
+}
+
 impl AssetPaths {
     fn resolve() -> Self {
-        let root = if PathBuf::from("assets/scenes/colonial_courtyard.glb").exists() {
-            PathBuf::from(".")
-        } else {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
-        };
+        let exe_dir = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let manifest_fallback = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let root = resolve_asset_root(exe_dir.as_deref(), Some(Path::new(".")), &manifest_fallback);
         Self {
             sky_shader: root.join("assets/shaders/sky_crown.wgsl"),
             toon_shader: root.join("assets/shaders/toon_outline.wgsl"),
@@ -127,6 +148,48 @@ impl AssetPaths {
 fn apply_active_loadout(sim: &mut HeadlessSimulation, profile: &BarnHangarProfile) {
     if let Some(first_id) = sim.frames().first().map(|f| f.id) {
         let _ = sim.apply_chassis_loadout(first_id, &profile.active_loadout);
+    }
+}
+
+fn load_story_save_summary(path: &Path) -> Option<StorySaveSummary> {
+    if !path.exists() {
+        return None;
+    }
+    let camp = StoryCampaignState::load_ron(path).ok()?;
+    Some(StorySaveSummary {
+        stage: camp.stage,
+        bond_level: camp.knox_bond_level,
+    })
+}
+
+fn sanitize_multiplayer_hangar_profile(
+    profile: &mut BarnHangarProfile,
+    variants: &FrameVariantCatalog,
+) {
+    if profile.active_loadout.base_kind == FrameModelKind::Prototype {
+        eprintln!(
+            "[hangar] clamping Story-exclusive Prototype Frame to Minuteman in Multiplayer profile"
+        );
+        profile.active_loadout =
+            orbital_rebellion_engine::ChassisLoadout::standard(FrameModelKind::Minuteman, variants);
+    }
+}
+
+fn initial_room_code(
+    net_runtime: Option<&GameNetRuntime>,
+    net_mode: Option<&NetLaunchMode>,
+) -> Option<String> {
+    if let Some(rt) = net_runtime {
+        match rt {
+            GameNetRuntime::UdpHost(h) => return Some(h.local_addr().to_string()),
+            GameNetRuntime::SteamHost(h) => return Some(h.host_steam_id().to_string()),
+            GameNetRuntime::UdpClient(_) | GameNetRuntime::SteamClient(_) => {}
+        }
+    }
+    match net_mode? {
+        NetLaunchMode::UdpJoin(addr) => Some(addr.clone()),
+        NetLaunchMode::SteamJoin(id) => Some(id.to_string()),
+        NetLaunchMode::UdpHost(_) | NetLaunchMode::SteamHost => None,
     }
 }
 
@@ -380,9 +443,13 @@ struct AppState {
     net_order_zone_queued: Option<orbital_rebellion_engine::CapturePointId>,
     hangar_profile: BarnHangarProfile,
     hangar_ui_open: bool,
+    foundry_return_to_title: bool,
     current_sector: ActiveSector,
     game_mode: GameMode,
     story_campaign: Option<StoryCampaignState>,
+    story_save_summary: Option<StorySaveSummary>,
+    screen: AppScreen,
+    room_code: Option<String>,
     overdrive_queued: bool,
     finale_subtitle: Option<String>,
 }
@@ -393,6 +460,7 @@ struct App {
     smoke_test_frames: Option<u64>,
     net_mode: Option<NetLaunchMode>,
     game_mode: GameMode,
+    initial_screen: AppScreen,
     state: Option<AppState>,
     init_error: Option<String>,
 }
@@ -404,6 +472,7 @@ impl App {
         smoke_test_frames: Option<u64>,
         net_mode: Option<NetLaunchMode>,
         game_mode: GameMode,
+        initial_screen: AppScreen,
     ) -> Self {
         Self {
             paths,
@@ -411,6 +480,7 @@ impl App {
             smoke_test_frames,
             net_mode,
             game_mode,
+            initial_screen,
             state: None,
             init_error: None,
         }
@@ -422,11 +492,15 @@ impl ApplicationHandler for App {
         if self.state.is_some() || self.init_error.is_some() {
             return;
         }
-        let title = match self.sector {
-            ActiveSector::Courtyard => "Orbital Rebellion — Colonial Courtyard Slice",
-            ActiveSector::ConcordValley => "Orbital Rebellion — Concord Valley Skirmish (24v24)",
-            ActiveSector::BarnHangar => "Orbital Rebellion — Barn Hangar Foundry Refit",
-            ActiveSector::CoastalStarFort => "Orbital Rebellion — Coastal Star-Fort Climax",
+        let title = if self.initial_screen == AppScreen::TitleMenu {
+            "Orbital Rebellion"
+        } else {
+            match self.sector {
+                ActiveSector::Courtyard => "Orbital Rebellion — Colonial Courtyard Slice",
+                ActiveSector::ConcordValley => "Orbital Rebellion — Concord Valley Skirmish (24v24)",
+                ActiveSector::BarnHangar => "Orbital Rebellion — Barn Hangar Foundry Refit",
+                ActiveSector::CoastalStarFort => "Orbital Rebellion — Coastal Star-Fort Climax",
+            }
         };
         let attrs = Window::default_attributes()
             .with_title(title)
@@ -559,10 +633,12 @@ impl ApplicationHandler for App {
         } else {
             None
         };
-        let hangar_profile = BarnHangarProfile::load_ron(&self.paths.hangar_save_file)
+        let mut hangar_profile = BarnHangarProfile::load_ron(&self.paths.hangar_save_file)
             .unwrap_or_else(|_| {
                 BarnHangarProfile::starter(FrameModelKind::Minuteman, sim.frame_variants())
             });
+        sanitize_multiplayer_hangar_profile(&mut hangar_profile, sim.frame_variants());
+        let story_save_summary = load_story_save_summary(&self.paths.story_save_file);
         if story_campaign.is_none() {
             apply_active_loadout(&mut sim, &hangar_profile);
         }
@@ -599,6 +675,7 @@ impl ApplicationHandler for App {
             Some(mode) => init_net_runtime(mode, &scene, &sim, nav_maps_for_net, knox_barks_for_net),
             None => (None, None),
         };
+        let room_code = initial_room_code(net_runtime.as_ref(), self.net_mode.as_ref());
         let startup_toast = startup_toast_msg.map(|m| (m, Instant::now()));
 
         self.state = Some(AppState {
@@ -647,10 +724,15 @@ impl ApplicationHandler for App {
             net_runtime,
             net_order_zone_queued: None,
             hangar_profile,
-            hangar_ui_open: self.sector == ActiveSector::BarnHangar,
+            hangar_ui_open: self.initial_screen == AppScreen::Playing
+                && self.sector == ActiveSector::BarnHangar,
+            foundry_return_to_title: false,
             current_sector: self.sector,
             game_mode: self.game_mode,
             story_campaign,
+            story_save_summary,
+            screen: self.initial_screen,
+            room_code,
             overdrive_queued: false,
             finale_subtitle: None,
         });
@@ -683,12 +765,22 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 if btn_state == ElementState::Pressed {
+                    let story_failed = state.story_campaign.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.status,
+                            orbital_rebellion_engine::StoryMissionStatus::MissionFailed { .. }
+                        )
+                    });
                     if self.smoke_test_frames.is_none()
+                        && state.screen == AppScreen::Playing
                         && !state.cursor_captured
                         && !state.tactical_map_open
+                        && !state.hangar_ui_open
+                        && !story_failed
+                        && !state.egui_ctx.is_pointer_over_egui()
                     {
                         set_cursor_capture(&state.window, &mut state.cursor_captured, true);
-                    } else if state.cursor_captured {
+                    } else if state.cursor_captured && state.screen == AppScreen::Playing {
                         state.fire_held = true;
                     }
                 } else {
@@ -715,10 +807,52 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
-                            if code == KeyCode::Escape {
-                                state.tactical_map_open = false;
-                                set_cursor_capture(&state.window, &mut state.cursor_captured, false);
-                                state.fire_held = false;
+                            if code == KeyCode::Escape && !event.repeat {
+                                match state.screen {
+                                    AppScreen::Playing => {
+                                        if state.tactical_map_open {
+                                            state.tactical_map_open = false;
+                                        } else if state.hangar_ui_open {
+                                            state.hangar_ui_open = false;
+                                            if state.foundry_return_to_title {
+                                                state.foundry_return_to_title = false;
+                                                state.screen = AppScreen::TitleMenu;
+                                            }
+                                        } else {
+                                            state.screen = AppScreen::Paused;
+                                            set_cursor_capture(
+                                                &state.window,
+                                                &mut state.cursor_captured,
+                                                false,
+                                            );
+                                            state.keys.clear();
+                                            state.fire_held = false;
+                                            state.rmb_held = false;
+                                        }
+                                    }
+                                    AppScreen::Paused => {
+                                        state.screen = AppScreen::Playing;
+                                    }
+                                    AppScreen::MultiplayerModal => {
+                                        state.screen = AppScreen::TitleMenu;
+                                    }
+                                    AppScreen::TitleMenu => {}
+                                }
+                            } else if code == KeyCode::F5 && !event.repeat {
+                                let all = ChangedAssets {
+                                    sky_shader: true,
+                                    toon_shader: true,
+                                    cockpit_shader: true,
+                                    pilot_tuning: true,
+                                    frame_tuning: true,
+                                    frame_variants: true,
+                                    weapons_tuning: true,
+                                    knox_barks: true,
+                                    courtyard_scene: true,
+                                };
+                                apply_reloads(state, &self.paths, all);
+                            } else if state.screen != AppScreen::Playing {
+                                // Ignore gameplay hotkeys outside active play.
                             } else if (code == KeyCode::Tab || code == KeyCode::KeyM)
                                 && !event.repeat
                                 && state.sim.skirmish_snapshot().is_some()
@@ -798,21 +932,10 @@ impl ApplicationHandler for App {
                                     set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                                     state.fire_held = false;
                                 }
-                            } else if code == KeyCode::F5 && !event.repeat {
-                                let all = ChangedAssets {
-                                    sky_shader: true,
-                                    toon_shader: true,
-                                    cockpit_shader: true,
-                                    pilot_tuning: true,
-                                    frame_tuning: true,
-                                    frame_variants: true,
-                                    weapons_tuning: true,
-                                    knox_barks: true,
-                                    courtyard_scene: true,
-                                };
-                                apply_reloads(state, &self.paths, all);
                             }
-                            state.keys.insert(code);
+                            if state.screen == AppScreen::Playing {
+                                state.keys.insert(code);
+                            }
                         }
                         ElementState::Released => {
                             state.keys.remove(&code);
@@ -856,8 +979,13 @@ impl ApplicationHandler for App {
                         state.prev_frames = snap_sim.frames();
                         state.prev_frame_combats = snap_sim.frame_combat_snapshots();
                     }
-                    let input = build_pilot_input(state);
-                    if is_net_client {
+                    let in_active_play = state.screen == AppScreen::Playing;
+                    let input = if in_active_play {
+                        build_pilot_input(state)
+                    } else {
+                        PilotInput::default()
+                    };
+                    if is_net_client && in_active_play {
                         let s = state.sim.snapshot();
                         let sens = state.sim.tuning().mouse_sensitivity;
                         let yaw = s.yaw - input.look_delta_x * sens;
@@ -875,7 +1003,7 @@ impl ApplicationHandler for App {
                             orbital_rebellion_engine::StoryMissionStatus::MissionFailed { .. }
                         )
                     });
-                    if !is_net_client && !is_net_host && !story_failed {
+                    if in_active_play && !is_net_client && !is_net_host && !story_failed {
                         state.sim.step(input, FIXED_DT);
                     }
                     for ev in state.sim.drain_events() {
@@ -1172,32 +1300,42 @@ impl ApplicationHandler for App {
                     }
                 };
 
-                let cam_key = (curr.active_frame_id, curr.camera_mode);
-                if cam_key != state.last_cam_key {
-                    state.last_cam_key = cam_key;
-                    state.cam_blend = Some((state.last_rendered_cam, 0.0));
-                }
-                let (camera, blend_t) = if let Some((from, mut elapsed)) = state.cam_blend {
-                    elapsed += dt;
-                    let t = (elapsed / CAMERA_BLEND_SEC).clamp(0.0, 1.0);
-                    let s = t * t * (3.0 - 2.0 * t);
-                    if t >= 1.0 {
-                        state.cam_blend = None;
-                        (target_camera, 1.0)
-                    } else {
-                        state.cam_blend = Some((from, elapsed));
-                        (
-                            CameraView {
-                                eye: from.eye.lerp(target_camera.eye, s),
-                                yaw: lerp_angle(from.yaw, target_camera.yaw, s),
-                                pitch: from.pitch + (target_camera.pitch - from.pitch) * s,
-                                roll: from.roll + (target_camera.roll - from.roll) * s,
-                            },
-                            t,
-                        )
-                    }
+                let in_menu_backdrop =
+                    matches!(state.screen, AppScreen::TitleMenu | AppScreen::MultiplayerModal);
+                let time_sec = state.start_time.elapsed().as_secs_f32();
+                let (camera, blend_t) = if in_menu_backdrop
+                    && state.current_sector == ActiveSector::BarnHangar
+                {
+                    state.cam_blend = None;
+                    (barn_hangar_orbit_camera(time_sec), 1.0)
                 } else {
-                    (target_camera, 1.0)
+                    let cam_key = (curr.active_frame_id, curr.camera_mode);
+                    if cam_key != state.last_cam_key {
+                        state.last_cam_key = cam_key;
+                        state.cam_blend = Some((state.last_rendered_cam, 0.0));
+                    }
+                    if let Some((from, mut elapsed)) = state.cam_blend {
+                        elapsed += dt;
+                        let t = (elapsed / CAMERA_BLEND_SEC).clamp(0.0, 1.0);
+                        let s = t * t * (3.0 - 2.0 * t);
+                        if t >= 1.0 {
+                            state.cam_blend = None;
+                            (target_camera, 1.0)
+                        } else {
+                            state.cam_blend = Some((from, elapsed));
+                            (
+                                CameraView {
+                                    eye: from.eye.lerp(target_camera.eye, s),
+                                    yaw: lerp_angle(from.yaw, target_camera.yaw, s),
+                                    pitch: from.pitch + (target_camera.pitch - from.pitch) * s,
+                                    roll: from.roll + (target_camera.roll - from.roll) * s,
+                                },
+                                t,
+                            )
+                        }
+                    } else {
+                        (target_camera, 1.0)
+                    }
                 };
                 state.last_rendered_cam = camera;
 
@@ -1267,7 +1405,6 @@ impl ApplicationHandler for App {
                 };
 
                 let weapon_spec = active_sim.weapon_spec(curr.weapon.kind).clone();
-                let time_sec = state.start_time.elapsed().as_secs_f32();
                 let move_speed =
                     (curr.velocity.x * curr.velocity.x + curr.velocity.z * curr.velocity.z).sqrt();
                 let dummies = active_sim.dummies();
@@ -1283,7 +1420,7 @@ impl ApplicationHandler for App {
                     move_speed,
                     grounded: curr.grounded,
                     time_sec,
-                    hide_viewmodel: curr.active_frame_id.is_some(),
+                    hide_viewmodel: curr.active_frame_id.is_some() || in_menu_backdrop,
                 };
                 build_combat_visuals(
                     &mut state.dynamic_meshes,
@@ -1411,9 +1548,23 @@ impl ApplicationHandler for App {
                 let mut new_pip_focus = state.pip_focus;
                 let mut hangar_res = hangar_ui::HangarUiResult::default();
                 let mut story_res = story_ui::StoryUiResult::default();
+                let mut title_action = TitleAction::None;
+                let mut mp_modal_action = MultiplayerModalAction::None;
+                let mut pause_action = PauseAction::None;
                 let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
+                    match state.screen {
+                        AppScreen::TitleMenu => {
+                            title_action = menu_ui::draw_title_menu(
+                                ui.ctx(),
+                                state.story_save_summary,
+                            );
+                        }
+                        AppScreen::MultiplayerModal => {
+                            mp_modal_action = menu_ui::draw_multiplayer_modal(ui.ctx());
+                        }
+                        AppScreen::Playing | AppScreen::Paused => {
                     let params = HudParams {
                         snap: curr,
                         weapon_spec: &weapon_spec,
@@ -1597,7 +1748,158 @@ impl ApplicationHandler for App {
                                     });
                             });
                     }
+                    if state.screen == AppScreen::Paused {
+                        pause_action = menu_ui::draw_pause_menu(
+                            ui.ctx(),
+                            state.room_code.as_deref(),
+                        );
+                    }
+                        }
+                    }
                 });
+                match title_action {
+                    TitleAction::None => {}
+                    TitleAction::ContinueStory => {
+                        match StoryCampaignState::load_ron(&self.paths.story_save_file) {
+                            Ok(camp) => {
+                                state.story_save_summary = Some(StorySaveSummary {
+                                    stage: camp.stage,
+                                    bond_level: camp.knox_bond_level,
+                                });
+                                let target_sector = camp.stage.sector();
+                                let is_interlude = camp.stage.is_hangar_interlude();
+                                state.game_mode = GameMode::SoloStory;
+                                state.story_campaign = Some(camp);
+                                state.foundry_return_to_title = false;
+                                state.tactical_map_open = false;
+                                let next_sec = target_sector.map_or(ActiveSector::BarnHangar, |s| {
+                                    deployment_to_active_sector(s)
+                                });
+                                if let Err(err) =
+                                    load_sector_into_state(state, &self.paths, next_sec)
+                                {
+                                    state.toast =
+                                        Some((format!("RESUME FAILED: {err}"), Instant::now()));
+                                } else {
+                                    state.hangar_ui_open = is_interlude;
+                                    state.screen = AppScreen::Playing;
+                                }
+                            }
+                            Err(err) => {
+                                state.toast =
+                                    Some((format!("LOAD CAMPAIGN FAILED: {err}"), Instant::now()));
+                            }
+                        }
+                    }
+                    TitleAction::NewStoryCampaign => {
+                        let camp = StoryCampaignState::new(state.sim.frame_variants());
+                        let _ = camp.save_ron(&self.paths.story_save_file);
+                        state.story_save_summary = Some(StorySaveSummary {
+                            stage: camp.stage,
+                            bond_level: camp.knox_bond_level,
+                        });
+                        state.game_mode = GameMode::SoloStory;
+                        state.story_campaign = Some(camp);
+                        state.foundry_return_to_title = false;
+                        state.tactical_map_open = false;
+                        state.hangar_ui_open = false;
+                        if let Err(err) =
+                            deploy_sector_from_hangar(state, &self.paths, DeploymentSector::Courtyard)
+                        {
+                            state.toast = Some((format!("START FAILED: {err}"), Instant::now()));
+                        } else {
+                            state.screen = AppScreen::Playing;
+                        }
+                    }
+                    TitleAction::OpenMultiplayerModal => {
+                        state.screen = AppScreen::MultiplayerModal;
+                    }
+                    TitleAction::OpenBarnHangarFoundry => {
+                        state.story_campaign = None;
+                        state.game_mode = GameMode::MultiplayerSkirmish;
+                        state.tactical_map_open = false;
+                        state.hangar_ui_open = true;
+                        state.foundry_return_to_title = true;
+                        if state.current_sector != ActiveSector::BarnHangar {
+                            if let Err(err) = load_sector_into_state(
+                                state,
+                                &self.paths,
+                                ActiveSector::BarnHangar,
+                            ) {
+                                state.toast =
+                                    Some((format!("HANGAR LOAD FAILED: {err}"), Instant::now()));
+                            }
+                        } else {
+                            apply_active_loadout(&mut state.sim, &state.hangar_profile);
+                            state.sim.set_story_irreplaceable_frame(None);
+                        }
+                        state.screen = AppScreen::Playing;
+                    }
+                    TitleAction::PracticeSector(sec) => {
+                        state.story_campaign = None;
+                        state.game_mode = GameMode::MultiplayerSkirmish;
+                        state.tactical_map_open = false;
+                        state.hangar_ui_open = false;
+                        state.foundry_return_to_title = false;
+                        if let Err(err) = deploy_sector_from_hangar(state, &self.paths, sec) {
+                            state.toast = Some((format!("DEPLOY FAILED: {err}"), Instant::now()));
+                        } else {
+                            state.screen = AppScreen::Playing;
+                        }
+                    }
+                    TitleAction::Quit => {
+                        if let Some(rt) = &mut state.net_runtime {
+                            rt.shutdown_host("host quit game");
+                        }
+                        event_loop.exit();
+                        return;
+                    }
+                }
+                if mp_modal_action == MultiplayerModalAction::Back {
+                    state.screen = AppScreen::TitleMenu;
+                }
+                match pause_action {
+                    PauseAction::None => {}
+                    PauseAction::Resume => {
+                        state.screen = AppScreen::Playing;
+                    }
+                    PauseAction::CopyRoomCode(code) => {
+                        state.egui_ctx.copy_text(code);
+                        state.toast = Some(("ROOM CODE COPIED".to_string(), Instant::now()));
+                    }
+                    PauseAction::ReturnToTitle => {
+                        if let Some(rt) = &mut state.net_runtime {
+                            rt.shutdown_host("host returned to title");
+                        }
+                        state.net_runtime = None;
+                        state.room_code = None;
+                        state.story_campaign = None;
+                        state.game_mode = GameMode::MultiplayerSkirmish;
+                        state.tactical_map_open = false;
+                        state.hangar_ui_open = false;
+                        state.foundry_return_to_title = false;
+                        state.story_save_summary =
+                            load_story_save_summary(&self.paths.story_save_file);
+                        set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                        state.keys.clear();
+                        state.fire_held = false;
+                        state.rmb_held = false;
+                        if let Err(err) =
+                            load_sector_into_state(state, &self.paths, ActiveSector::BarnHangar)
+                        {
+                            state.toast =
+                                Some((format!("TITLE LOAD FAILED: {err}"), Instant::now()));
+                        }
+                        state.screen = AppScreen::TitleMenu;
+                    }
+                    PauseAction::Quit => {
+                        if let Some(rt) = &mut state.net_runtime {
+                            rt.shutdown_host("host quit game");
+                        }
+                        event_loop.exit();
+                        return;
+                    }
+                }
                 if story_res.open_hangar {
                     state.hangar_ui_open = true;
                     set_cursor_capture(&state.window, &mut state.cursor_captured, false);
@@ -1638,13 +1940,25 @@ impl ApplicationHandler for App {
                 }
                 if hangar_res.close_requested {
                     state.hangar_ui_open = false;
+                    if state.foundry_return_to_title {
+                        state.foundry_return_to_title = false;
+                        state.screen = AppScreen::TitleMenu;
+                    }
                 }
                 if let Some(deploy) = hangar_res.deploy_sector {
-                    let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                    if let Some(ref mut camp) = state.story_campaign {
+                        camp.hangar_profile.selected_sector = deploy;
+                        let _ = camp.save_ron(&self.paths.story_save_file);
+                    } else {
+                        state.hangar_profile.selected_sector = deploy;
+                        let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                    }
                     if let Err(err) = deploy_sector_from_hangar(state, &self.paths, deploy) {
                         state.toast = Some((format!("DEPLOY FAILED: {err}"), Instant::now()));
                     } else {
                         state.hangar_ui_open = false;
+                        state.foundry_return_to_title = false;
+                        state.screen = AppScreen::Playing;
                         state.toast = Some((
                             format!("DEPLOYED TO {}", deploy.display_name()),
                             Instant::now(),
@@ -2605,16 +2919,27 @@ fn configure_sector_mode(sim: &mut HeadlessSimulation, sector: ActiveSector, sce
     }
 }
 
+fn deployment_to_active_sector(target: DeploymentSector) -> ActiveSector {
+    match target {
+        DeploymentSector::Courtyard => ActiveSector::Courtyard,
+        DeploymentSector::ConcordValley => ActiveSector::ConcordValley,
+        DeploymentSector::CoastalStarFort => ActiveSector::CoastalStarFort,
+    }
+}
+
 fn deploy_sector_from_hangar(
     state: &mut AppState,
     paths: &AssetPaths,
     target: DeploymentSector,
 ) -> Result<(), String> {
-    let next_sector = match target {
-        DeploymentSector::Courtyard => ActiveSector::Courtyard,
-        DeploymentSector::ConcordValley => ActiveSector::ConcordValley,
-        DeploymentSector::CoastalStarFort => ActiveSector::CoastalStarFort,
-    };
+    load_sector_into_state(state, paths, deployment_to_active_sector(target))
+}
+
+fn load_sector_into_state(
+    state: &mut AppState,
+    paths: &AssetPaths,
+    next_sector: ActiveSector,
+) -> Result<(), String> {
     let (scene_path, nav_paths) = paths.sector_paths(next_sector);
     let scene = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
     let mut sim = HeadlessSimulation::with_all_catalogs(
@@ -2629,7 +2954,6 @@ fn deploy_sector_from_hangar(
     {
         sim.set_nav_maps(nav);
     }
-    configure_sector_mode(&mut sim, next_sector, &scene);
     let active_profile = state
         .story_campaign
         .as_ref()
@@ -2638,6 +2962,7 @@ fn deploy_sector_from_hangar(
     if state.story_campaign.is_some() {
         sim.set_story_irreplaceable_frame(sim.frames().first().map(|f| f.id));
     }
+    configure_sector_mode(&mut sim, next_sector, &scene);
     if let Some(ref mut camp) = state.story_campaign {
         camp.hangar_profile.clear_sector_harvest_log();
     } else {
@@ -2647,21 +2972,47 @@ fn deploy_sector_from_hangar(
     state.prev_snap = sim.snapshot();
     state.prev_frames = sim.frames();
     state.prev_frame_combats = sim.frame_combat_snapshots();
+    state.last_cam_key = (state.prev_snap.active_frame_id, state.prev_snap.camera_mode);
+    state.cam_blend = None;
+    state.active_bark = None;
+    state.finale_subtitle = None;
     state.sim = sim;
     state.current_sector = next_sector;
     state.net_runtime = None;
+    state.room_code = None;
     Ok(())
 }
 
-fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMode) {
+fn parse_cli_args() -> (
+    ActiveSector,
+    Option<u64>,
+    Option<NetLaunchMode>,
+    GameMode,
+    AppScreen,
+) {
+    parse_cli_args_from(env::args().skip(1))
+}
+
+fn parse_cli_args_from<I>(args: I) -> (
+    ActiveSector,
+    Option<u64>,
+    Option<NetLaunchMode>,
+    GameMode,
+    AppScreen,
+)
+where
+    I: IntoIterator<Item = String>,
+{
     let mut sector: Option<ActiveSector> = None;
     let mut smoke_test_frames = None;
     let mut net_mode = None;
     let mut game_mode = GameMode::MultiplayerSkirmish;
-    let mut args = env::args().skip(1);
+    let mut has_gameplay_override = false;
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--mode" => {
+                has_gameplay_override = true;
                 if let Some(val) = args.next()
                     && val == "story"
                 {
@@ -2674,6 +3025,7 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMo
                 }
             }
             "--sector" => {
+                has_gameplay_override = true;
                 if let Some(val) = args.next() {
                     sector = Some(match val.as_str() {
                         "concord_valley" | "concord" => ActiveSector::ConcordValley,
@@ -2684,6 +3036,7 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMo
                 }
             }
             "--net-host" => {
+                has_gameplay_override = true;
                 if let Some(val) = args.next()
                     && let Ok(port) = val.parse::<u16>()
                 {
@@ -2691,14 +3044,17 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMo
                 }
             }
             "--net-join" => {
+                has_gameplay_override = true;
                 if let Some(val) = args.next() {
                     net_mode = Some(NetLaunchMode::UdpJoin(val));
                 }
             }
             "--net-steam-host" => {
+                has_gameplay_override = true;
                 net_mode = Some(NetLaunchMode::SteamHost);
             }
             "--net-steam-join" => {
+                has_gameplay_override = true;
                 if let Some(val) = args.next()
                     && let Ok(steam_id) = val.parse::<u64>()
                 {
@@ -2708,17 +3064,32 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>, GameMo
             _ => {}
         }
     }
-    let resolved_sector = sector.unwrap_or_else(|| {
-        if net_mode.is_some() {
-            ActiveSector::ConcordValley
-        } else {
-            ActiveSector::Courtyard
-        }
-    });
-    (resolved_sector, smoke_test_frames, net_mode, game_mode)
+    let initial_screen = if has_gameplay_override {
+        AppScreen::Playing
+    } else {
+        AppScreen::TitleMenu
+    };
+    let resolved_sector = if has_gameplay_override {
+        sector.unwrap_or_else(|| {
+            if net_mode.is_some() {
+                ActiveSector::ConcordValley
+            } else {
+                ActiveSector::Courtyard
+            }
+        })
+    } else {
+        ActiveSector::BarnHangar
+    };
+    (
+        resolved_sector,
+        smoke_test_frames,
+        net_mode,
+        game_mode,
+        initial_screen,
+    )
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum NetLaunchMode {
     UdpHost(u16),
     UdpJoin(String),
@@ -2727,16 +3098,104 @@ enum NetLaunchMode {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (sector, smoke_test_frames, net_mode, game_mode) = parse_cli_args();
+    let (sector, smoke_test_frames, net_mode, game_mode, initial_screen) = parse_cli_args();
     let paths = AssetPaths::resolve();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = App::new(paths, sector, smoke_test_frames, net_mode, game_mode);
+    let mut app = App::new(
+        paths,
+        sector,
+        smoke_test_frames,
+        net_mode,
+        game_mode,
+        initial_screen,
+    );
     event_loop.run_app(&mut app)?;
 
     if let Some(err) = app.init_error {
         return Err(err.into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = env::temp_dir().join(format!("orbital_rebellion_{name}_{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn touch_sentinel(root: &Path) {
+        let sentinel = root.join(ASSET_SENTINEL);
+        fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+        fs::write(sentinel, b"glb").unwrap();
+    }
+
+    #[test]
+    fn resolve_asset_root_prefers_exe_dir_then_cwd_then_fallback() {
+        let exe = unique_temp_dir("exe_root");
+        let cwd = unique_temp_dir("cwd_root");
+        let fallback = unique_temp_dir("fallback_root");
+
+        // Neither exe nor cwd has sentinel -> fallback.
+        assert_eq!(
+            resolve_asset_root(Some(&exe), Some(&cwd), &fallback),
+            fallback
+        );
+
+        // CWD has sentinel -> cwd wins over fallback.
+        touch_sentinel(&cwd);
+        assert_eq!(resolve_asset_root(Some(&exe), Some(&cwd), &fallback), cwd);
+
+        // Exe dir has sentinel -> exe wins over cwd and fallback.
+        touch_sentinel(&exe);
+        assert_eq!(resolve_asset_root(Some(&exe), Some(&cwd), &fallback), exe);
+
+        let _ = fs::remove_dir_all(&exe);
+        let _ = fs::remove_dir_all(&cwd);
+        let _ = fs::remove_dir_all(&fallback);
+    }
+
+    #[test]
+    fn parse_cli_args_defaults_to_title_menu_on_barn_hangar_and_preserves_overrides() {
+        let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+        let (sec, smoke, net, mode, screen) = parse_cli_args_from(args(&[]));
+        assert_eq!(sec, ActiveSector::BarnHangar);
+        assert_eq!(smoke, None);
+        assert_eq!(net, None);
+        assert_eq!(mode, GameMode::MultiplayerSkirmish);
+        assert_eq!(screen, AppScreen::TitleMenu);
+
+        let (sec, smoke, _, _, screen) = parse_cli_args_from(args(&["--smoke-test-frames", "5"]));
+        assert_eq!(sec, ActiveSector::BarnHangar);
+        assert_eq!(smoke, Some(5));
+        assert_eq!(screen, AppScreen::TitleMenu);
+
+        let (sec, _, _, mode, screen) = parse_cli_args_from(args(&["--sector", "courtyard"]));
+        assert_eq!(sec, ActiveSector::Courtyard);
+        assert_eq!(mode, GameMode::MultiplayerSkirmish);
+        assert_eq!(screen, AppScreen::Playing);
+
+        let (sec, _, _, mode, screen) =
+            parse_cli_args_from(args(&["--mode", "story", "--sector", "star_fort"]));
+        assert_eq!(sec, ActiveSector::CoastalStarFort);
+        assert_eq!(mode, GameMode::SoloStory);
+        assert_eq!(screen, AppScreen::Playing);
+
+        let (sec, _, net, _, screen) = parse_cli_args_from(args(&["--net-host", "27015"]));
+        assert_eq!(sec, ActiveSector::ConcordValley);
+        assert_eq!(net, Some(NetLaunchMode::UdpHost(27015)));
+        assert_eq!(screen, AppScreen::Playing);
+    }
 }

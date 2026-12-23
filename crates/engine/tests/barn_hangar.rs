@@ -150,3 +150,31 @@ fn salvage_harvest_is_idempotent_persists_across_ron_restart_and_deploys_into_se
     assert_eq!(combat.limb(LimbSocket::RightArm).origin_kind, FrameModelKind::Arbalest);
     assert_eq!(combat.primary_weapon, Some(FrameWeaponKind::ArbalestLinearCannon));
 }
+
+#[test]
+fn saves_lazily_create_nested_dir_and_multiplayer_roster_excludes_prototype() {
+    let variants =
+        FrameVariantCatalog::load_ron(repo_path("assets/tuning/frame_variants.ron")).unwrap();
+    for kind in FrameModelKind::ROSTER_ALL {
+        assert_ne!(kind, FrameModelKind::Prototype);
+        let profile = BarnHangarProfile::starter(kind, &variants);
+        assert_ne!(profile.active_loadout.base_kind, FrameModelKind::Prototype);
+        assert_eq!(profile.active_loadout.base_kind, kind);
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("orbital_rebellion_lazy_saves_{nanos}"));
+    let nested_file = root.join("saves").join("barn_hangar_profile.ron");
+    assert!(!root.exists());
+
+    let profile = BarnHangarProfile::starter(FrameModelKind::Minuteman, &variants);
+    profile.save_ron(&nested_file).expect("save creates missing saves dir");
+    let reloaded = BarnHangarProfile::load_ron(&nested_file).expect("reload saved profile");
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert_eq!(reloaded.active_loadout.base_kind, FrameModelKind::Minuteman);
+    assert_eq!(reloaded.salvage_scrap, profile.salvage_scrap);
+}

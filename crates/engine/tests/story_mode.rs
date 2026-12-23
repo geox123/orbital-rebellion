@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use glam::Vec3;
 use orbital_rebellion_engine::{
-    ArmSide, ChassisPowerState, FIXED_DT, FrameEvent, FrameModelKind, FrameTuning,
-    FrameVariantCatalog, HeadlessSimulation, KnoxEvent, LanternCoreId, LimbSocket, PilotInput,
-    PilotTuning, ReactorOverdriveState, SectorScene, StoryCampaignState, StoryEvent,
-    StoryMissionStatus, StoryStage, WeaponCatalog,
+    ArmSide, BarnHangarProfile, ChassisPowerState, DeploymentSector, FIXED_DT, FrameEvent,
+    FrameModelKind, FrameTuning, FrameVariantCatalog, HeadlessSimulation, KnoxEvent,
+    LanternCoreId, LimbSocket, PilotInput, PilotTuning, ReactorKind, ReactorOverdriveState,
+    SectorScene, StoryCampaignState, StoryEvent, StoryMissionStatus, StoryStage, WeaponCatalog,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -187,4 +187,77 @@ fn destroying_irreplaceable_prototype_blocks_auto_recall_and_emits_mission_faile
         e,
         StoryEvent::MissionFailed { frame_id, .. } if *frame_id == p_id
     )));
+}
+
+#[test]
+fn story_campaign_resumes_at_saved_sector_and_isolates_prototype_from_multiplayer_profile() {
+    let (_, variants) = build_sim();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("orbital_rebellion_story_isolation_{nanos}"));
+    let saves = root.join("saves");
+    let story_path = saves.join("story_campaign.ron");
+    let mp_path = saves.join("barn_hangar_profile.ron");
+
+    let mut mp_profile = BarnHangarProfile::starter(FrameModelKind::Minuteman, &variants);
+    mp_profile.salvage_scrap = 75;
+    mp_profile.selected_sector = DeploymentSector::Courtyard;
+    mp_profile.save_ron(&mp_path).unwrap();
+
+    let mut story = StoryCampaignState::new(&variants);
+    story.hangar_profile.salvage_scrap = 310;
+    story
+        .hangar_profile
+        .set_reactor(ReactorKind::OverclockedFoundryCore);
+    // Advance to InterludeHangar1 -> Mission2ConcordDefense -> InterludeHangar2 -> Mission3CoastalStarFort.
+    story.advance_stage();
+    assert!(story.stage.is_hangar_interlude());
+    assert_eq!(story.stage.sector(), None);
+
+    story.advance_stage();
+    assert_eq!(story.stage, StoryStage::Mission2ConcordDefense);
+    story.hangar_profile.selected_sector = DeploymentSector::ConcordValley;
+    story.save_ron(&story_path).unwrap();
+
+    let loaded_m2 = StoryCampaignState::load_ron(&story_path).unwrap();
+    assert_eq!(loaded_m2.stage.sector(), Some(DeploymentSector::ConcordValley));
+    assert_eq!(
+        loaded_m2.hangar_profile.active_loadout.base_kind,
+        FrameModelKind::Prototype
+    );
+    assert_eq!(
+        loaded_m2.hangar_profile.active_loadout.reactor,
+        ReactorKind::OverclockedFoundryCore
+    );
+    assert_eq!(loaded_m2.hangar_profile.salvage_scrap, 310);
+
+    story.advance_stage();
+    story.advance_stage();
+    assert_eq!(story.stage, StoryStage::Mission3CoastalStarFort);
+    story.hangar_profile.selected_sector = DeploymentSector::CoastalStarFort;
+    story.save_ron(&story_path).unwrap();
+
+    let loaded_m3 = StoryCampaignState::load_ron(&story_path).unwrap();
+    assert_eq!(
+        loaded_m3.stage.sector(),
+        Some(DeploymentSector::CoastalStarFort)
+    );
+    assert_eq!(
+        loaded_m3.hangar_profile.active_loadout.base_kind,
+        FrameModelKind::Prototype
+    );
+
+    // Multiplayer profile must remain completely untouched and free of Prototype.
+    let loaded_mp = BarnHangarProfile::load_ron(&mp_path).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(loaded_mp.active_loadout.base_kind, FrameModelKind::Minuteman);
+    assert_ne!(loaded_mp.active_loadout.base_kind, FrameModelKind::Prototype);
+    assert_eq!(loaded_mp.salvage_scrap, 75);
+    assert_eq!(loaded_mp.selected_sector, DeploymentSector::Courtyard);
+    assert_eq!(
+        loaded_mp.active_loadout.reactor,
+        ReactorKind::MilitiaFoundryDynamo
+    );
 }
