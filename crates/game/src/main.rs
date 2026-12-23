@@ -774,8 +774,13 @@ impl ApplicationHandler for App {
                             } else if code == KeyCode::F2 && !event.repeat {
                                 state.hangar_ui_open = !state.hangar_ui_open;
                                 if state.hangar_ui_open {
-                                    state.hangar_profile.harvest_combat_salvage(&state.sim);
-                                    let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                                    if let Some(ref mut camp) = state.story_campaign {
+                                        camp.hangar_profile.harvest_combat_salvage(&state.sim);
+                                        let _ = camp.save_ron(&self.paths.story_save_file);
+                                    } else {
+                                        state.hangar_profile.harvest_combat_salvage(&state.sim);
+                                        let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                                    }
                                     set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                                     state.fire_held = false;
                                 }
@@ -850,7 +855,13 @@ impl ApplicationHandler for App {
                         rt.step(net_input, FIXED_DT);
                         state.net_order_zone_queued = None;
                     }
-                    if !is_net_client && !is_net_host {
+                    let story_failed = state.story_campaign.as_ref().is_some_and(|c| {
+                        matches!(
+                            c.status,
+                            orbital_rebellion_engine::StoryMissionStatus::MissionFailed { .. }
+                        )
+                    });
+                    if !is_net_client && !is_net_host && !story_failed {
                         state.sim.step(input, FIXED_DT);
                     }
                     for ev in state.sim.drain_events() {
@@ -914,8 +925,10 @@ impl ApplicationHandler for App {
                                 ));
                             }
                             FrameEvent::OverdriveActivated { .. } => {
+                                let spd_pct = ((orbital_rebellion_engine::ReactorOverdriveState::SPEED_MULT - 1.0) * 100.0).round();
+                                let rof_pct = ((orbital_rebellion_engine::ReactorOverdriveState::FIRE_RATE_MULT - 1.0) * 100.0).round();
                                 state.toast = Some((
-                                    "REACTOR OVERDRIVE ENGAGED — +35% SPEED / +40% ROF".to_string(),
+                                    format!("REACTOR OVERDRIVE ENGAGED — +{spd_pct:.0}% SPEED / +{rof_pct:.0}% ROF"),
                                     Instant::now(),
                                 ));
                             }
@@ -1457,10 +1470,19 @@ impl ApplicationHandler for App {
                                 );
                             });
                     }
+                    if let Some(af) = active_frame
+                        && af.kind == FrameModelKind::Prototype
+                    {
+                        story_ui::draw_overdrive_gauge(ui.ctx(), af.overdrive);
+                    }
                     if state.hangar_ui_open {
+                        let profile = match state.story_campaign.as_mut() {
+                            Some(camp) => &mut camp.hangar_profile,
+                            None => &mut state.hangar_profile,
+                        };
                         hangar_res = hangar_ui::draw_barn_hangar_ui(
                             ui.ctx(),
-                            &mut state.hangar_profile,
+                            profile,
                             state.sim.frame_variants(),
                             state.sim.frame_tuning(),
                         );
@@ -1519,8 +1541,13 @@ impl ApplicationHandler for App {
                 {
                     let _ = camp.advance_stage();
                     let _ = camp.save_ron(&self.paths.story_save_file);
-                    if let Some(sec) = camp.stage.sector() {
-                        let _ = deploy_sector_from_hangar(state, &self.paths, sec);
+                    if camp.stage.is_hangar_interlude() {
+                        state.hangar_ui_open = true;
+                        set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                    } else if let Some(sec) = camp.stage.sector()
+                        && let Err(err) = deploy_sector_from_hangar(state, &self.paths, sec)
+                    {
+                        state.toast = Some((format!("DEPLOY FAILED: {err}"), Instant::now()));
                     }
                 }
                 if story_res.retry_checkpoint
@@ -1529,14 +1556,19 @@ impl ApplicationHandler for App {
                     camp.retry_from_checkpoint();
                     let _ = camp.save_ron(&self.paths.story_save_file);
                     let sec = camp.stage.sector().unwrap_or(DeploymentSector::Courtyard);
-                    let _ = deploy_sector_from_hangar(state, &self.paths, sec);
-                    if let Some(first_id) = state.sim.frames().first().map(|f| f.id) {
-                        state.sim.set_story_irreplaceable_frame(Some(first_id));
+                    if let Err(err) = deploy_sector_from_hangar(state, &self.paths, sec) {
+                        state.toast = Some((format!("RETRY FAILED: {err}"), Instant::now()));
                     }
                 }
                 if hangar_res.loadout_changed {
-                    let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
-                    apply_active_loadout(&mut state.sim, &state.hangar_profile);
+                    let profile = if let Some(ref camp) = state.story_campaign {
+                        let _ = camp.save_ron(&self.paths.story_save_file);
+                        &camp.hangar_profile
+                    } else {
+                        let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                        &state.hangar_profile
+                    };
+                    apply_active_loadout(&mut state.sim, profile);
                 }
                 if hangar_res.close_requested {
                     state.hangar_ui_open = false;
@@ -2512,8 +2544,19 @@ fn deploy_sector_from_hangar(
     if next_sector == ActiveSector::ConcordValley {
         sim.enable_skirmish(&scene, SkirmishConfig::default());
     }
-    apply_active_loadout(&mut sim, &state.hangar_profile);
-    state.hangar_profile.clear_sector_harvest_log();
+    let active_profile = state
+        .story_campaign
+        .as_ref()
+        .map_or(&state.hangar_profile, |c| &c.hangar_profile);
+    apply_active_loadout(&mut sim, active_profile);
+    if state.story_campaign.is_some() {
+        sim.set_story_irreplaceable_frame(sim.frames().first().map(|f| f.id));
+    }
+    if let Some(ref mut camp) = state.story_campaign {
+        camp.hangar_profile.clear_sector_harvest_log();
+    } else {
+        state.hangar_profile.clear_sector_harvest_log();
+    }
     state.renderer.upload_scene(&scene);
     state.prev_snap = sim.snapshot();
     state.prev_frames = sim.frames();

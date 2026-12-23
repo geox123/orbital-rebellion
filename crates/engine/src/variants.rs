@@ -183,11 +183,11 @@ impl FrameVariantCatalog {
     pub fn story_prototype() -> FrameVariantSpec {
         FrameVariantSpec {
             kind: FrameModelKind::Prototype,
-            display_name: "LIBERTY PROTOTYPE XF-01".to_string(),
+            display_name: FrameModelKind::Prototype.display_name().to_string(),
             faction: Faction::ContinentalMilitia,
             role: FrameRole::Assault,
             generation_label: "GEN-III FOUNDERS PROTOTYPE".to_string(),
-            max_core_armor: 440.0,
+            max_core_armor: 640.0,
             head_durability: 115.0,
             arm_durability: 155.0,
             pauldron_durability: 120.0,

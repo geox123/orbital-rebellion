@@ -357,14 +357,18 @@ impl BarnHangarProfile {
         true
     }
 
+    pub fn restore_socket_durability(&mut self) {
+        for s in &mut self.active_loadout.sockets {
+            s.durability = s.max_durability;
+        }
+    }
+
     pub fn repair_chassis(&mut self) -> bool {
         if self.salvage_scrap < REPAIR_SCRAP_COST {
             return false;
         }
         self.salvage_scrap -= REPAIR_SCRAP_COST;
-        for s in &mut self.active_loadout.sockets {
-            s.durability = s.max_durability;
-        }
+        self.restore_socket_durability();
         true
     }
 
@@ -416,20 +420,30 @@ impl BarnHangarProfile {
     }
 
     pub fn save_ron(&self, path: impl AsRef<Path>) -> Result<(), EngineError> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| io_err(parent, source))?;
-        }
-        let body = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|e| EngineError::Ron(e.to_string()))?;
-        fs::write(path, body).map_err(|source| io_err(path, source))
+        save_ron_file(self, path)
     }
 
     pub fn load_ron(path: impl AsRef<Path>) -> Result<Self, EngineError> {
-        let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|source| io_err(path, source))?;
-        ron::from_str(&text).map_err(|e| EngineError::Ron(e.to_string()))
+        load_ron_file(path)
     }
+}
+
+pub(crate) fn save_ron_file<T: Serialize>(value: &T, path: impl AsRef<Path>) -> Result<(), EngineError> {
+    let path = path.as_ref();
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|source| io_err(parent, source))?;
+    }
+    let body = ron::ser::to_string_pretty(value, ron::ser::PrettyConfig::default())
+        .map_err(|e| EngineError::Ron(e.to_string()))?;
+    fs::write(path, body).map_err(|source| io_err(path, source))
+}
+
+pub(crate) fn load_ron_file<T: for<'de> Deserialize<'de>>(
+    path: impl AsRef<Path>,
+) -> Result<T, EngineError> {
+    let path = path.as_ref();
+    let text = fs::read_to_string(path).map_err(|source| io_err(path, source))?;
+    ron::from_str(&text).map_err(|e| EngineError::Ron(e.to_string()))
 }

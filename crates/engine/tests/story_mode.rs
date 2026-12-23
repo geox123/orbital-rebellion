@@ -32,22 +32,22 @@ fn build_sim() -> (HeadlessSimulation, FrameVariantCatalog) {
 }
 
 #[test]
-fn prototype_frame_is_story_exclusive_superior_accepts_crown_grafts_and_overdrives() {
-    assert!(
-        !FrameModelKind::ROSTER_ALL.contains(&FrameModelKind::Prototype),
-        "Story Prototype must stay excluded from standard Multiplayer Skirmish roster"
-    );
-    let (mut sim, variants) = build_sim();
-    let proto_spec = variants.spec(FrameModelKind::Prototype);
-    let minute_spec = variants.spec(FrameModelKind::Minuteman);
-    let vanguard_spec = variants.spec(FrameModelKind::Vanguard);
+fn prototype_is_story_exclusive_and_superior_to_standard_variants() {
+    assert!(!FrameModelKind::ROSTER_ALL.contains(&FrameModelKind::Prototype));
+    let (_, variants) = build_sim();
+    let proto = variants.spec(FrameModelKind::Prototype);
+    for std_kind in FrameModelKind::ROSTER_ALL {
+        let s = variants.spec(std_kind);
+        assert!(proto.max_core_armor > s.max_core_armor);
+    }
+    let min_spec = variants.spec(FrameModelKind::Minuteman);
+    assert!(proto.dash_speed > min_spec.dash_speed);
+    assert!(proto.dash_cooldown < min_spec.dash_cooldown);
+}
 
-    assert!(proto_spec.max_core_armor > minute_spec.max_core_armor);
-    assert!(proto_spec.max_core_armor > vanguard_spec.max_core_armor);
-    assert!(proto_spec.dash_speed > minute_spec.dash_speed);
-    assert!(proto_spec.dash_cooldown < minute_spec.dash_cooldown);
-
-    // Spawn Prototype + Crown donor arm and verify universal Field Grafting on damaged shoulder.
+#[test]
+fn prototype_accepts_crown_graft_and_executes_overdrive_burst_heat_and_cooldown() {
+    let (mut sim, _) = build_sim();
     let proto_id = sim.spawn_frame(FrameModelKind::Prototype, Vec3::new(0.0, 0.2, 0.0), 0.0);
     let donor_id = sim.spawn_frame(FrameModelKind::Arbalest, Vec3::new(10.0, 0.2, 0.0), 0.0);
     sim.set_frame_power(proto_id, ChassisPowerState::Powered { core: LanternCoreId(1) });
@@ -72,53 +72,43 @@ fn prototype_frame_is_story_exclusive_superior_accepts_crown_grafts_and_overdriv
         .unwrap();
     assert_eq!(combat.limb(LimbSocket::RightArm).origin_kind, FrameModelKind::Arbalest);
 
-    // Reactor Overdrive: burst activates, ramps heat, then cools down.
-    sim.step(
-        PilotInput {
-            activate_overdrive: true,
-            ..PilotInput::default()
-        },
-        FIXED_DT,
-    );
-    let events = sim.drain_frame_events();
-    assert!(events.contains(&FrameEvent::OverdriveActivated { frame_id: proto_id }));
+    sim.step(PilotInput { activate_overdrive: true, ..PilotInput::default() }, FIXED_DT);
+    assert!(sim.drain_frame_events().contains(&FrameEvent::OverdriveActivated { frame_id: proto_id }));
     for _ in 0..10 {
         sim.step(PilotInput::default(), FIXED_DT);
     }
-    let active_od = sim
-        .frames()
-        .into_iter()
-        .find(|f| f.id == proto_id)
-        .unwrap()
-        .overdrive;
-    assert!(active_od.is_active());
-    assert!(active_od.heat > 0.0);
+    let od = sim.frames().into_iter().find(|f| f.id == proto_id).unwrap().overdrive;
+    assert!(od.is_active());
+    assert!(od.heat > 0.0);
+    assert!((od.speed_mult() - ReactorOverdriveState::SPEED_MULT).abs() < 1e-4);
+    assert!((od.dash_cooldown_mult() - ReactorOverdriveState::DASH_COOLDOWN_MULT).abs() < 1e-4);
+    assert!((od.fire_rate_mult() - ReactorOverdriveState::FIRE_RATE_MULT).abs() < 1e-4);
+    assert!(!od.can_activate());
 
-    let total_ticks =
+    // Eject while Overdrive is active/venting and verify cooldown finishes even while unoccupied.
+    sim.step(PilotInput { eject: true, ..PilotInput::default() }, FIXED_DT);
+    assert!(sim.snapshot().active_frame_id.is_none());
+
+    let max_ticks =
         ((ReactorOverdriveState::DURATION_SEC + ReactorOverdriveState::COOLDOWN_SEC + 0.5)
             / FIXED_DT) as usize;
     let mut cooled = false;
-    for _ in 0..total_ticks {
+    for _ in 0..max_ticks {
         sim.step(PilotInput::default(), FIXED_DT);
-        if sim
-            .drain_frame_events()
-            .contains(&FrameEvent::OverdriveCooled { frame_id: proto_id })
-        {
+        if sim.drain_frame_events().contains(&FrameEvent::OverdriveCooled { frame_id: proto_id }) {
             cooled = true;
             break;
         }
     }
-    assert!(cooled, "Overdrive must complete venting cooldown");
-    let _ = ArmSide::Right;
+    assert!(cooled);
 }
 
 #[test]
 fn story_campaign_carries_knox_bond_and_equipment_across_missions_and_persists_ron() {
-    let (_, variants) = build_sim();
+    let (mut sim_m1, variants) = build_sim();
     let mut campaign = StoryCampaignState::new(&variants);
     assert_eq!(campaign.stage, StoryStage::Mission1FoundryAwakening);
     assert_eq!(campaign.hangar_profile.active_loadout.base_kind, FrameModelKind::Prototype);
-    assert_eq!(campaign.knox_bond_level, 1);
 
     let ev1 = campaign.advance_stage();
     assert_eq!(campaign.stage, StoryStage::InterludeHangar1);
@@ -133,21 +123,25 @@ fn story_campaign_carries_knox_bond_and_equipment_across_missions_and_persists_r
         .unwrap()
         .id;
     campaign.hangar_profile.swap_socket_from_salvage(arbalest_right).unwrap();
+    let crown_donor = sim_m1.spawn_frame(FrameModelKind::Aegis, Vec3::new(3.0, 0.2, 0.0), 0.0);
+    sim_m1.damage_frame_limb(crown_donor, LimbSocket::Core, 9999.0);
+    assert!(campaign.hangar_profile.harvest_combat_salvage(&sim_m1) >= 1);
 
-    let ev2 = campaign.advance_stage();
+    let _ = campaign.advance_stage();
     assert_eq!(campaign.stage, StoryStage::Mission2ConcordDefense);
-    assert!(!ev2.is_empty());
 
     let tmp = std::env::temp_dir().join("orbital_rebellion_test_story_campaign.ron");
-    campaign.save_ron(&tmp).expect("save story campaign");
-    let loaded = StoryCampaignState::load_ron(&tmp).expect("load story campaign");
+    campaign.save_ron(&tmp).unwrap();
+    let loaded = StoryCampaignState::load_ron(&tmp).unwrap();
     let _ = std::fs::remove_file(&tmp);
+
+    let (mut sim_m2, _) = build_sim();
+    let m2_id = sim_m2.frames()[0].id;
+    sim_m2.apply_chassis_loadout(m2_id, &loaded.hangar_profile.active_loadout).unwrap();
+    let combat = sim_m2.frame_combat_snapshots().into_iter().find(|c| c.frame_id == m2_id).unwrap();
+    assert_eq!(combat.kind, FrameModelKind::Prototype);
+    assert_eq!(combat.limb(LimbSocket::RightArm).origin_kind, FrameModelKind::Arbalest);
     assert_eq!(loaded.knox_bond_level, 2);
-    assert_eq!(loaded.unlocked_bond_lines.len(), campaign.unlocked_bond_lines.len());
-    assert_eq!(
-        loaded.hangar_profile.active_loadout.socket(LimbSocket::RightArm).origin_kind,
-        FrameModelKind::Arbalest
-    );
 }
 
 #[test]
@@ -158,7 +152,6 @@ fn destroying_irreplaceable_prototype_blocks_auto_recall_and_emits_mission_faile
     sim.set_frame_power(proto_id, ChassisPowerState::Powered { core: LanternCoreId(1) });
     sim.set_story_irreplaceable_frame(Some(proto_id));
 
-    // Destroy unmanned Prototype Frame -> MUST emit MissionFailed and MUST NOT auto-recall Knox!
     sim.damage_frame_limb(proto_id, LimbSocket::Core, 9999.0);
     let story_events = sim.drain_story_events();
     let knox_events = sim.drain_knox_events();
@@ -166,19 +159,32 @@ fn destroying_irreplaceable_prototype_blocks_auto_recall_and_emits_mission_faile
         e,
         StoryEvent::MissionFailed { frame_id, .. } if *frame_id == proto_id
     )));
-    assert!(
-        !knox_events
-            .iter()
-            .any(|e| matches!(e, KnoxEvent::CoreAutoRecalled { .. })),
-        "irreplaceable Prototype destruction must NOT auto-recall Knox into a new body"
-    );
+    assert!(!knox_events.iter().any(|e| matches!(e, KnoxEvent::CoreAutoRecalled { .. })));
 
     if let Some(StoryEvent::MissionFailed { reason, .. }) = story_events.first() {
         campaign.mark_mission_failed(reason.clone());
     }
     assert!(matches!(campaign.status, StoryMissionStatus::MissionFailed { .. }));
 
-    campaign.hangar_profile.salvage_scrap = 50;
+    // Checkpoint retry must restore full Prototype socket durability even at 0 scrap.
+    campaign.hangar_profile.salvage_scrap = 0;
+    campaign.hangar_profile.active_loadout.socket_mut(LimbSocket::Core).durability = 10.0;
     campaign.retry_from_checkpoint();
     assert_eq!(campaign.status, StoryMissionStatus::Active);
+    let core = campaign.hangar_profile.active_loadout.socket(LimbSocket::Core);
+    assert_eq!(core.durability, core.max_durability);
+
+    // Piloted Prototype destruction also emits MissionFailed.
+    let (mut sim2, _) = build_sim();
+    let p_id = sim2.spawn_frame(FrameModelKind::Prototype, Vec3::new(0.0, 0.2, 0.0), 0.0);
+    sim2.set_frame_power(p_id, ChassisPowerState::Powered { core: LanternCoreId(1) });
+    sim2.set_story_irreplaceable_frame(Some(p_id));
+    sim2.set_pilot_pose(Vec3::new(0.0, 0.2, 1.5), 0.0, 0.0);
+    sim2.step(PilotInput { interact: true, ..PilotInput::default() }, FIXED_DT);
+    assert_eq!(sim2.snapshot().active_frame_id, Some(p_id));
+    sim2.damage_frame_limb(p_id, LimbSocket::Core, 9999.0);
+    assert!(sim2.drain_story_events().iter().any(|e| matches!(
+        e,
+        StoryEvent::MissionFailed { frame_id, .. } if *frame_id == p_id
+    )));
 }

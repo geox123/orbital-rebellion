@@ -22,8 +22,8 @@ pub use combat::{
 pub use frame::{
     ArmRigGeometry, BaseRigLineage, CameraMode, ChassisPowerState, Faction, FrameCameraSnapshot,
     FrameEvent, FrameModelKind, FramePartKind, FramePrototype, FrameRigParts, FrameRole,
-    FrameSnapshot, FrameTuning, LanternCoreId, MobilityMultipliers, ReactorOverdriveState,
-    RigJointPivots,
+    FrameSnapshot, FrameTuning, LanternCoreId, MobilityMultipliers, OverdriveTransition,
+    ReactorOverdriveState, RigJointPivots,
 };
 pub use frame_combat::{
     ActiveGraftSnapshot, ArmPoseSnapshot, ArmSide, DroppedFrameWeaponSnapshot, FrameCombatEvent,

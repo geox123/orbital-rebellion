@@ -1,11 +1,10 @@
-use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
 use crate::frame::FrameModelKind;
-use crate::hangar::{BarnHangarProfile, DeploymentSector};
+use crate::hangar::{BarnHangarProfile, DeploymentSector, load_ron_file, save_ron_file};
 use crate::variants::FrameVariantCatalog;
 
 /// Top-level play mode separating Solo Story Mode from Multiplayer Skirmish.
@@ -68,7 +67,6 @@ impl StoryStage {
 pub enum StoryMissionStatus {
     #[default]
     Active,
-    ObjectiveComplete,
     MissionFailed {
         reason: String,
     },
@@ -153,33 +151,14 @@ impl StoryCampaignState {
     pub fn retry_from_checkpoint(&mut self) {
         self.stage = self.checkpoint_stage;
         self.status = StoryMissionStatus::Active;
-        self.hangar_profile.repair_chassis();
+        self.hangar_profile.restore_socket_durability();
     }
 
     pub fn save_ron(&self, path: impl AsRef<Path>) -> Result<(), EngineError> {
-        let path = path.as_ref();
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|source| EngineError::Io {
-                path: parent.display().to_string(),
-                source,
-            })?;
-        }
-        let text = ron::ser::to_string_pretty(self, ron::ser::PrettyConfig::default())
-            .map_err(|e| EngineError::Ron(e.to_string()))?;
-        fs::write(path, text).map_err(|source| EngineError::Io {
-            path: path.display().to_string(),
-            source,
-        })
+        save_ron_file(self, path)
     }
 
     pub fn load_ron(path: impl AsRef<Path>) -> Result<Self, EngineError> {
-        let path = path.as_ref();
-        let text = fs::read_to_string(path).map_err(|source| EngineError::Io {
-            path: path.display().to_string(),
-            source,
-        })?;
-        ron::from_str(&text).map_err(|e| EngineError::Ron(e.to_string()))
+        load_ron_file(path)
     }
 }

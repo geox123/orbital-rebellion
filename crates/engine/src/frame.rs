@@ -554,6 +554,13 @@ pub struct ReactorOverdriveState {
     pub cooldown_remaining: f32,
 }
 
+/// Outcome of advancing `ReactorOverdriveState::tick`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverdriveTransition {
+    Activated,
+    Cooled,
+}
+
 impl ReactorOverdriveState {
     pub const DURATION_SEC: f32 = 4.5;
     pub const COOLDOWN_SEC: f32 = 6.0;
@@ -567,6 +574,48 @@ impl ReactorOverdriveState {
 
     pub fn can_activate(self) -> bool {
         self.active_remaining <= 0.0 && self.cooldown_remaining <= 0.0
+    }
+
+    pub fn speed_mult(self) -> f32 {
+        if self.is_active() { Self::SPEED_MULT } else { 1.0 }
+    }
+
+    pub fn dash_cooldown_mult(self) -> f32 {
+        if self.is_active() {
+            Self::DASH_COOLDOWN_MULT
+        } else {
+            1.0
+        }
+    }
+
+    pub fn fire_rate_mult(self) -> f32 {
+        if self.is_active() {
+            Self::FIRE_RATE_MULT
+        } else {
+            1.0
+        }
+    }
+
+    pub fn tick(&mut self, activate: bool, dt: f32) -> Option<OverdriveTransition> {
+        if activate && self.can_activate() {
+            self.active_remaining = Self::DURATION_SEC;
+            return Some(OverdriveTransition::Activated);
+        }
+        if self.active_remaining > 0.0 {
+            self.active_remaining = (self.active_remaining - dt).max(0.0);
+            self.heat = (self.heat + dt / Self::DURATION_SEC).min(1.0);
+            if self.active_remaining == 0.0 {
+                self.cooldown_remaining = Self::COOLDOWN_SEC;
+            }
+        } else if self.cooldown_remaining > 0.0 {
+            self.cooldown_remaining = (self.cooldown_remaining - dt).max(0.0);
+            self.heat = (self.heat - dt / Self::COOLDOWN_SEC).max(0.0);
+            if self.cooldown_remaining == 0.0 {
+                self.heat = 0.0;
+                return Some(OverdriveTransition::Cooled);
+            }
+        }
+        None
     }
 }
 
