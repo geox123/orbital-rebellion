@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use orbital_rebellion_engine::{
     ClientConnectionState, ClientSessionCore, HeadlessSimulation, HostSessionCore,
-    MAX_HUMAN_PLAYERS, NetInputFrame, RoomCode, SectorScene, SkirmishConfig,
+    MAX_HUMAN_PLAYERS, NetInputFrame, PlayerId, RoomCode, SectorScene, SkirmishConfig,
+    default_pilot_display_name,
 };
 use renet_steam::{AccessPermission, SteamClientTransport, SteamServerConfig, SteamServerTransport};
 use steamworks::{
@@ -31,11 +32,11 @@ pub struct SteamFriendEntry {
 /// unavailable, the offline notice is cached without tight per-frame retries.
 pub struct SharedSteamSession {
     app_id: u32,
+    _join_callback: Option<CallbackHandle>,
     client: Option<SteamClient>,
     init_attempted: bool,
     offline_reason: Option<String>,
     pending_join_connect: Arc<Mutex<Option<String>>>,
-    _join_callback: Option<CallbackHandle>,
     rich_presence_active: bool,
 }
 
@@ -44,11 +45,11 @@ impl SharedSteamSession {
     pub fn new(app_id: u32) -> Self {
         Self {
             app_id,
+            _join_callback: None,
             client: None,
             init_attempted: false,
             offline_reason: None,
             pending_join_connect: Arc::new(Mutex::new(None)),
-            _join_callback: None,
             rich_presence_active: false,
         }
     }
@@ -112,19 +113,19 @@ impl SharedSteamSession {
         }
     }
 
-    /// Returns the local Steam persona name when online, or `"Pilot"` when offline.
+    /// Returns the local Steam persona name when online, or `"Host"` when offline or empty.
     pub fn local_display_name(&self) -> String {
         self.client
             .as_ref()
             .map(|c| {
                 let name = c.friends().name();
                 if name.trim().is_empty() {
-                    "Host".to_string()
+                    default_pilot_display_name(PlayerId(1))
                 } else {
                     name
                 }
             })
-            .unwrap_or_else(|| "Pilot".to_string())
+            .unwrap_or_else(|| default_pilot_display_name(PlayerId(1)))
     }
 
     /// Queries the immediate Steam Friends list, sorting joinable and online friends first.
@@ -139,11 +140,17 @@ impl SharedSteamSession {
             .map(|friend| {
                 let state = friend.state();
                 let online = !matches!(state, FriendState::Offline | FriendState::Invisible);
-                let in_game = friend.game_played().is_some();
-                let join_connect = friend
-                    .rich_presence("connect")
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty() && RoomCode::parse(s).is_ok());
+                let in_game = friend
+                    .game_played()
+                    .is_some_and(|game| game.game.app_id().0 == self.app_id);
+                let join_connect = if in_game {
+                    friend
+                        .rich_presence("connect")
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| matches!(RoomCode::parse(s), Ok(RoomCode::SteamP2P(_))))
+                } else {
+                    None
+                };
                 SteamFriendEntry {
                     steam_id: friend.id().raw(),
                     name: friend.name(),

@@ -1,5 +1,7 @@
 use glam::Vec3;
-use orbital_rebellion_engine::{DeploymentSector, RoomCode, StoryStage};
+use orbital_rebellion_engine::{
+    DeploymentSector, PlayerId, RoomCode, StoryStage, default_pilot_display_name,
+};
 
 use crate::net_steam::{STEAM_OFFLINE_MESSAGE, SteamFriendEntry};
 use crate::renderer::CameraView;
@@ -44,7 +46,7 @@ impl Default for MultiplayerModalState {
             room_code_error: None,
             local_port_error: None,
             steam_online: false,
-            steam_name: "Pilot".to_string(),
+            steam_name: default_pilot_display_name(PlayerId(1)),
             steam_offline_reason: None,
             friends: Vec::new(),
             active_room_code: None,
@@ -437,8 +439,12 @@ fn draw_mp_friends_section(
                     ui.label(egui::RichText::new(&friend.name).color(PARCHMENT));
                     ui.small(egui::RichText::new(status_label).color(status_col));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let has_steam_room_code = modal
+                            .active_room_code
+                            .as_deref()
+                            .is_some_and(|c| matches!(RoomCode::parse(c), Ok(RoomCode::SteamP2P(_))));
                         if modal.is_hosting
-                            && modal.active_room_code.is_some()
+                            && has_steam_room_code
                             && ui.small_button("INVITE").clicked()
                         {
                             *action = MultiplayerModalAction::InviteFriend(friend.steam_id);
@@ -545,10 +551,11 @@ fn draw_mp_local_loopback_section(
 }
 
 fn parse_port(raw: &str, allow_zero: bool) -> Result<u16, String> {
+    let range = if allow_zero { "0–65535" } else { "1–65535" };
     let port = raw
         .trim()
         .parse::<u16>()
-        .map_err(|_| "Enter a valid UDP port (1–65535)".to_string())?;
+        .map_err(|_| format!("Enter a valid UDP port ({range})"))?;
     if !allow_zero && port == 0 {
         return Err("Join port must be between 1 and 65535".to_string());
     }
@@ -794,6 +801,14 @@ mod tests {
         assert_eq!(
             parse_port("0", false),
             Err("Join port must be between 1 and 65535".to_string())
+        );
+        assert_eq!(
+            parse_port("abc", true),
+            Err("Enter a valid UDP port (0–65535)".to_string())
+        );
+        assert_eq!(
+            parse_port("abc", false),
+            Err("Enter a valid UDP port (1–65535)".to_string())
         );
         assert_eq!(parse_port("27015", false), Ok(27015));
         assert_eq!(parse_port("0", true), Ok(0));

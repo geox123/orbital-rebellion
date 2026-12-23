@@ -405,20 +405,19 @@ fn init_net_runtime(
 
 fn parse_connect_target(raw: &str) -> Result<NetLaunchMode, String> {
     let trimmed = raw.trim();
-    if let Ok(code) = RoomCode::parse(trimmed) {
-        return Ok(match code {
-            RoomCode::SteamP2P(id) => NetLaunchMode::SteamJoin(id),
-            RoomCode::Udp(addr) => NetLaunchMode::UdpJoin(addr),
-        });
+    match RoomCode::parse(trimmed) {
+        Ok(RoomCode::SteamP2P(id)) => Ok(NetLaunchMode::SteamJoin(id)),
+        Ok(RoomCode::Udp(addr)) => Ok(NetLaunchMode::UdpJoin(addr)),
+        Err(err) => {
+            if let Ok(steam_id) = trimmed.parse::<u64>()
+                && steam_id > 0
+            {
+                Ok(NetLaunchMode::SteamJoin(steam_id))
+            } else {
+                Err(err.to_string())
+            }
+        }
     }
-    if let Ok(steam_id) = trimmed.parse::<u64>()
-        && steam_id > 0
-    {
-        return Ok(NetLaunchMode::SteamJoin(steam_id));
-    }
-    Err(RoomCode::parse(trimmed)
-        .expect_err("already failed RoomCode::parse")
-        .to_string())
 }
 
 fn refresh_mp_modal_steam_state(state: &mut AppState) {
@@ -430,10 +429,10 @@ fn refresh_mp_modal_steam_state(state: &mut AppState) {
         .map(str::to_string);
     state.mp_modal.friends = state.steam_session.friends_snapshot();
     state.mp_modal.active_room_code = state.room_code.clone();
-    state.mp_modal.is_hosting = state
-        .net_runtime
-        .as_ref()
-        .is_some_and(|rt| rt.host_core().is_some());
+    state.mp_modal.is_hosting = matches!(
+        state.net_runtime.as_ref(),
+        Some(GameNetRuntime::SteamHost(_))
+    );
     state.mp_modal.last_friends_refresh_sec = state.start_time.elapsed().as_secs_f32();
 }
 
@@ -453,6 +452,15 @@ fn launch_multiplayer_session(
     let knox_barks = KnoxBarkCatalog::load_ron(&paths.knox_barks)
         .unwrap_or_else(|_| KnoxBarkCatalog::embedded_default());
 
+    // Shut down and drop the previous runtime before creating a new one so re-hosting UDP on
+    // the same port or re-hosting Steam never collides on AddrInUse or dual SteamServerTransport.
+    if let Some(mut old_rt) = state.net_runtime.take() {
+        old_rt.shutdown_host("Host started a new session");
+        state.room_code = None;
+        drop(old_rt);
+        state.steam_session.clear_rich_presence();
+    }
+
     let (new_rt, msg) = init_net_runtime(
         mode,
         &mut state.steam_session,
@@ -462,15 +470,17 @@ fn launch_multiplayer_session(
         knox_barks.clone(),
     );
     let Some(rt) = new_rt else {
+        state.net_runtime = None;
+        state.room_code = None;
+        state.mp_return_to_pause = false;
+        state.keys.clear();
+        state.fire_held = false;
+        state.rmb_held = false;
+        set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+        state.screen = AppScreen::TitleMenu;
+        refresh_mp_modal_steam_state(state);
         return Err(msg.unwrap_or_else(|| "Failed to start multiplayer session".to_string()));
     };
-
-    if let Some(mut old_rt) = state.net_runtime.take() {
-        old_rt.shutdown_host("Host started a new session");
-        if !matches!(mode, NetLaunchMode::SteamHost) {
-            state.steam_session.clear_rich_presence();
-        }
-    }
 
     let mut sim = HeadlessSimulation::with_all_catalogs(
         &scene,
@@ -1105,6 +1115,7 @@ impl ApplicationHandler for App {
                 state.hit_marker_timer = (state.hit_marker_timer - dt).max(0.0);
                 state.kill_marker_timer = (state.kill_marker_timer - dt).max(0.0);
 
+                let mut steam_callbacks_ran = false;
                 state.accumulator += dt;
                 while state.accumulator >= FIXED_DT {
                     let is_net_client = state
@@ -1140,27 +1151,14 @@ impl ApplicationHandler for App {
                     }
                     let net_input = build_net_input(state, &input);
                     if let Some(rt) = &mut state.net_runtime {
+                        if matches!(
+                            rt,
+                            GameNetRuntime::SteamHost(_) | GameNetRuntime::SteamClient(_)
+                        ) {
+                            steam_callbacks_ran = true;
+                        }
                         rt.step(net_input, FIXED_DT);
                         state.net_order_zone_queued = None;
-                    }
-                    if let Some(join_connect) = state.steam_session.run_callbacks() {
-                        match parse_connect_target(&join_connect) {
-                            Ok(mode) => match launch_multiplayer_session(state, &self.paths, &mode) {
-                                Ok(msg) => {
-                                    state.toast = Some((msg, Instant::now()));
-                                    state.accumulator = 0.0;
-                                    break;
-                                }
-                                Err(err) => {
-                                    state.toast =
-                                        Some((format!("INVITE JOIN FAILED: {err}"), Instant::now()))
-                                }
-                            },
-                            Err(err) => {
-                                state.toast =
-                                    Some((format!("INVALID INVITE CODE: {err}"), Instant::now()));
-                            }
-                        }
                     }
                     let story_failed = state.story_campaign.as_ref().is_some_and(|c| {
                         matches!(
@@ -1386,6 +1384,38 @@ impl ApplicationHandler for App {
                     state.cycle_knox_posture_queued = false;
                     state.overdrive_queued = false;
                     state.accumulator -= FIXED_DT;
+                }
+
+                let pending_join = if steam_callbacks_ran {
+                    state.steam_session.take_pending_join()
+                } else {
+                    state.steam_session.run_callbacks()
+                };
+                if let Some(join_connect) = pending_join {
+                    match parse_connect_target(&join_connect) {
+                        Ok(mode) => match launch_multiplayer_session(state, &self.paths, &mode) {
+                            Ok(msg) => {
+                                state.keys.clear();
+                                state.fire_held = false;
+                                state.rmb_held = false;
+                                set_cursor_capture(
+                                    &state.window,
+                                    &mut state.cursor_captured,
+                                    false,
+                                );
+                                state.toast = Some((msg, Instant::now()));
+                                state.accumulator = 0.0;
+                            }
+                            Err(err) => {
+                                state.toast =
+                                    Some((format!("INVITE JOIN FAILED: {err}"), Instant::now()));
+                            }
+                        },
+                        Err(err) => {
+                            state.toast =
+                                Some((format!("INVALID INVITE CODE: {err}"), Instant::now()));
+                        }
+                    }
                 }
 
                 let time_sec = state.start_time.elapsed().as_secs_f32();
@@ -2105,18 +2135,28 @@ impl ApplicationHandler for App {
                         }
                     }
                     MultiplayerModalAction::InviteFriend(steam_id) => {
-                        if let Some(code) = state.room_code.clone() {
+                        let is_steam_host = matches!(
+                            state.net_runtime.as_ref(),
+                            Some(GameNetRuntime::SteamHost(_))
+                        );
+                        if is_steam_host
+                            && let Some(code) = state.room_code.clone()
+                            && matches!(RoomCode::parse(&code), Ok(RoomCode::SteamP2P(_)))
+                        {
                             match state.steam_session.invite_friend(steam_id, &code) {
                                 Ok(()) => {
-                                    state.toast = Some(("STEAM INVITE SENT".to_string(), Instant::now()));
+                                    state.toast =
+                                        Some(("STEAM INVITE SENT".to_string(), Instant::now()));
                                 }
                                 Err(err) => {
                                     state.toast = Some((err, Instant::now()));
                                 }
                             }
                         } else {
-                            state.toast =
-                                Some(("HOST A STEAM ROOM FIRST TO INVITE".to_string(), Instant::now()));
+                            state.toast = Some((
+                                "HOST A STEAM ROOM FIRST TO INVITE".to_string(),
+                                Instant::now(),
+                            ));
                         }
                     }
                     MultiplayerModalAction::HostLocalUdp(port) => {
@@ -2171,6 +2211,8 @@ impl ApplicationHandler for App {
                     PauseAction::InviteFriends => {
                         let _ = state.steam_session.ensure_initialized();
                         state.mp_return_to_pause = true;
+                        state.mp_modal.room_code_error = None;
+                        state.mp_modal.local_port_error = None;
                         refresh_mp_modal_steam_state(state);
                         state.screen = AppScreen::MultiplayerModal;
                     }

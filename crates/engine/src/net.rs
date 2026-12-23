@@ -31,6 +31,14 @@ const FRAME_INTERACT_RANGE: f32 = 7.5;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PlayerId(pub u64);
 
+/// Returns the default offline display name for a human Pilot slot.
+pub fn default_pilot_display_name(player_id: PlayerId) -> String {
+    match player_id.0 {
+        1 => "Host".to_string(),
+        id => format!("Pilot {id}"),
+    }
+}
+
 /// Serializable player input frame sent at `60 Hz` over unreliable UDP / relay channel.
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct NetInputFrame {
@@ -1149,5 +1157,19 @@ impl ClientNetSession {
                 reason: format!("send failed: {err}"),
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_pilot_display_name_maps_slots() {
+        assert_eq!(default_pilot_display_name(PlayerId(1)), "Host");
+        assert_eq!(default_pilot_display_name(PlayerId(2)), "Pilot 2");
+        assert_eq!(default_pilot_display_name(PlayerId(3)), "Pilot 3");
+        assert_eq!(default_pilot_display_name(PlayerId(4)), "Pilot 4");
+        assert_eq!(default_pilot_display_name(PlayerId(9)), "Pilot 9");
     }
 }

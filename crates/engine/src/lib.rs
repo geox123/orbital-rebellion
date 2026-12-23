@@ -56,7 +56,7 @@ pub use net::{
     CosmeticDebrisRecord, FrameNetState, HostNetSession, HostSessionCore, InfantryNetState,
     MAX_HUMAN_PLAYERS, NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState,
     ReliableNetEvent, SNAPSHOT_INTERVAL_SEC, SyncedCoreEvent, SyncedGraftRecord,
-    SyncedZoneCapture, ZoneNetState,
+    SyncedZoneCapture, ZoneNetState, default_pilot_display_name,
 };
 pub use room_code::{RoomCode, RoomCodeError};
 pub use scene::{
