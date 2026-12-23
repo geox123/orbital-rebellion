@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::frame::{ChassisPowerState, Faction, FrameModelKind, LanternCoreId};
 use crate::frame_combat::{ArmSide, FrameCombatEvent, LimbSocket};
+use crate::hangar::ChassisLoadout;
 use crate::knox::KnoxPosture;
 use crate::scene::{CapturePointId, SectorScene};
 use crate::sim::HeadlessSimulation;
@@ -25,7 +26,24 @@ pub const MAX_HUMAN_PLAYERS: usize = 4;
 pub const MAX_REMOTE_CLIENTS: usize = MAX_HUMAN_PLAYERS - 1;
 pub const SNAPSHOT_INTERVAL_TICKS: u64 = 3; // 20 Hz snapshots from 60 Hz simulation
 pub const SNAPSHOT_INTERVAL_SEC: f32 = SNAPSHOT_INTERVAL_TICKS as f32 / 60.0;
+pub const MILITIA_SPAWN_PAD: Vec3 = Vec3::new(-68.0, 0.2, 0.0);
+pub const CROWN_SPAWN_PAD: Vec3 = Vec3::new(62.0, 0.2, 0.0);
+pub const MAX_DISPLAY_NAME_LEN: usize = 32;
+pub const MAX_RECONNECT_KEY_LEN: usize = 64;
 const FRAME_INTERACT_RANGE: f32 = 7.5;
+const STARTING_CHASSIS_OFFSET_X: f32 = 4.5;
+
+/// Optional Barn Hangar refit loadout transmitted for Continental Militia deployments.
+pub type HangarNetLoadout = ChassisLoadout;
+
+/// High-level lifecycle phase of a multiplayer Sector skirmish session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MatchPhase {
+    #[default]
+    StagingLobby,
+    ActiveMatch,
+    MatchEnded,
+}
 
 /// Unique identifier for a connected human Pilot (`1` = Host, `2..=4` = Clients).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -37,6 +55,94 @@ pub fn default_pilot_display_name(player_id: PlayerId) -> String {
         1 => "Host".to_string(),
         id => format!("Pilot {id}"),
     }
+}
+
+/// Strips control characters, trims whitespace, bounds length, and falls back to the slot label.
+pub fn sanitize_display_name(raw: &str, fallback_pid: PlayerId) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_DISPLAY_NAME_LEN)
+        .collect();
+    if cleaned.is_empty() {
+        default_pilot_display_name(fallback_pid)
+    } else {
+        cleaned
+    }
+}
+
+fn sanitize_reconnect_key(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_RECONNECT_KEY_LEN)
+        .collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
+/// Clamps Story-exclusive `Prototype` Frame requests to `Minuteman` in Multiplayer Skirmish.
+pub fn clamp_multiplayer_frame(kind: FrameModelKind) -> FrameModelKind {
+    if kind == FrameModelKind::Prototype {
+        FrameModelKind::Minuteman
+    } else {
+        kind
+    }
+}
+
+/// Returns the default Assault variant for `faction`.
+pub fn default_frame_for_faction(faction: Faction) -> FrameModelKind {
+    match faction {
+        Faction::ContinentalMilitia => FrameModelKind::Minuteman,
+        Faction::OrbitalCrown => FrameModelKind::Vanguard,
+    }
+}
+
+/// Clamps `Prototype` to `Minuteman` and resets to `faction`'s default Assault variant if misaligned.
+pub fn normalize_frame_for_faction(faction: Faction, requested: FrameModelKind) -> FrameModelKind {
+    let clamped = clamp_multiplayer_frame(requested);
+    if clamped.faction() == faction {
+        clamped
+    } else {
+        default_frame_for_faction(faction)
+    }
+}
+
+/// Returns the faction staging pad offset along Z so teammates never spawn overlapping.
+pub fn faction_spawn_pad(faction: Faction, slot_index: usize) -> Vec3 {
+    let base = match faction {
+        Faction::ContinentalMilitia => MILITIA_SPAWN_PAD,
+        Faction::OrbitalCrown => CROWN_SPAWN_PAD,
+    };
+    let z_offset = match slot_index {
+        0 => 0.0,
+        1 => 8.0,
+        2 => -8.0,
+        _ => (slot_index as f32 - 1.5) * 8.0,
+    };
+    base + Vec3::new(0.0, 0.0, z_offset)
+}
+
+fn faction_facing_yaw(faction: Faction) -> f32 {
+    match faction {
+        // Yaw = -PI/2 -> forward +X (East toward Concord Valley center).
+        Faction::ContinentalMilitia => -std::f32::consts::FRAC_PI_2,
+        // Yaw = +PI/2 -> forward -X (West toward Concord Valley center).
+        Faction::OrbitalCrown => std::f32::consts::FRAC_PI_2,
+    }
+}
+
+fn starting_chassis_pos(pad: Vec3, faction: Faction) -> Vec3 {
+    let dx = match faction {
+        Faction::ContinentalMilitia => STARTING_CHASSIS_OFFSET_X,
+        Faction::OrbitalCrown => -STARTING_CHASSIS_OFFSET_X,
+    };
+    pad + Vec3::new(dx, 0.0, 0.0)
 }
 
 /// Serializable player input frame sent at `60 Hz` over unreliable UDP / relay channel.
@@ -72,9 +178,37 @@ pub enum NetCoreOwnership {
     AutonomousFrame(u32),
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LobbyPlayerSummary {
+    pub player_id: PlayerId,
+    pub display_name: String,
+    pub faction: Faction,
+    pub selected_frame: FrameModelKind,
+    pub ready: bool,
+}
+
+/// Reliable ordered client-to-host lobby identity and selection messages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ClientControlMessage {
+    LobbyHello {
+        display_name: String,
+        reconnect_key: String,
+        hangar_loadout: Option<HangarNetLoadout>,
+    },
+    LobbyUpdateSelection {
+        faction: Faction,
+        selected_frame: FrameModelKind,
+        ready: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayerNetState {
     pub player_id: PlayerId,
+    pub display_name: String,
+    pub faction: Faction,
+    pub selected_frame: FrameModelKind,
+    pub ready: bool,
     pub ack_seq: u32,
     pub position: [f32; 3],
     pub velocity: [f32; 3],
@@ -120,6 +254,7 @@ pub struct InfantryNetState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthoritativeSnapshotPacket {
     pub tick: u64,
+    pub phase: MatchPhase,
     pub militia_tickets: f32,
     pub crown_tickets: f32,
     pub outcome: MatchOutcome,
@@ -138,6 +273,10 @@ pub enum ReliableNetEvent {
         player_id: PlayerId,
         core_id: LanternCoreId,
         spawn_pos: [f32; 3],
+    },
+    LobbyStateSync {
+        phase: MatchPhase,
+        roster: Vec<LobbyPlayerSummary>,
     },
     LimbSeveredSync {
         frame_id: u32,
@@ -212,8 +351,23 @@ pub enum ClientConnectionState {
     },
 }
 
+#[derive(Clone, Debug)]
+struct RememberedLobbyPref {
+    display_name: String,
+    faction: Faction,
+    selected_frame: FrameModelKind,
+    hangar_loadout: Option<HangarNetLoadout>,
+}
+
 struct HostedPlayer {
     player_id: PlayerId,
+    display_name: String,
+    reconnect_key: Option<String>,
+    faction: Faction,
+    selected_frame: FrameModelKind,
+    ready: bool,
+    hangar_loadout: Option<HangarNetLoadout>,
+    deployed: bool,
     position: Vec3,
     velocity: Vec3,
     yaw: f32,
@@ -276,8 +430,10 @@ fn now_epoch() -> Duration {
 pub struct HostSessionCore {
     pub server: RenetServer,
     pub sim: HeadlessSimulation,
+    phase: MatchPhase,
     players: Vec<HostedPlayer>,
     client_to_player: HashMap<ClientId, PlayerId>,
+    remembered_players: HashMap<String, RememberedLobbyPref>,
     next_player_id: u64,
     tick: u64,
     debris_seed_counter: u32,
@@ -286,11 +442,21 @@ pub struct HostSessionCore {
 impl HostSessionCore {
     pub fn new(scene: &SectorScene, mut sim: HeadlessSimulation, config: SkirmishConfig) -> Self {
         sim.enable_skirmish(scene, config);
+        let host_id = PlayerId(1);
+        let host_faction = config.pilot_faction;
+        let host_frame = default_frame_for_faction(host_faction);
         let host_player = HostedPlayer {
-            player_id: PlayerId(1),
-            position: scene.pilot_spawn,
+            player_id: host_id,
+            display_name: default_pilot_display_name(host_id),
+            reconnect_key: None,
+            faction: host_faction,
+            selected_frame: host_frame,
+            ready: false,
+            hangar_loadout: None,
+            deployed: false,
+            position: faction_spawn_pad(host_faction, 0),
             velocity: Vec3::ZERO,
-            yaw: scene.pilot_spawn_yaw,
+            yaw: faction_facing_yaw(host_faction),
             ack_seq: 0,
             latest_input: NetInputFrame::default(),
             core_id: LanternCoreId(1),
@@ -301,12 +467,18 @@ impl HostSessionCore {
         Self {
             server: RenetServer::new(ConnectionConfig::default()),
             sim,
+            phase: MatchPhase::StagingLobby,
             players: vec![host_player],
             client_to_player: HashMap::new(),
+            remembered_players: HashMap::new(),
             next_player_id: 2,
             tick: 0,
             debris_seed_counter: 1,
         }
+    }
+
+    pub fn match_phase(&self) -> MatchPhase {
+        self.phase
     }
 
     pub fn connected_player_count(&self) -> usize {
@@ -322,6 +494,191 @@ impl HostSessionCore {
 
     pub fn all_players(&self) -> Vec<PlayerNetState> {
         self.players.iter().map(hosted_to_net).collect()
+    }
+
+    pub fn lobby_roster(&self) -> Vec<LobbyPlayerSummary> {
+        self.players.iter().map(hosted_to_lobby_summary).collect()
+    }
+
+    /// Configures identity and optional Continental Militia Barn Hangar refit for the Host or a player.
+    pub fn set_player_identity(
+        &mut self,
+        player_id: PlayerId,
+        display_name: &str,
+        reconnect_key: Option<&str>,
+        hangar_loadout: Option<HangarNetLoadout>,
+    ) {
+        let Some(player) = self.players.iter_mut().find(|p| p.player_id == player_id) else {
+            return;
+        };
+        player.display_name = sanitize_display_name(display_name, player_id);
+        player.reconnect_key = reconnect_key.and_then(sanitize_reconnect_key);
+        player.hangar_loadout = hangar_loadout.map(sanitize_hangar_loadout);
+        self.remember_player_pref(player_id);
+        self.broadcast_lobby_state();
+    }
+
+    /// Updates a player's chosen faction, starting Frame (clamped/normalized), and ready flag.
+    pub fn update_player_lobby_selection(
+        &mut self,
+        player_id: PlayerId,
+        faction: Faction,
+        selected_frame: FrameModelKind,
+        ready: bool,
+    ) {
+        let Some(player) = self.players.iter_mut().find(|p| p.player_id == player_id) else {
+            return;
+        };
+        player.faction = faction;
+        player.selected_frame = normalize_frame_for_faction(faction, selected_frame);
+        player.ready = ready;
+        self.remember_player_pref(player_id);
+        self.broadcast_lobby_state();
+    }
+
+    fn remember_player_pref(&mut self, player_id: PlayerId) {
+        let Some(p) = self.players.iter().find(|p| p.player_id == player_id) else {
+            return;
+        };
+        if let Some(ref key) = p.reconnect_key {
+            self.remembered_players.insert(
+                key.clone(),
+                RememberedLobbyPref {
+                    display_name: p.display_name.clone(),
+                    faction: p.faction,
+                    selected_frame: p.selected_frame,
+                    hangar_loadout: p.hangar_loadout.clone(),
+                },
+            );
+        }
+    }
+
+    fn allocate_core_id(&self) -> LanternCoreId {
+        let mut candidate = self.next_player_id as u32;
+        let frames = self.sim.frames();
+        loop {
+            let id = LanternCoreId(candidate);
+            let used_by_player = self.players.iter().any(|p| p.core_id == id);
+            let used_by_frame = frames
+                .iter()
+                .any(|f| matches!(f.power, ChassisPowerState::Powered { core } if core == id));
+            if !used_by_player && !used_by_frame {
+                return id;
+            }
+            candidate = candidate.wrapping_add(1).max(1);
+        }
+    }
+
+    fn broadcast_lobby_state(&mut self) {
+        let ev = ReliableNetEvent::LobbyStateSync {
+            phase: self.phase,
+            roster: self.lobby_roster(),
+        };
+        self.broadcast_reliable(&ev);
+    }
+
+    fn send_lobby_state_to(&mut self, client_id: ClientId) {
+        let ev = ReliableNetEvent::LobbyStateSync {
+            phase: self.phase,
+            roster: self.lobby_roster(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&ev) {
+            self.server
+                .send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
+        }
+    }
+
+    fn broadcast_snapshot_now(&mut self) {
+        if let Some(snap) = self.build_snapshot()
+            && let Ok(bytes) = serde_json::to_vec(&snap)
+        {
+            self.server
+                .broadcast_message(DefaultChannel::Unreliable, bytes);
+        }
+    }
+
+    fn deploy_single_player(&mut self, player_id: PlayerId, slot_index: usize) {
+        let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
+            return;
+        };
+        let faction = self.players[p_idx].faction;
+        let selected_frame = normalize_frame_for_faction(faction, self.players[p_idx].selected_frame);
+        let loadout_opt = self.players[p_idx].hangar_loadout.clone();
+        let pad = faction_spawn_pad(faction, slot_index);
+        let facing_yaw = faction_facing_yaw(faction);
+        let chassis_pos = starting_chassis_pos(pad, faction);
+
+        self.players[p_idx].selected_frame = selected_frame;
+        self.players[p_idx].position = pad;
+        self.players[p_idx].velocity = Vec3::ZERO;
+        self.players[p_idx].yaw = facing_yaw;
+        self.players[p_idx].deployed = true;
+
+        let frame_id = self.sim.spawn_frame(selected_frame, chassis_pos, facing_yaw);
+        if faction == Faction::ContinentalMilitia
+            && let Some(ref loadout) = loadout_opt
+            && clamp_multiplayer_frame(loadout.base_kind) == selected_frame
+            && selected_frame.faction() == Faction::ContinentalMilitia
+        {
+            let mut sanitized = sanitize_hangar_loadout(loadout.clone());
+            sanitized.base_kind = selected_frame;
+            let _ = self.sim.apply_chassis_loadout(frame_id, &sanitized);
+        }
+
+        let core_id = self.players[p_idx].core_id;
+        let _ = self.assign_player_frame(player_id, frame_id, false);
+        if player_id == PlayerId(1) {
+            self.sim.sync_pilot_pose_keep_state(pad, facing_yaw, 0.0);
+            self.sim.set_pilot_has_core(None);
+        }
+        if let Some((&cid, _)) = self
+            .client_to_player
+            .iter()
+            .find(|(_, pid)| **pid == player_id)
+        {
+            let msg = ReliableNetEvent::PlayerAssigned {
+                player_id,
+                core_id,
+                spawn_pos: pad.to_array(),
+            };
+            if let Ok(bytes) = serde_json::to_vec(&msg) {
+                self.server
+                    .send_message(cid, DefaultChannel::ReliableOrdered, bytes);
+            }
+        }
+    }
+
+    /// Transitions from `StagingLobby` into `ActiveMatch`, deploying all connected Pilots beside
+    /// their chosen starting Tactical Frames at their faction staging pads.
+    pub fn deploy_match(&mut self) {
+        if self.phase == MatchPhase::ActiveMatch {
+            return;
+        }
+        self.phase = MatchPhase::ActiveMatch;
+        let order: Vec<(PlayerId, Faction)> = self
+            .players
+            .iter()
+            .map(|p| (p.player_id, p.faction))
+            .collect();
+        let mut militia_slot = 0usize;
+        let mut crown_slot = 0usize;
+        for (pid, faction) in order {
+            let slot = match faction {
+                Faction::ContinentalMilitia => {
+                    let s = militia_slot;
+                    militia_slot += 1;
+                    s
+                }
+                Faction::OrbitalCrown => {
+                    let s = crown_slot;
+                    crown_slot += 1;
+                    s
+                }
+            };
+            self.deploy_single_player(pid, slot);
+        }
+        self.broadcast_lobby_state();
+        self.broadcast_snapshot_now();
     }
 
     /// Assigns `frame_id` to `player_id`'s personal Lantern Core (autonomous or piloted).
@@ -417,11 +774,14 @@ impl HostSessionCore {
 
     pub fn step_server(&mut self, host_input: NetInputFrame, dt: f32) {
         self.handle_server_events();
+        self.process_client_control_messages();
         let pending_actions = self.process_client_inputs();
-        self.step_all_players(host_input, pending_actions, dt);
-        self.step_autonomous_frames(dt);
-        self.sync_players_to_sim(host_input, dt);
-        self.forward_domain_events();
+        if self.phase == MatchPhase::ActiveMatch {
+            self.step_all_players(host_input, pending_actions, dt);
+            self.step_autonomous_frames(dt);
+            self.sync_players_to_sim(host_input, dt);
+            self.forward_domain_events();
+        }
         self.maybe_broadcast_snapshot();
     }
 
@@ -434,15 +794,23 @@ impl HostSessionCore {
                         continue;
                     }
                     let pid = PlayerId(self.next_player_id);
-                    let core_id = LanternCoreId(self.next_player_id as u32);
+                    let core_id = self.allocate_core_id();
                     self.next_player_id += 1;
-                    let spawn = self.sim.spawn_point()
-                        + Vec3::new((pid.0 as f32 - 1.0) * 3.0, 0.0, 0.0);
+                    let faction = Faction::ContinentalMilitia;
+                    let slot = self.players.iter().filter(|p| p.faction == faction).count();
+                    let spawn = faction_spawn_pad(faction, slot);
                     self.players.push(HostedPlayer {
                         player_id: pid,
+                        display_name: default_pilot_display_name(pid),
+                        reconnect_key: None,
+                        faction,
+                        selected_frame: default_frame_for_faction(faction),
+                        ready: false,
+                        hangar_loadout: None,
+                        deployed: false,
                         position: spawn,
                         velocity: Vec3::ZERO,
-                        yaw: 0.0,
+                        yaw: faction_facing_yaw(faction),
                         ack_seq: 0,
                         latest_input: NetInputFrame::default(),
                         core_id,
@@ -460,10 +828,115 @@ impl HostSessionCore {
                         self.server
                             .send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
                     }
+                    self.send_lobby_state_to(client_id);
+                    self.broadcast_lobby_state();
                 }
                 ServerEvent::ClientDisconnected { client_id, .. } => {
                     if let Some(pid) = self.client_to_player.remove(&client_id) {
-                        self.players.retain(|p| p.player_id != pid);
+                        self.cleanup_disconnected_player(pid);
+                    }
+                }
+            }
+        }
+    }
+
+    fn cleanup_disconnected_player(&mut self, pid: PlayerId) {
+        self.remember_player_pref(pid);
+        let mut recalled: Option<(PlayerId, LanternCoreId, u32)> = None;
+        if let Some(idx) = self.players.iter().position(|p| p.player_id == pid) {
+            let p = self.players.remove(idx);
+            let frame_to_release = p.active_frame_id.or(match p.core_state {
+                NetCoreOwnership::PilotedFrame(fid) | NetCoreOwnership::AutonomousFrame(fid) => {
+                    Some(fid)
+                }
+                NetCoreOwnership::CarriedByPilot => None,
+            });
+            if let Some(fid) = frame_to_release {
+                self.sim.set_frame_occupied(fid, false);
+                self.sim.set_frame_power(fid, ChassisPowerState::Inert);
+                recalled = Some((p.player_id, p.core_id, fid));
+            }
+        }
+        if let Some((player_id, core_id, _fid)) = recalled {
+            self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
+                player_id,
+                core_id,
+                target_frame_id: None,
+                auto_recalled: true,
+            });
+        }
+        self.broadcast_lobby_state();
+    }
+
+    fn process_client_control_messages(&mut self) {
+        let client_ids: Vec<ClientId> = self.server.clients_id();
+        for cid in client_ids {
+            while let Some(bytes) = self
+                .server
+                .receive_message(cid, DefaultChannel::ReliableOrdered)
+            {
+                let Ok(msg) = serde_json::from_slice::<ClientControlMessage>(&bytes) else {
+                    continue;
+                };
+                let Some(&pid) = self.client_to_player.get(&cid) else {
+                    continue;
+                };
+                match msg {
+                    ClientControlMessage::LobbyHello {
+                        display_name,
+                        reconnect_key,
+                        hangar_loadout,
+                    } => {
+                        let key = sanitize_reconnect_key(&reconnect_key);
+                        let remembered = key
+                            .as_ref()
+                            .and_then(|k| self.remembered_players.get(k).cloned());
+                        let should_deploy = if let Some(player) =
+                            self.players.iter_mut().find(|p| p.player_id == pid)
+                        {
+                            player.reconnect_key = key;
+                            if let Some(pref) = remembered {
+                                player.display_name = pref.display_name;
+                                player.faction = pref.faction;
+                                player.selected_frame = normalize_frame_for_faction(
+                                    pref.faction,
+                                    pref.selected_frame,
+                                );
+                                player.hangar_loadout =
+                                    hangar_loadout.map(sanitize_hangar_loadout).or(pref.hangar_loadout);
+                            } else {
+                                player.display_name = sanitize_display_name(&display_name, pid);
+                                player.hangar_loadout = hangar_loadout.map(sanitize_hangar_loadout);
+                            }
+                            self.phase == MatchPhase::ActiveMatch && !player.deployed
+                        } else {
+                            false
+                        };
+                        self.remember_player_pref(pid);
+                        if should_deploy {
+                            let faction = self
+                                .players
+                                .iter()
+                                .find(|p| p.player_id == pid)
+                                .map_or(Faction::ContinentalMilitia, |p| p.faction);
+                            let slot = self
+                                .players
+                                .iter()
+                                .filter(|p| p.player_id != pid && p.faction == faction && p.deployed)
+                                .count();
+                            self.deploy_single_player(pid, slot);
+                            self.broadcast_lobby_state();
+                            self.broadcast_snapshot_now();
+                        } else {
+                            self.broadcast_lobby_state();
+                        }
+                    }
+                    ClientControlMessage::LobbyUpdateSelection {
+                        faction,
+                        selected_frame,
+                        ready,
+                    } => {
+                        self.update_player_lobby_selection(pid, faction, selected_frame, ready);
                     }
                 }
             }
@@ -574,7 +1047,10 @@ impl HostSessionCore {
                     self.broadcast_reliable(&ReliableNetEvent::ZoneCapturedSync { zone, owner });
                 }
                 SkirmishEvent::MatchEnded { winner } => {
+                    self.phase = MatchPhase::MatchEnded;
                     self.broadcast_reliable(&ReliableNetEvent::MatchEndedSync { winner });
+                    self.broadcast_lobby_state();
+                    self.broadcast_snapshot_now();
                 }
                 _ => {}
             }
@@ -749,6 +1225,7 @@ impl HostSessionCore {
         let active_debris_count = self.sim.severed_debris().len() as u16;
         Some(AuthoritativeSnapshotPacket {
             tick: self.tick,
+            phase: self.phase,
             militia_tickets: sk.militia_tickets,
             crown_tickets: sk.crown_tickets,
             outcome: sk.outcome,
@@ -839,9 +1316,28 @@ impl HostNetSession {
     }
 }
 
+fn sanitize_hangar_loadout(mut loadout: HangarNetLoadout) -> HangarNetLoadout {
+    loadout.base_kind = clamp_multiplayer_frame(loadout.base_kind);
+    loadout
+}
+
+fn hosted_to_lobby_summary(p: &HostedPlayer) -> LobbyPlayerSummary {
+    LobbyPlayerSummary {
+        player_id: p.player_id,
+        display_name: p.display_name.clone(),
+        faction: p.faction,
+        selected_frame: p.selected_frame,
+        ready: p.ready,
+    }
+}
+
 fn hosted_to_net(p: &HostedPlayer) -> PlayerNetState {
     PlayerNetState {
         player_id: p.player_id,
+        display_name: p.display_name.clone(),
+        faction: p.faction,
+        selected_frame: p.selected_frame,
+        ready: p.ready,
         ack_seq: p.ack_seq,
         position: p.position.to_array(),
         velocity: p.velocity.to_array(),
@@ -858,6 +1354,12 @@ fn hosted_to_net(p: &HostedPlayer) -> PlayerNetState {
 pub struct ClientSessionCore {
     pub client: RenetClient,
     pub state: ClientConnectionState,
+    pub match_phase: MatchPhase,
+    pub lobby_roster: Vec<LobbyPlayerSummary>,
+    local_display_name: String,
+    local_reconnect_key: String,
+    local_hangar_loadout: Option<HangarNetLoadout>,
+    hello_sent: bool,
     next_seq: u32,
     pending_inputs: VecDeque<(u32, NetInputFrame)>,
     pub predicted_pos: Vec3,
@@ -886,6 +1388,12 @@ impl ClientSessionCore {
         Self {
             client: RenetClient::new(ConnectionConfig::default()),
             state: ClientConnectionState::Connecting,
+            match_phase: MatchPhase::StagingLobby,
+            lobby_roster: Vec::new(),
+            local_display_name: String::new(),
+            local_reconnect_key: String::new(),
+            local_hangar_loadout: None,
+            hello_sent: false,
             next_seq: 1,
             pending_inputs: VecDeque::new(),
             predicted_pos: Vec3::ZERO,
@@ -901,6 +1409,53 @@ impl ClientSessionCore {
             delayed_in: VecDeque::new(),
             simulated_latency_sec: 0.0,
             elapsed_sec: 0.0,
+        }
+    }
+
+    /// Configures identity metadata sent automatically to the Host upon connection assignment.
+    pub fn configure_identity(
+        &mut self,
+        display_name: impl Into<String>,
+        reconnect_key: impl Into<String>,
+        hangar_loadout: Option<HangarNetLoadout>,
+    ) {
+        self.local_display_name = display_name.into();
+        self.local_reconnect_key = reconnect_key.into();
+        self.local_hangar_loadout = hangar_loadout.map(sanitize_hangar_loadout);
+        if self.is_connected() && !self.hello_sent {
+            self.send_lobby_hello();
+        }
+    }
+
+    /// Sends the client's `LobbyHello` identity packet over the reliable ordered channel.
+    pub fn send_lobby_hello(&mut self) {
+        let msg = ClientControlMessage::LobbyHello {
+            display_name: self.local_display_name.clone(),
+            reconnect_key: self.local_reconnect_key.clone(),
+            hangar_loadout: self.local_hangar_loadout.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&msg) {
+            self.client
+                .send_message(DefaultChannel::ReliableOrdered, bytes);
+            self.hello_sent = true;
+        }
+    }
+
+    /// Sends a faction, starting Frame, and ready toggle update to the Host.
+    pub fn send_lobby_selection(
+        &mut self,
+        faction: Faction,
+        selected_frame: FrameModelKind,
+        ready: bool,
+    ) {
+        let msg = ClientControlMessage::LobbyUpdateSelection {
+            faction,
+            selected_frame,
+            ready,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&msg) {
+            self.client
+                .send_message(DefaultChannel::ReliableOrdered, bytes);
         }
     }
 
@@ -965,6 +1520,14 @@ impl ClientSessionCore {
                     self.state = ClientConnectionState::Connected { player_id, core_id };
                     self.predicted_pos = Vec3::from_array(spawn_pos);
                     self.predicted_vel = Vec3::ZERO;
+                    self.pending_inputs.clear();
+                    if !self.hello_sent {
+                        self.send_lobby_hello();
+                    }
+                }
+                ReliableNetEvent::LobbyStateSync { phase, roster } => {
+                    self.match_phase = phase;
+                    self.lobby_roster = roster;
                 }
                 ReliableNetEvent::LimbSeveredSync {
                     frame_id,
@@ -1030,7 +1593,7 @@ impl ClientSessionCore {
     }
 
     fn send_predicted_input(&mut self, input: NetInputFrame, dt: f32) {
-        if !self.is_connected() {
+        if !self.is_connected() || self.match_phase != MatchPhase::ActiveMatch {
             return;
         }
         let seq = self.next_seq;
@@ -1069,8 +1632,12 @@ impl ClientSessionCore {
     }
 
     fn apply_authoritative_snapshot(&mut self, mut pkt: AuthoritativeSnapshotPacket, dt: f32) {
+        self.match_phase = pkt.phase;
         if let Some(winner) = self.synced_match_winner {
             pkt.outcome = MatchOutcome::Victory { winner };
+        }
+        if pkt.phase != MatchPhase::ActiveMatch {
+            self.pending_inputs.clear();
         }
         if let ClientConnectionState::Connected { player_id, .. } = self.state
             && let Some(auth_me) = pkt.players.iter().find(|p| p.player_id == player_id)
@@ -1084,11 +1651,13 @@ impl ClientSessionCore {
             }
             let mut replay_pos = Vec3::from_array(auth_me.position);
             let mut replay_vel = Vec3::from_array(auth_me.velocity);
-            for &(_, pending) in &self.pending_inputs {
-                integrate_movement(&mut replay_pos, &mut replay_vel, &pending, dt);
+            if pkt.phase == MatchPhase::ActiveMatch {
+                for &(_, pending) in &self.pending_inputs {
+                    integrate_movement(&mut replay_pos, &mut replay_vel, &pending, dt);
+                }
             }
             let drift = (replay_pos - self.predicted_pos).length();
-            if drift > 2.5 {
+            if drift > 2.5 || pkt.phase != MatchPhase::ActiveMatch {
                 self.predicted_pos = replay_pos;
                 self.predicted_vel = replay_vel;
             } else {
@@ -1157,6 +1726,12 @@ impl ClientNetSession {
                 reason: format!("send failed: {err}"),
             };
         }
+    }
+
+    /// Gracefully notifies the Host immediately so occupancy and Lantern Cores release without timeout delay.
+    pub fn disconnect(&mut self) {
+        self.transport.disconnect();
+        self.core.client.disconnect();
     }
 }
 

@@ -109,6 +109,30 @@ impl FrameModelKind {
         Self::Arbalest,
     ];
 
+    /// The four standard Continental Militia tactical variants.
+    pub const MILITIA_STANDARD: [Self; 4] = [
+        Self::Minuteman,
+        Self::RangerCourier,
+        Self::IronwallSapper,
+        Self::LonghunterRifleman,
+    ];
+
+    /// The four standard Orbital Crown tactical variants.
+    pub const CROWN_STANDARD: [Self; 4] = [
+        Self::Vanguard,
+        Self::Spectre,
+        Self::Aegis,
+        Self::Arbalest,
+    ];
+
+    /// Returns the four standard skirmish-eligible variants for `faction`.
+    pub fn standard_for_faction(faction: Faction) -> [Self; 4] {
+        match faction {
+            Faction::ContinentalMilitia => Self::MILITIA_STANDARD,
+            Faction::OrbitalCrown => Self::CROWN_STANDARD,
+        }
+    }
+
     pub fn faction(self) -> Faction {
         match self {
             Self::Minuteman

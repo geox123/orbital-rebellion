@@ -1,6 +1,7 @@
 use glam::Vec3;
 use orbital_rebellion_engine::{
-    DeploymentSector, PlayerId, RoomCode, StoryStage, default_pilot_display_name,
+    DeploymentSector, Faction, FrameModelKind, LobbyPlayerSummary, PlayerId, RoomCode, StoryStage,
+    default_pilot_display_name,
 };
 
 use crate::net_steam::{STEAM_OFFLINE_MESSAGE, SteamFriendEntry};
@@ -11,6 +12,7 @@ use crate::renderer::CameraView;
 pub enum AppScreen {
     TitleMenu,
     MultiplayerModal,
+    StagingLobby,
     Playing,
     Paused,
 }
@@ -94,6 +96,34 @@ pub enum PauseAction {
     Quit,
 }
 
+/// Read-only view model driving the two-column Pre-Match `StagingLobby` screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StagingLobbyState<'a> {
+    pub room_code: Option<&'a str>,
+    pub is_host: bool,
+    pub can_invite_friends: bool,
+    pub connected_count: usize,
+    pub local_player_id: Option<PlayerId>,
+    pub local_faction: Faction,
+    pub local_frame: FrameModelKind,
+    pub local_ready: bool,
+    pub hangar_refit_kind: Option<FrameModelKind>,
+    pub roster: &'a [LobbyPlayerSummary],
+}
+
+/// User action emitted by the Pre-Match `StagingLobby` UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StagingLobbyAction {
+    None,
+    SelectFaction(Faction),
+    SelectFrame(FrameModelKind),
+    ToggleReady,
+    CopyRoomCode(String),
+    InviteFriends,
+    DeployMatch,
+    LeaveLobby,
+}
+
 const BRASS: egui::Color32 = egui::Color32::from_rgb(236, 194, 102);
 const BRASS_BRIGHT: egui::Color32 = egui::Color32::from_rgb(250, 222, 138);
 const PARCHMENT: egui::Color32 = egui::Color32::from_rgb(238, 228, 204);
@@ -130,6 +160,24 @@ pub fn barn_hangar_orbit_camera(time_sec: f32) -> CameraView {
         4.55 + (time_sec * 0.25).sin() * 0.18,
         ORBIT_CENTER.z + angle.cos() * RADIUS,
     );
+    let dir = (TARGET - eye).normalize_or(Vec3::NEG_Z);
+    let pitch = dir.y.clamp(-1.0, 1.0).asin();
+    let yaw = (-dir.x).atan2(-dir.z);
+    CameraView {
+        eye,
+        yaw,
+        pitch,
+        roll: 0.0,
+    }
+}
+
+/// Gentle elevated overview camera framing *Concord Valley* behind the Pre-Match Staging Lobby.
+pub fn concord_valley_lobby_camera(time_sec: f32) -> CameraView {
+    const TARGET: Vec3 = Vec3::new(-3.0, 2.5, 0.0);
+    const RADIUS: f32 = 86.0;
+    const ELEVATION: f32 = 34.0;
+    let angle = 0.25 + (time_sec * 0.08).sin() * 0.45;
+    let eye = Vec3::new(angle.sin() * RADIUS, ELEVATION, angle.cos() * RADIUS);
     let dir = (TARGET - eye).normalize_or(Vec3::NEG_Z);
     let pitch = dir.y.clamp(-1.0, 1.0).asin();
     let yaw = (-dir.x).atan2(-dir.z);
@@ -562,6 +610,340 @@ fn parse_port(raw: &str, allow_zero: bool) -> Result<u16, String> {
     Ok(port)
 }
 
+/// Draws the two-column Pre-Match Staging Lobby (`CONTINENTAL MILITIA` vs `ORBITAL CROWN`).
+pub fn draw_staging_lobby(
+    ctx: &egui::Context,
+    state: &StagingLobbyState<'_>,
+) -> StagingLobbyAction {
+    let mut action = StagingLobbyAction::None;
+    draw_dim_scrim(ctx, "staging_lobby_scrim");
+
+    let area = egui::Area::new(egui::Id::unique("staging_lobby_panel"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .movable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(modal_bg())
+                .stroke(egui::Stroke::new(1.5, BRASS))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(26, 22))
+                .show(ui, |ui| {
+                    ui.set_width(780.0);
+                    draw_lobby_header(ui, state, &mut action);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+
+                    ui.columns(2, |cols| {
+                        draw_lobby_faction_column(
+                            &mut cols[0],
+                            Faction::ContinentalMilitia,
+                            "JOIN MILITIA",
+                            SKY_CYAN,
+                            state,
+                            &mut action,
+                        );
+                        draw_lobby_faction_column(
+                            &mut cols[1],
+                            Faction::OrbitalCrown,
+                            "JOIN CROWN",
+                            ERR_CORAL,
+                            state,
+                            &mut action,
+                        );
+                    });
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    draw_lobby_frame_picker(ui, state, &mut action);
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    draw_lobby_footer(ui, state, &mut action);
+                });
+        });
+    ctx.move_to_top(area.response.layer_id);
+
+    action
+}
+
+fn draw_lobby_header(
+    ui: &mut egui::Ui,
+    state: &StagingLobbyState<'_>,
+    action: &mut StagingLobbyAction,
+) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(
+                egui::RichText::new("STAGING LOBBY // CONCORD VALLEY")
+                    .size(22.0)
+                    .strong()
+                    .color(BRASS_BRIGHT),
+            );
+            ui.horizontal(|ui| {
+                if let Some(code) = state.room_code {
+                    ui.label(egui::RichText::new("ROOM CODE:").size(11.5).color(MUTED));
+                    ui.colored_label(SKY_CYAN, egui::RichText::new(code).monospace().strong());
+                } else {
+                    ui.colored_label(MUTED, egui::RichText::new("CONNECTING...").size(11.5));
+                }
+            });
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(code) = state.room_code
+                && ui.button("COPY ROOM CODE").clicked()
+            {
+                *action = StagingLobbyAction::CopyRoomCode(code.to_string());
+            }
+            if state.can_invite_friends && ui.button("INVITE FRIENDS").clicked() {
+                *action = StagingLobbyAction::InviteFriends;
+            }
+        });
+    });
+}
+
+fn draw_lobby_faction_column(
+    ui: &mut egui::Ui,
+    faction: Faction,
+    join_label: &str,
+    accent: egui::Color32,
+    state: &StagingLobbyState<'_>,
+    action: &mut StagingLobbyAction,
+) {
+    let is_local_faction = state.local_faction == faction;
+    egui::Frame::new()
+        .fill(egui::Color32::from_rgba_unmultiplied(18, 22, 34, 210))
+        .stroke(egui::Stroke::new(
+            if is_local_faction { 1.6 } else { 1.0 },
+            if is_local_faction { accent } else { MUTED },
+        ))
+        .corner_radius(5.0)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_min_height(140.0);
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(faction.label())
+                        .size(13.0)
+                        .strong()
+                        .color(accent),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if is_local_faction {
+                        ui.small(egui::RichText::new("SELECTED").color(accent));
+                    } else if ui.small_button(join_label).clicked() {
+                        *action = StagingLobbyAction::SelectFaction(faction);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+
+            let members: Vec<&LobbyPlayerSummary> = state
+                .roster
+                .iter()
+                .filter(|p| p.faction == faction)
+                .collect();
+            if members.is_empty() {
+                ui.small(egui::RichText::new("No Pilots assigned.").color(MUTED));
+            } else {
+                for p in members {
+                    let is_you = state.local_player_id == Some(p.player_id);
+                    ui.horizontal(|ui| {
+                        let name_label = if is_you {
+                            format!("{} (YOU)", p.display_name)
+                        } else {
+                            p.display_name.clone()
+                        };
+                        ui.label(egui::RichText::new(name_label).color(PARCHMENT).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (badge, col) = if p.ready {
+                                ("READY", OK_GREEN)
+                            } else {
+                                ("NOT READY", WARN_AMBER)
+                            };
+                            ui.small(egui::RichText::new(badge).strong().color(col));
+                        });
+                    });
+                    ui.small(
+                        egui::RichText::new(format!("  Frame: {}", p.selected_frame.display_name()))
+                            .color(MUTED),
+                    );
+                    ui.add_space(4.0);
+                }
+            }
+        });
+}
+
+fn draw_lobby_frame_picker(
+    ui: &mut egui::Ui,
+    state: &StagingLobbyState<'_>,
+    action: &mut StagingLobbyAction,
+) {
+    ui.label(
+        egui::RichText::new(format!(
+            "STARTING TACTICAL FRAME — {}",
+            state.local_faction.label()
+        ))
+        .size(11.5)
+        .strong()
+        .color(BRASS),
+    );
+    ui.add_space(4.0);
+    let variants = FrameModelKind::standard_for_faction(state.local_faction);
+    ui.horizontal_wrapped(|ui| {
+        for kind in variants {
+            let selected = state.local_frame == kind;
+            let text = egui::RichText::new(format!(
+                "{} ({})",
+                kind.display_name(),
+                kind.role().label()
+            ))
+            .size(12.0)
+            .color(if selected { BRASS_BRIGHT } else { PARCHMENT });
+            let btn = egui::Button::new(text)
+                .fill(if selected {
+                    egui::Color32::from_rgba_unmultiplied(46, 54, 78, 240)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(24, 28, 40, 220)
+                })
+                .stroke(egui::Stroke::new(
+                    if selected { 1.6 } else { 1.0 },
+                    if selected {
+                        BRASS
+                    } else {
+                        egui::Color32::from_rgb(112, 98, 72)
+                    },
+                ));
+            if ui.add(btn).clicked() {
+                *action = StagingLobbyAction::SelectFrame(kind);
+            }
+        }
+    });
+    ui.add_space(4.0);
+    match state.local_faction {
+        Faction::ContinentalMilitia => {
+            if state.hangar_refit_kind == Some(state.local_frame) {
+                ui.small(
+                    egui::RichText::new(format!(
+                        "BARN HANGAR REFIT ACTIVE — deploying custom {} Chassis loadout.",
+                        state.local_frame.display_name()
+                    ))
+                    .color(OK_GREEN),
+                );
+            } else if let Some(refit_kind) = state.hangar_refit_kind {
+                ui.small(
+                    egui::RichText::new(format!(
+                        "Saved Barn Hangar refit applies to {} (select it on Continental Militia to deploy custom loadout).",
+                        refit_kind.display_name()
+                    ))
+                    .color(MUTED),
+                );
+            }
+        }
+        Faction::OrbitalCrown => {
+            ui.small(
+                egui::RichText::new(
+                    "Orbital Crown Tactical Frames always deploy factory-new.",
+                )
+                .color(MUTED),
+            );
+        }
+    }
+}
+
+fn draw_lobby_footer(
+    ui: &mut egui::Ui,
+    state: &StagingLobbyState<'_>,
+    action: &mut StagingLobbyAction,
+) {
+    if state.is_host && state.connected_count <= 1 {
+        ui.small(
+            egui::RichText::new(
+                "Solo host — friends can still join mid-match using the Room Code.",
+            )
+            .color(WARN_AMBER),
+        );
+        ui.add_space(4.0);
+    }
+    ui.horizontal(|ui| {
+        let ready_label = if state.local_ready {
+            "CANCEL READY"
+        } else {
+            "READY"
+        };
+        if ui
+            .add_sized(
+                [150.0, 34.0],
+                egui::Button::new(
+                    egui::RichText::new(ready_label)
+                        .size(13.0)
+                        .strong()
+                        .color(if state.local_ready {
+                            WARN_AMBER
+                        } else {
+                            OK_GREEN
+                        }),
+                )
+                .fill(egui::Color32::from_rgba_unmultiplied(24, 34, 42, 230))
+                .stroke(egui::Stroke::new(
+                    1.2,
+                    if state.local_ready {
+                        WARN_AMBER
+                    } else {
+                        OK_GREEN
+                    },
+                )),
+            )
+            .clicked()
+        {
+            *action = StagingLobbyAction::ToggleReady;
+        }
+        if ui
+            .add_sized(
+                [140.0, 34.0],
+                egui::Button::new(egui::RichText::new("LEAVE LOBBY").size(13.0).color(PARCHMENT))
+                    .fill(egui::Color32::from_rgba_unmultiplied(24, 28, 40, 220))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_rgb(112, 98, 72),
+                    )),
+            )
+            .clicked()
+        {
+            *action = StagingLobbyAction::LeaveLobby;
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if state.is_host {
+                if ui
+                    .add_sized(
+                        [260.0, 36.0],
+                        egui::Button::new(
+                            egui::RichText::new("DEPLOY TO CONCORD VALLEY")
+                                .size(13.5)
+                                .strong()
+                                .color(BRASS_BRIGHT),
+                        )
+                        .fill(egui::Color32::from_rgba_unmultiplied(46, 54, 78, 240))
+                        .stroke(egui::Stroke::new(1.5, BRASS)),
+                    )
+                    .clicked()
+                {
+                    *action = StagingLobbyAction::DeployMatch;
+                }
+            } else {
+                ui.colored_label(
+                    MUTED,
+                    egui::RichText::new("Waiting for Host to deploy...").size(12.5),
+                );
+            }
+        });
+    });
+}
+
 /// Draws the centered `[Esc]` Pause Menu. `Copy Room Code` appears only when `room_code` is `Some`.
 pub fn draw_pause_menu(
     ctx: &egui::Context,
@@ -812,5 +1194,50 @@ mod tests {
         );
         assert_eq!(parse_port("27015", false), Ok(27015));
         assert_eq!(parse_port("0", true), Ok(0));
+    }
+
+    #[test]
+    fn staging_lobby_renders_both_faction_columns_and_host_controls() {
+        let ctx = egui::Context::default();
+        let roster = vec![
+            LobbyPlayerSummary {
+                player_id: PlayerId(1),
+                display_name: "Host".to_string(),
+                faction: Faction::ContinentalMilitia,
+                selected_frame: FrameModelKind::Minuteman,
+                ready: true,
+            },
+            LobbyPlayerSummary {
+                player_id: PlayerId(2),
+                display_name: "Rival".to_string(),
+                faction: Faction::OrbitalCrown,
+                selected_frame: FrameModelKind::Arbalest,
+                ready: false,
+            },
+        ];
+        let state = StagingLobbyState {
+            room_code: Some("LOC-127.0.0.1:27015"),
+            is_host: true,
+            can_invite_friends: false,
+            connected_count: 2,
+            local_player_id: Some(PlayerId(1)),
+            local_faction: Faction::ContinentalMilitia,
+            local_frame: FrameModelKind::Minuteman,
+            local_ready: true,
+            hangar_refit_kind: Some(FrameModelKind::Minuteman),
+            roster: &roster,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let act = draw_staging_lobby(ui.ctx(), &state);
+                assert_eq!(act, StagingLobbyAction::None);
+            },
+        );
+        out.textures_delta.clear();
     }
 }

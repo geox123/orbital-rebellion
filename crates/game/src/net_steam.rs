@@ -128,6 +128,11 @@ impl SharedSteamSession {
             .unwrap_or_else(|| default_pilot_display_name(PlayerId(1)))
     }
 
+    /// Returns the local Steam user's 64-bit Steam ID when online.
+    pub fn local_steam_id(&self) -> Option<u64> {
+        self.client.as_ref().map(|c| c.user().steam_id().raw())
+    }
+
     /// Queries the immediate Steam Friends list, sorting joinable and online friends first.
     pub fn friends_snapshot(&self) -> Vec<SteamFriendEntry> {
         let Some(steam) = &self.client else {
@@ -322,5 +327,11 @@ impl SteamRelayClient {
                 reason: format!("Steam send_packets failed: {err}"),
             };
         }
+    }
+
+    /// Gracefully notifies the Steam Host immediately so lobby/match state cleans up promptly.
+    pub fn disconnect(&mut self) {
+        self.transport.disconnect();
+        self.core.client.disconnect();
     }
 }

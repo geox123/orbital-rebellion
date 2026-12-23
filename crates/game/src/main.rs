@@ -23,8 +23,9 @@ use combat_visuals::{
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
 use menu_ui::{
-    AppScreen, MultiplayerModalAction, MultiplayerModalState, PauseAction, StorySaveSummary,
-    TitleAction, barn_hangar_orbit_camera,
+    AppScreen, MultiplayerModalAction, MultiplayerModalState, PauseAction, StagingLobbyAction,
+    StagingLobbyState, StorySaveSummary, TitleAction, barn_hangar_orbit_camera,
+    concord_valley_lobby_camera,
 };
 use net_steam::{SharedSteamSession, SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
@@ -34,10 +35,11 @@ use orbital_rebellion_engine::{
     FinaleConfig, FinaleEvent, FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind,
     FramePrototype, FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation,
     HostNetSession, HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent,
-    KnoxPosture, KnoxSnapshot, LimbSocket, MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput,
-    PilotSnapshot, PilotTuning, PlayerId, RoomCode, SectorScene, SeveredLimbDebrisSnapshot,
-    SkirmishConfig, SkirmishEvent, StoryCampaignState, StoryEvent, TacticalCommand, TraversalState,
-    WeaponCatalog, WeaponSpec,
+    KnoxPosture, KnoxSnapshot, LimbSocket, LobbyPlayerSummary, MAX_HUMAN_PLAYERS, MatchPhase,
+    NetInputFrame, PilotInput, PilotSnapshot, PilotTuning, PlayerId, RoomCode, SectorScene,
+    SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent, StoryCampaignState, StoryEvent,
+    TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec, clamp_multiplayer_frame,
+    normalize_frame_for_faction,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -222,7 +224,8 @@ impl GameNetRuntime {
         match self {
             Self::UdpHost(h) => h.shutdown_gracefully(reason),
             Self::SteamHost(h) => h.shutdown_gracefully(reason),
-            Self::UdpClient(_) | Self::SteamClient(_) => {}
+            Self::UdpClient(c) => c.disconnect(),
+            Self::SteamClient(c) => c.disconnect(),
         }
     }
 
@@ -252,6 +255,18 @@ impl GameNetRuntime {
             Self::SteamClient(c) => Some(&c.core),
             _ => None,
         }
+    }
+
+    fn client_core_mut(&mut self) -> Option<&mut ClientSessionCore> {
+        match self {
+            Self::UdpClient(c) => Some(&mut c.core),
+            Self::SteamClient(c) => Some(&mut c.core),
+            _ => None,
+        }
+    }
+
+    fn is_host(&self) -> bool {
+        matches!(self, Self::UdpHost(_) | Self::SteamHost(_))
     }
 
     fn hud_state(&self) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
@@ -436,6 +451,81 @@ fn refresh_mp_modal_steam_state(state: &mut AppState) {
     state.mp_modal.last_friends_refresh_sec = state.start_time.elapsed().as_secs_f32();
 }
 
+fn make_process_reconnect_key() -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("local-{}-{nanos}", std::process::id())
+}
+
+fn resolve_reconnect_key(steam_session: &SharedSteamSession, fallback: &str) -> String {
+    steam_session
+        .local_steam_id()
+        .map(|id| format!("steam:{id}"))
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+fn apply_local_lobby_identity(
+    rt: &mut GameNetRuntime,
+    steam_session: &SharedSteamSession,
+    fallback_reconnect_key: &str,
+    hangar_profile: &BarnHangarProfile,
+    local_faction: Faction,
+    local_frame: FrameModelKind,
+    local_ready: bool,
+) {
+    let key = resolve_reconnect_key(steam_session, fallback_reconnect_key);
+    let mut loadout = hangar_profile.active_loadout.clone();
+    loadout.base_kind = clamp_multiplayer_frame(loadout.base_kind);
+    let display_name = if steam_session.is_online() {
+        steam_session.local_display_name()
+    } else if rt.is_host() {
+        "Host".to_string()
+    } else {
+        "Pilot".to_string()
+    };
+    if let Some(host) = rt.host_core_mut() {
+        host.set_player_identity(PlayerId(1), &display_name, Some(&key), Some(loadout));
+        host.update_player_lobby_selection(PlayerId(1), local_faction, local_frame, local_ready);
+    } else if let Some(client) = rt.client_core_mut() {
+        client.configure_identity(display_name, key, Some(loadout));
+    }
+}
+
+fn leave_multiplayer_to_title(
+    state: &mut AppState,
+    paths: &AssetPaths,
+    reason_toast: Option<String>,
+) {
+    if let Some(mut rt) = state.net_runtime.take() {
+        rt.shutdown_host("host returned to title");
+    }
+    state.steam_session.clear_rich_presence();
+    state.room_code = None;
+    state.story_campaign = None;
+    state.game_mode = GameMode::MultiplayerSkirmish;
+    state.tactical_map_open = false;
+    state.hangar_ui_open = false;
+    state.foundry_return_to_title = false;
+    state.mp_return_to_pause = false;
+    state.mp_return_to_lobby = false;
+    state.local_mp_ready = false;
+    state.last_synced_lobby_pid = None;
+    state.story_save_summary = load_story_save_summary(&paths.story_save_file);
+    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+    state.keys.clear();
+    state.fire_held = false;
+    state.rmb_held = false;
+    if let Err(err) = load_sector_into_state(state, paths, ActiveSector::BarnHangar) {
+        state.toast = Some((format!("TITLE LOAD FAILED: {err}"), Instant::now()));
+    }
+    if let Some(msg) = reason_toast {
+        state.toast = Some((msg, Instant::now()));
+    }
+    state.screen = AppScreen::TitleMenu;
+}
+
 fn launch_multiplayer_session(
     state: &mut AppState,
     paths: &AssetPaths,
@@ -469,10 +559,11 @@ fn launch_multiplayer_session(
         nav_maps.clone(),
         knox_barks.clone(),
     );
-    let Some(rt) = new_rt else {
+    let Some(mut rt) = new_rt else {
         state.net_runtime = None;
         state.room_code = None;
         state.mp_return_to_pause = false;
+        state.mp_return_to_lobby = false;
         state.keys.clear();
         state.fire_held = false;
         state.rmb_held = false;
@@ -481,6 +572,20 @@ fn launch_multiplayer_session(
         refresh_mp_modal_steam_state(state);
         return Err(msg.unwrap_or_else(|| "Failed to start multiplayer session".to_string()));
     };
+
+    state.local_mp_ready = false;
+    state.last_synced_lobby_pid = None;
+    state.local_mp_frame =
+        normalize_frame_for_faction(state.local_mp_faction, state.local_mp_frame);
+    apply_local_lobby_identity(
+        &mut rt,
+        &state.steam_session,
+        &state.local_reconnect_key,
+        &state.hangar_profile,
+        state.local_mp_faction,
+        state.local_mp_frame,
+        state.local_mp_ready,
+    );
 
     let mut sim = HeadlessSimulation::with_all_catalogs(
         &scene,
@@ -515,7 +620,12 @@ fn launch_multiplayer_session(
     state.hangar_ui_open = false;
     state.foundry_return_to_title = false;
     state.mp_return_to_pause = false;
-    state.screen = AppScreen::Playing;
+    state.mp_return_to_lobby = false;
+    state.keys.clear();
+    state.fire_held = false;
+    state.rmb_held = false;
+    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+    state.screen = AppScreen::StagingLobby;
     refresh_mp_modal_steam_state(state);
     Ok(msg.unwrap_or_else(|| "MULTIPLAYER SESSION STARTED".to_string()))
 }
@@ -572,6 +682,12 @@ struct AppState {
     steam_session: SharedSteamSession,
     mp_modal: MultiplayerModalState,
     mp_return_to_pause: bool,
+    mp_return_to_lobby: bool,
+    local_mp_faction: Faction,
+    local_mp_frame: FrameModelKind,
+    local_mp_ready: bool,
+    local_reconnect_key: String,
+    last_synced_lobby_pid: Option<PlayerId>,
     hangar_profile: BarnHangarProfile,
     hangar_ui_open: bool,
     foundry_return_to_title: bool,
@@ -806,7 +922,10 @@ impl ApplicationHandler for App {
         });
 
         let mut steam_session = SharedSteamSession::new(steam_app_id());
-        let (net_runtime, net_toast_msg) = match &self.net_mode {
+        let local_reconnect_key = make_process_reconnect_key();
+        let local_mp_faction = Faction::ContinentalMilitia;
+        let local_mp_frame = FrameModelKind::Minuteman;
+        let (mut net_runtime, net_toast_msg) = match &self.net_mode {
             Some(mode) => init_net_runtime(
                 mode,
                 &mut steam_session,
@@ -817,7 +936,23 @@ impl ApplicationHandler for App {
             ),
             None => (None, None),
         };
+        if let Some(rt) = net_runtime.as_mut() {
+            apply_local_lobby_identity(
+                rt,
+                &steam_session,
+                &local_reconnect_key,
+                &hangar_profile,
+                local_mp_faction,
+                local_mp_frame,
+                false,
+            );
+        }
         let room_code = initial_room_code(net_runtime.as_ref(), self.net_mode.as_ref());
+        let initial_screen = if self.net_mode.is_some() && net_runtime.is_none() {
+            AppScreen::TitleMenu
+        } else {
+            self.initial_screen
+        };
         let startup_toast = net_toast_msg
             .or_else(|| self.startup_toast.take())
             .map(|m| (m, Instant::now()));
@@ -870,15 +1005,21 @@ impl ApplicationHandler for App {
             steam_session,
             mp_modal: MultiplayerModalState::default(),
             mp_return_to_pause: false,
+            mp_return_to_lobby: false,
+            local_mp_faction,
+            local_mp_frame,
+            local_mp_ready: false,
+            local_reconnect_key,
+            last_synced_lobby_pid: None,
             hangar_profile,
-            hangar_ui_open: self.initial_screen == AppScreen::Playing
+            hangar_ui_open: initial_screen == AppScreen::Playing
                 && self.sector == ActiveSector::BarnHangar,
             foundry_return_to_title: false,
             current_sector: self.sector,
             game_mode: self.game_mode,
             story_campaign,
             story_save_summary,
-            screen: self.initial_screen,
+            screen: initial_screen,
             room_code,
             overdrive_queued: false,
             finale_subtitle: None,
@@ -982,14 +1123,17 @@ impl ApplicationHandler for App {
                                         state.screen = AppScreen::Playing;
                                     }
                                     AppScreen::MultiplayerModal => {
-                                        if state.mp_return_to_pause {
+                                        if state.mp_return_to_lobby {
+                                            state.mp_return_to_lobby = false;
+                                            state.screen = AppScreen::StagingLobby;
+                                        } else if state.mp_return_to_pause {
                                             state.mp_return_to_pause = false;
                                             state.screen = AppScreen::Paused;
                                         } else {
                                             state.screen = AppScreen::TitleMenu;
                                         }
                                     }
-                                    AppScreen::TitleMenu => {}
+                                    AppScreen::StagingLobby | AppScreen::TitleMenu => {}
                                 }
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
@@ -1418,6 +1562,27 @@ impl ApplicationHandler for App {
                     }
                 }
 
+                // Mid-match rejoin or host deployment: remote client enters Playing automatically.
+                if state.screen == AppScreen::StagingLobby
+                    && let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && c_core.match_phase == MatchPhase::ActiveMatch
+                {
+                    state.screen = AppScreen::Playing;
+                    state.toast = Some(("DEPLOYED TO CONCORD VALLEY".to_string(), Instant::now()));
+                }
+                // Hydrate local lobby selection once on initial connect/rejoin so restored host
+                // preferences stick without clobbering optimistic local clicks during round-trips.
+                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && let ClientConnectionState::Connected { player_id, .. } = c_core.state
+                    && state.last_synced_lobby_pid != Some(player_id)
+                    && let Some(me) = c_core.lobby_roster.iter().find(|r| r.player_id == player_id)
+                {
+                    state.local_mp_faction = me.faction;
+                    state.local_mp_frame = me.selected_frame;
+                    state.local_mp_ready = me.ready;
+                    state.last_synced_lobby_pid = Some(player_id);
+                }
+
                 let time_sec = state.start_time.elapsed().as_secs_f32();
                 if state.screen == AppScreen::MultiplayerModal
                     && state.steam_session.is_online()
@@ -1503,9 +1668,20 @@ impl ApplicationHandler for App {
                     }
                 };
 
-                let in_menu_backdrop = matches!(state.screen, AppScreen::TitleMenu)
-                    || (state.screen == AppScreen::MultiplayerModal && !state.mp_return_to_pause);
-                let (camera, blend_t) = if in_menu_backdrop
+                let in_menu_backdrop = matches!(
+                    state.screen,
+                    AppScreen::TitleMenu | AppScreen::StagingLobby
+                ) || (state.screen == AppScreen::MultiplayerModal
+                    && !state.mp_return_to_pause
+                    && !state.mp_return_to_lobby);
+                let in_lobby_backdrop = state.screen == AppScreen::StagingLobby
+                    || (state.screen == AppScreen::MultiplayerModal && state.mp_return_to_lobby);
+                let (camera, blend_t) = if in_lobby_backdrop
+                    && state.current_sector == ActiveSector::ConcordValley
+                {
+                    state.cam_blend = None;
+                    (concord_valley_lobby_camera(time_sec), 1.0)
+                } else if in_menu_backdrop
                     && state.current_sector == ActiveSector::BarnHangar
                 {
                     state.cam_blend = None;
@@ -1700,8 +1876,13 @@ impl ApplicationHandler for App {
                     append_remote_pilots(&mut state.dynamic_meshes, &remote_pilots);
                 }
                 let mut return_to_local_clicked = false;
-                if net_disconnect_reason.is_some() && state.cursor_captured {
-                    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                if let Some(reason) = net_disconnect_reason.clone() {
+                    leave_multiplayer_to_title(
+                        state,
+                        &self.paths,
+                        Some(format!("DISCONNECTED — {reason}")),
+                    );
+                    return;
                 }
                 state.renderer.upload_dynamic_meshes(
                     &state.dynamic_meshes.outlined_verts,
@@ -1752,6 +1933,7 @@ impl ApplicationHandler for App {
                 let mut story_res = story_ui::StoryUiResult::default();
                 let mut title_action = TitleAction::None;
                 let mut mp_modal_action = MultiplayerModalAction::None;
+                let mut lobby_action = StagingLobbyAction::None;
                 let mut pause_action = PauseAction::None;
                 let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
@@ -1766,6 +1948,73 @@ impl ApplicationHandler for App {
                         AppScreen::MultiplayerModal => {
                             mp_modal_action =
                                 menu_ui::draw_multiplayer_modal(ui.ctx(), &mut state.mp_modal);
+                        }
+                        AppScreen::StagingLobby => {
+                            let (is_host, can_invite_friends, connected_count, local_player_id, roster) =
+                                match state.net_runtime.as_ref() {
+                                    Some(GameNetRuntime::UdpHost(h)) => (
+                                        true,
+                                        false,
+                                        h.core.connected_player_count(),
+                                        Some(PlayerId(1)),
+                                        h.core.lobby_roster(),
+                                    ),
+                                    Some(GameNetRuntime::SteamHost(h)) => (
+                                        true,
+                                        state.room_code.is_some(),
+                                        h.core.connected_player_count(),
+                                        Some(PlayerId(1)),
+                                        h.core.lobby_roster(),
+                                    ),
+                                    Some(GameNetRuntime::UdpClient(c)) => {
+                                        let pid = match c.core.state {
+                                            ClientConnectionState::Connected {
+                                                player_id, ..
+                                            } => Some(player_id),
+                                            _ => None,
+                                        };
+                                        (
+                                            false,
+                                            false,
+                                            c.core.lobby_roster.len().max(1),
+                                            pid,
+                                            c.core.lobby_roster.clone(),
+                                        )
+                                    }
+                                    Some(GameNetRuntime::SteamClient(c)) => {
+                                        let pid = match c.core.state {
+                                            ClientConnectionState::Connected {
+                                                player_id, ..
+                                            } => Some(player_id),
+                                            _ => None,
+                                        };
+                                        (
+                                            false,
+                                            false,
+                                            c.core.lobby_roster.len().max(1),
+                                            pid,
+                                            c.core.lobby_roster.clone(),
+                                        )
+                                    }
+                                    None => (false, false, 1, None, Vec::<LobbyPlayerSummary>::new()),
+                                };
+                            let hangar_refit_kind = Some(clamp_multiplayer_frame(
+                                state.hangar_profile.active_loadout.base_kind,
+                            ))
+                            .filter(|k| k.faction() == Faction::ContinentalMilitia);
+                            let view = StagingLobbyState {
+                                room_code: state.room_code.as_deref(),
+                                is_host,
+                                can_invite_friends,
+                                connected_count,
+                                local_player_id,
+                                local_faction: state.local_mp_faction,
+                                local_frame: state.local_mp_frame,
+                                local_ready: state.local_mp_ready,
+                                hangar_refit_kind,
+                                roster: &roster,
+                            };
+                            lobby_action = menu_ui::draw_staging_lobby(ui.ctx(), &view);
                         }
                         AppScreen::Playing | AppScreen::Paused => {
                     let params = HudParams {
@@ -2191,12 +2440,106 @@ impl ApplicationHandler for App {
                         state.toast = Some(("ROOM CODE COPIED".to_string(), Instant::now()));
                     }
                     MultiplayerModalAction::Back => {
-                        if state.mp_return_to_pause {
+                        if state.mp_return_to_lobby {
+                            state.mp_return_to_lobby = false;
+                            state.screen = AppScreen::StagingLobby;
+                        } else if state.mp_return_to_pause {
                             state.mp_return_to_pause = false;
                             state.screen = AppScreen::Paused;
                         } else {
                             state.screen = AppScreen::TitleMenu;
                         }
+                    }
+                }
+                match lobby_action {
+                    StagingLobbyAction::None => {}
+                    StagingLobbyAction::SelectFaction(faction) => {
+                        state.local_mp_faction = faction;
+                        state.local_mp_frame =
+                            normalize_frame_for_faction(faction, state.local_mp_frame);
+                        if let Some(rt) = state.net_runtime.as_mut() {
+                            if let Some(host) = rt.host_core_mut() {
+                                host.update_player_lobby_selection(
+                                    PlayerId(1),
+                                    state.local_mp_faction,
+                                    state.local_mp_frame,
+                                    state.local_mp_ready,
+                                );
+                            } else if let Some(client) = rt.client_core_mut() {
+                                client.send_lobby_selection(
+                                    state.local_mp_faction,
+                                    state.local_mp_frame,
+                                    state.local_mp_ready,
+                                );
+                            }
+                        }
+                    }
+                    StagingLobbyAction::SelectFrame(kind) => {
+                        state.local_mp_frame =
+                            normalize_frame_for_faction(state.local_mp_faction, kind);
+                        if let Some(rt) = state.net_runtime.as_mut() {
+                            if let Some(host) = rt.host_core_mut() {
+                                host.update_player_lobby_selection(
+                                    PlayerId(1),
+                                    state.local_mp_faction,
+                                    state.local_mp_frame,
+                                    state.local_mp_ready,
+                                );
+                            } else if let Some(client) = rt.client_core_mut() {
+                                client.send_lobby_selection(
+                                    state.local_mp_faction,
+                                    state.local_mp_frame,
+                                    state.local_mp_ready,
+                                );
+                            }
+                        }
+                    }
+                    StagingLobbyAction::ToggleReady => {
+                        state.local_mp_ready = !state.local_mp_ready;
+                        if let Some(rt) = state.net_runtime.as_mut() {
+                            if let Some(host) = rt.host_core_mut() {
+                                host.update_player_lobby_selection(
+                                    PlayerId(1),
+                                    state.local_mp_faction,
+                                    state.local_mp_frame,
+                                    state.local_mp_ready,
+                                );
+                            } else if let Some(client) = rt.client_core_mut() {
+                                client.send_lobby_selection(
+                                    state.local_mp_faction,
+                                    state.local_mp_frame,
+                                    state.local_mp_ready,
+                                );
+                            }
+                        }
+                    }
+                    StagingLobbyAction::CopyRoomCode(code) => {
+                        state.egui_ctx.copy_text(code);
+                        state.toast = Some(("ROOM CODE COPIED".to_string(), Instant::now()));
+                    }
+                    StagingLobbyAction::InviteFriends => {
+                        let _ = state.steam_session.ensure_initialized();
+                        state.mp_return_to_lobby = true;
+                        state.mp_return_to_pause = false;
+                        state.mp_modal.room_code_error = None;
+                        state.mp_modal.local_port_error = None;
+                        refresh_mp_modal_steam_state(state);
+                        state.screen = AppScreen::MultiplayerModal;
+                    }
+                    StagingLobbyAction::DeployMatch => {
+                        if let Some(host) = state
+                            .net_runtime
+                            .as_mut()
+                            .and_then(GameNetRuntime::host_core_mut)
+                        {
+                            host.deploy_match();
+                            state.screen = AppScreen::Playing;
+                            state.toast =
+                                Some(("DEPLOYED TO CONCORD VALLEY".to_string(), Instant::now()));
+                        }
+                    }
+                    StagingLobbyAction::LeaveLobby => {
+                        leave_multiplayer_to_title(state, &self.paths, None);
                     }
                 }
                 match pause_action {
@@ -2217,30 +2560,7 @@ impl ApplicationHandler for App {
                         state.screen = AppScreen::MultiplayerModal;
                     }
                     PauseAction::ReturnToTitle => {
-                        if let Some(rt) = &mut state.net_runtime {
-                            rt.shutdown_host("host returned to title");
-                        }
-                        state.steam_session.clear_rich_presence();
-                        state.net_runtime = None;
-                        state.room_code = None;
-                        state.story_campaign = None;
-                        state.game_mode = GameMode::MultiplayerSkirmish;
-                        state.tactical_map_open = false;
-                        state.hangar_ui_open = false;
-                        state.foundry_return_to_title = false;
-                        state.story_save_summary =
-                            load_story_save_summary(&self.paths.story_save_file);
-                        set_cursor_capture(&state.window, &mut state.cursor_captured, false);
-                        state.keys.clear();
-                        state.fire_held = false;
-                        state.rmb_held = false;
-                        if let Err(err) =
-                            load_sector_into_state(state, &self.paths, ActiveSector::BarnHangar)
-                        {
-                            state.toast =
-                                Some((format!("TITLE LOAD FAILED: {err}"), Instant::now()));
-                        }
-                        state.screen = AppScreen::TitleMenu;
+                        leave_multiplayer_to_title(state, &self.paths, None);
                     }
                     PauseAction::Quit => {
                         if let Some(rt) = &mut state.net_runtime {
@@ -3456,7 +3776,9 @@ where
             _ => {}
         }
     }
-    let initial_screen = if has_gameplay_override {
+    let initial_screen = if net_mode.is_some() {
+        AppScreen::StagingLobby
+    } else if has_gameplay_override {
         AppScreen::Playing
     } else {
         AppScreen::TitleMenu
@@ -3592,7 +3914,7 @@ mod tests {
         let (sec, _, net, _, screen, _) = parse_cli_args_from(args(&["--net-host", "27015"]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::UdpHost(27015)));
-        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(screen, AppScreen::StagingLobby);
 
         let (sec, _, net, _, screen, _) = parse_cli_args_from(args(&["--net-host", "not_a_port"]));
         assert_eq!(sec, ActiveSector::BarnHangar);
@@ -3619,35 +3941,35 @@ mod tests {
         let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&["+connect", &orb]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::SteamJoin(host_id)));
-        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(screen, AppScreen::StagingLobby);
         assert_eq!(toast, None);
 
         let eq_arg = format!("+connect={orb}");
         let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&[&eq_arg]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::SteamJoin(host_id)));
-        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(screen, AppScreen::StagingLobby);
         assert_eq!(toast, None);
 
         let (sec, _, net, _, screen, toast) =
             parse_cli_args_from(args(&["+connect", "LOC-127.0.0.1:27015"]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::UdpJoin("127.0.0.1:27015".to_string())));
-        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(screen, AppScreen::StagingLobby);
         assert_eq!(toast, None);
 
         let (sec, _, net, _, screen, toast) =
             parse_cli_args_from(args(&["+connect", "127.0.0.1:27016"]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::UdpJoin("127.0.0.1:27016".to_string())));
-        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(screen, AppScreen::StagingLobby);
         assert_eq!(toast, None);
 
         let id_str = host_id.to_string();
         let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&["+connect", &id_str]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::SteamJoin(host_id)));
-        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(screen, AppScreen::StagingLobby);
         assert_eq!(toast, None);
 
         let (sec, _, net, _, screen, toast) =

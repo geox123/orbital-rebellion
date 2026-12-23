@@ -52,11 +52,14 @@ pub use nav::{
     scene_colliders_to_trimesh,
 };
 pub use net::{
-    AuthoritativeSnapshotPacket, ClientConnectionState, ClientNetSession, ClientSessionCore,
-    CosmeticDebrisRecord, FrameNetState, HostNetSession, HostSessionCore, InfantryNetState,
-    MAX_HUMAN_PLAYERS, NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState,
+    AuthoritativeSnapshotPacket, CROWN_SPAWN_PAD, ClientConnectionState, ClientControlMessage,
+    ClientNetSession, ClientSessionCore, CosmeticDebrisRecord, FrameNetState, HangarNetLoadout,
+    HostNetSession, HostSessionCore, InfantryNetState, LobbyPlayerSummary, MAX_HUMAN_PLAYERS,
+    MILITIA_SPAWN_PAD, MatchPhase, NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState,
     ReliableNetEvent, SNAPSHOT_INTERVAL_SEC, SyncedCoreEvent, SyncedGraftRecord,
-    SyncedZoneCapture, ZoneNetState, default_pilot_display_name,
+    SyncedZoneCapture, ZoneNetState, clamp_multiplayer_frame, default_frame_for_faction,
+    default_pilot_display_name, faction_spawn_pad, normalize_frame_for_faction,
+    sanitize_display_name,
 };
 pub use room_code::{RoomCode, RoomCodeError};
 pub use scene::{

@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use glam::Vec3;
 use orbital_rebellion_engine::{
-    ArmSide, CapturePointId, ClientConnectionState, ClientNetSession, FIXED_DT, Faction,
-    FrameModelKind, FrameTuning, FrameVariantCatalog, HeadlessSimulation, HostNetSession,
-    KnoxPosture, LanternCoreId, MatchOutcome, NetCoreOwnership, NetInputFrame, PilotTuning,
-    PlayerId, SectorScene, SkirmishConfig, WeaponCatalog,
+    ArmSide, CapturePointId, CROWN_SPAWN_PAD, ChassisLoadout, ChassisPowerState,
+    ClientConnectionState, ClientNetSession, FIXED_DT, Faction, FrameModelKind, FrameTuning,
+    FrameVariantCatalog, HeadlessSimulation, HostNetSession, KnoxPosture, LanternCoreId,
+    MILITIA_SPAWN_PAD, MatchOutcome, MatchPhase, NetCoreOwnership, NetInputFrame, PilotTuning,
+    PlayerId, ReactorKind, SectorScene, SkirmishConfig, WeaponCatalog,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -62,6 +63,9 @@ fn three_peers_complete_concord_valley_match_over_real_udp_loopback() {
     let mut c2 = ClientNetSession::connect_loopback(addr, 1002).unwrap();
     pump_connected(&mut host, &mut [&mut c1, &mut c2]);
     assert_eq!(host.connected_player_count(), 3);
+    assert_eq!(host.match_phase(), MatchPhase::StagingLobby);
+    host.deploy_match();
+    assert_eq!(host.match_phase(), MatchPhase::ActiveMatch);
 
     // Move host (and remote clients) onto Zone B so Militia captures and bleeds Crown tickets to 0.
     let zone_b = host
@@ -139,6 +143,7 @@ fn each_player_owns_and_recalls_personal_lantern_core_independently() {
     let mut c1 = ClientNetSession::connect_loopback(addr, 2001).unwrap();
     let mut c2 = ClientNetSession::connect_loopback(addr, 2002).unwrap();
     pump_connected(&mut host, &mut [&mut c1, &mut c2]);
+    host.deploy_match();
 
     let (p1_id, p1_core) = match c1.state {
         ClientConnectionState::Connected { player_id, core_id } => (player_id, core_id),
@@ -208,6 +213,16 @@ fn simulated_latency_prediction_graft_sync_and_clean_host_disconnect() {
     let mut c1 = ClientNetSession::connect_loopback(addr, 3001).unwrap();
     c1.simulated_latency_sec = 0.08;
     pump_connected(&mut host, &mut [&mut c1]);
+    host.deploy_match();
+    for _ in 0..10 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        if c1.match_phase == MatchPhase::ActiveMatch {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(c1.match_phase, MatchPhase::ActiveMatch);
 
     let start_pos = c1.predicted_pos;
     // Dash & wall-run under 80ms simulated latency: client predicts immediately.
@@ -257,4 +272,307 @@ fn simulated_latency_prediction_graft_sync_and_clean_host_disconnect() {
         thread::sleep(Duration::from_millis(2));
     }
     assert!(matches!(c1.state, ClientConnectionState::ReturnedToMenu { .. }));
+}
+
+#[test]
+fn staging_lobby_freezes_tickets_and_sim_time_until_deploy() {
+    let cfg = SkirmishConfig {
+        starting_tickets: 50.0,
+        ticket_bleed_per_sec: 15.0,
+        capture_rate_per_sec: 10.0,
+        respawn_delay_sec: 1.0,
+        pilot_faction: Faction::ContinentalMilitia,
+    };
+    let mut host = build_host(cfg);
+    let addr = host.local_addr();
+    let mut c1 = ClientNetSession::connect_loopback(addr, 4001).unwrap();
+    pump_connected(&mut host, &mut [&mut c1]);
+
+    let initial_tick = host.sim.snapshot().tick;
+    let initial_sk = host.sim.skirmish_snapshot().unwrap();
+    assert_eq!(host.match_phase(), MatchPhase::StagingLobby);
+
+    // Step aggressively with movement/orders while still in StagingLobby: nothing may advance.
+    let walk_input = NetInputFrame {
+        move_forward: 1.0,
+        sprint: true,
+        ..NetInputFrame::default()
+    };
+    for _ in 0..90 {
+        host.step(walk_input, FIXED_DT);
+        c1.step(walk_input, FIXED_DT);
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    let after_wait_sk = host.sim.skirmish_snapshot().unwrap();
+    assert_eq!(host.sim.snapshot().tick, initial_tick);
+    assert_eq!(after_wait_sk.militia_tickets, initial_sk.militia_tickets);
+    assert_eq!(after_wait_sk.crown_tickets, initial_sk.crown_tickets);
+    assert_eq!(c1.match_phase, MatchPhase::StagingLobby);
+    assert_eq!(
+        c1.latest_snapshot.as_ref().expect("snapshot").phase,
+        MatchPhase::StagingLobby
+    );
+
+    // Once Host deploys, Concord Valley simulation ticks advance.
+    host.deploy_match();
+    for _ in 0..10 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(host.match_phase(), MatchPhase::ActiveMatch);
+    assert_eq!(c1.match_phase, MatchPhase::ActiveMatch);
+    assert!(host.sim.snapshot().tick > initial_tick);
+}
+
+#[test]
+fn lobby_roster_sync_propagates_identity_faction_selection_and_clamps_prototype() {
+    let mut host = build_host(SkirmishConfig::default());
+    let addr = host.local_addr();
+    let mut c1 = ClientNetSession::connect_loopback(addr, 5001).unwrap();
+    let mut c2 = ClientNetSession::connect_loopback(addr, 5002).unwrap();
+    c1.configure_identity("Alice\n\t", "key-alice", None);
+    c2.configure_identity("Bob", "key-bob", None);
+    pump_connected(&mut host, &mut [&mut c1, &mut c2]);
+
+    let p1_id = match c1.state {
+        ClientConnectionState::Connected { player_id, .. } => player_id,
+        _ => panic!("c1 not connected"),
+    };
+    let p2_id = match c2.state {
+        ClientConnectionState::Connected { player_id, .. } => player_id,
+        _ => panic!("c2 not connected"),
+    };
+
+    host.set_player_identity(PlayerId(1), "Commander", Some("key-host"), None);
+    host.update_player_lobby_selection(
+        PlayerId(1),
+        Faction::ContinentalMilitia,
+        FrameModelKind::Prototype, // must clamp to Minuteman
+        true,
+    );
+    // Client 1 tries requesting Story-exclusive Prototype on Militia -> clamped to Minuteman.
+    c1.send_lobby_selection(Faction::ContinentalMilitia, FrameModelKind::Prototype, true);
+    // Client 2 switches to Orbital Crown Arbalest and readies up.
+    c2.send_lobby_selection(Faction::OrbitalCrown, FrameModelKind::Arbalest, true);
+
+    for _ in 0..25 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        c2.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let host_p = host.player_state(PlayerId(1)).unwrap();
+    assert_eq!(host_p.display_name, "Commander");
+    assert_eq!(host_p.selected_frame, FrameModelKind::Minuteman);
+    assert!(host_p.ready);
+
+    let p1 = host.player_state(p1_id).unwrap();
+    assert_eq!(p1.display_name, "Alice");
+    assert_eq!(p1.faction, Faction::ContinentalMilitia);
+    assert_eq!(p1.selected_frame, FrameModelKind::Minuteman);
+    assert!(p1.ready);
+
+    let p2 = host.player_state(p2_id).unwrap();
+    assert_eq!(p2.display_name, "Bob");
+    assert_eq!(p2.faction, Faction::OrbitalCrown);
+    assert_eq!(p2.selected_frame, FrameModelKind::Arbalest);
+    assert!(p2.ready);
+
+    // Client-side roster mirrors host state.
+    assert_eq!(c1.lobby_roster.len(), 3);
+    let c1_sees_p2 = c1.lobby_roster.iter().find(|r| r.player_id == p2_id).unwrap();
+    assert_eq!(c1_sees_p2.display_name, "Bob");
+    assert_eq!(c1_sees_p2.faction, Faction::OrbitalCrown);
+    assert_eq!(c1_sees_p2.selected_frame, FrameModelKind::Arbalest);
+    assert!(c1_sees_p2.ready);
+}
+
+#[test]
+fn deploy_spawns_faction_pads_applies_militia_refit_only_and_skips_crown_refit() {
+    let variants =
+        FrameVariantCatalog::load_ron(repo_path("assets/tuning/frame_variants.ron")).unwrap();
+    let mut custom_loadout = ChassisLoadout::standard(FrameModelKind::IronwallSapper, &variants);
+    custom_loadout.reactor = ReactorKind::SalvagedCrownCapacitor; // +15% max_core_armor
+
+    let mut host = build_host(SkirmishConfig::default());
+    let addr = host.local_addr();
+    let mut c1 = ClientNetSession::connect_loopback(addr, 6001).unwrap();
+    let mut c2 = ClientNetSession::connect_loopback(addr, 6002).unwrap();
+    c1.configure_identity("SapperOne", "key-sapper", Some(custom_loadout.clone()));
+    c2.configure_identity("CrownOne", "key-crown", Some(custom_loadout.clone()));
+    pump_connected(&mut host, &mut [&mut c1, &mut c2]);
+
+    let (p1_id, p1_core) = match c1.state {
+        ClientConnectionState::Connected { player_id, core_id } => (player_id, core_id),
+        _ => panic!("c1 not connected"),
+    };
+    let (p2_id, p2_core) = match c2.state {
+        ClientConnectionState::Connected { player_id, core_id } => (player_id, core_id),
+        _ => panic!("c2 not connected"),
+    };
+
+    c1.send_lobby_selection(
+        Faction::ContinentalMilitia,
+        FrameModelKind::IronwallSapper,
+        true,
+    );
+    // Orbital Crown player selects Aegis (even though they sent an IronwallSapper refit).
+    c2.send_lobby_selection(Faction::OrbitalCrown, FrameModelKind::Aegis, true);
+    for _ in 0..20 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        c2.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    host.deploy_match();
+
+    let p1 = host.player_state(p1_id).unwrap();
+    let p2 = host.player_state(p2_id).unwrap();
+    let host_p = host.player_state(PlayerId(1)).unwrap();
+
+    // Host and p1 are both Militia -> distinct Z offsets near MILITIA_SPAWN_PAD.
+    assert!((host_p.position[0] - MILITIA_SPAWN_PAD.x).abs() < 0.1);
+    assert!((p1.position[0] - MILITIA_SPAWN_PAD.x).abs() < 0.1);
+    assert!((host_p.position[2] - p1.position[2]).abs() > 4.0);
+    // p2 is Crown -> spawned at CROWN_SPAWN_PAD.
+    assert!((p2.position[0] - CROWN_SPAWN_PAD.x).abs() < 0.1);
+    assert!((p2.position[1] - CROWN_SPAWN_PAD.y).abs() < 0.1);
+
+    let frames = host.sim.frames();
+    let p1_fid = match p1.core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("expected starting AutonomousFrame for p1, got {other:?}"),
+    };
+    let p2_fid = match p2.core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("expected starting AutonomousFrame for p2, got {other:?}"),
+    };
+    let f1 = frames.iter().find(|f| f.id == p1_fid).unwrap();
+    let f2 = frames.iter().find(|f| f.id == p2_fid).unwrap();
+
+    assert_eq!(f1.kind, FrameModelKind::IronwallSapper);
+    assert_eq!(f1.power, ChassisPowerState::Powered { core: p1_core });
+    let baseline_sapper_armor = variants.spec(FrameModelKind::IronwallSapper).max_core_armor;
+    assert!(
+        f1.max_hull > baseline_sapper_armor * 1.10,
+        "Militia custom Barn Hangar refit must apply SalvagedCrownCapacitor armor boost"
+    );
+
+    assert_eq!(f2.kind, FrameModelKind::Aegis);
+    assert_eq!(f2.power, ChassisPowerState::Powered { core: p2_core });
+    let baseline_aegis_armor = variants.spec(FrameModelKind::Aegis).max_core_armor;
+    assert!(
+        (f2.max_hull - baseline_aegis_armor).abs() < 0.01,
+        "Orbital Crown Frames must always deploy factory-new"
+    );
+}
+
+#[test]
+fn disconnect_leaves_frame_inert_and_mid_match_rejoin_restores_identity_and_selection() {
+    let mut host = build_host(SkirmishConfig::default());
+    let addr = host.local_addr();
+    let mut c1 = ClientNetSession::connect_loopback(addr, 7001).unwrap();
+    let mut c2 = ClientNetSession::connect_loopback(addr, 7002).unwrap();
+    c1.configure_identity("VanguardAce", "reconnect-ace-42", None);
+    c2.configure_identity("Teammate", "reconnect-tm-99", None);
+    pump_connected(&mut host, &mut [&mut c1, &mut c2]);
+
+    let (p1_id, p1_core_orig) = match c1.state {
+        ClientConnectionState::Connected { player_id, core_id } => (player_id, core_id),
+        _ => panic!("c1 not connected"),
+    };
+    c1.send_lobby_selection(Faction::OrbitalCrown, FrameModelKind::Spectre, true);
+    for _ in 0..20 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1.step(NetInputFrame::default(), FIXED_DT);
+        c2.step(NetInputFrame::default(), FIXED_DT);
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    host.deploy_match();
+    let p1_fid = match host.player_state(p1_id).unwrap().core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("expected starting frame for p1, got {other:?}"),
+    };
+    // Put c1 physically inside their Chassis so disconnect must also clear occupied_by_pilot.
+    host.assign_player_frame(p1_id, p1_fid, true).unwrap();
+    assert!(
+        host.sim
+            .frames()
+            .into_iter()
+            .find(|f| f.id == p1_fid)
+            .unwrap()
+            .occupied_by_pilot
+    );
+
+    // Disconnect c1 mid-match (transmitting disconnect packet immediately over UDP).
+    c1.disconnect();
+    drop(c1);
+    for _ in 0..40 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c2.step(NetInputFrame::default(), FIXED_DT);
+        if host.player_state(p1_id).is_none() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(host.player_state(p1_id).is_none());
+    let abandoned = host
+        .sim
+        .frames()
+        .into_iter()
+        .find(|f| f.id == p1_fid)
+        .unwrap();
+    assert!(!abandoned.occupied_by_pilot, "disconnected pilot must release occupancy");
+    assert_eq!(
+        abandoned.power,
+        ChassisPowerState::Inert,
+        "disconnected pilot's Lantern Core must be recalled, leaving Chassis Inert"
+    );
+
+    // Rejoin mid-match using the same reconnect_key (even with a different default display name).
+    let mut c1_rejoin = ClientNetSession::connect_loopback(addr, 7003).unwrap();
+    c1_rejoin.configure_identity("TempName", "reconnect-ace-42", None);
+    pump_connected(&mut host, &mut [&mut c1_rejoin, &mut c2]);
+    for _ in 0..30 {
+        host.step(NetInputFrame::default(), FIXED_DT);
+        c1_rejoin.step(NetInputFrame::default(), FIXED_DT);
+        c2.step(NetInputFrame::default(), FIXED_DT);
+        if c1_rejoin.match_phase == MatchPhase::ActiveMatch
+            && c1_rejoin.lobby_roster.iter().any(|r| r.display_name == "VanguardAce")
+        {
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+
+    let (rejoin_pid, rejoin_core) = match c1_rejoin.state {
+        ClientConnectionState::Connected { player_id, core_id } => (player_id, core_id),
+        _ => panic!("rejoined client not connected"),
+    };
+    let rp = host.player_state(rejoin_pid).unwrap();
+    assert_eq!(rp.display_name, "VanguardAce");
+    assert_eq!(rp.faction, Faction::OrbitalCrown);
+    assert_eq!(rp.selected_frame, FrameModelKind::Spectre);
+    assert_ne!(rejoin_core, LanternCoreId(1));
+    assert_ne!(rejoin_core, p1_core_orig);
+    assert!((rp.position[0] - CROWN_SPAWN_PAD.x).abs() < 0.1);
+    assert_eq!(c1_rejoin.match_phase, MatchPhase::ActiveMatch);
+
+    let new_fid = match rp.core_state {
+        NetCoreOwnership::AutonomousFrame(fid) => fid,
+        other => panic!("rejoined player must deploy beside a fresh Chassis, got {other:?}"),
+    };
+    let new_frame = host
+        .sim
+        .frames()
+        .into_iter()
+        .find(|f| f.id == new_fid)
+        .unwrap();
+    assert_eq!(new_frame.kind, FrameModelKind::Spectre);
+    assert_eq!(new_frame.power, ChassisPowerState::Powered { core: rejoin_core });
 }
