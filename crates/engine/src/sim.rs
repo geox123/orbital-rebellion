@@ -4,6 +4,11 @@ use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier3d::parry::query::DefaultQueryDispatcher;
 use rapier3d::prelude::*;
 
+use crate::combat::{
+    CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
+    TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
+    ray_aabb_toi,
+};
 use crate::traversal::{
     MantleMotion, TraversalState, find_best_grapple_anchor, has_headroom_to_stand, look_direction,
     probe_ledge_mantle, probe_wall_run, sample_ground_normal, step_slide_velocity,
@@ -26,6 +31,9 @@ pub struct PilotInput {
     pub jump: bool,
     pub crouch: bool,
     pub grapple: bool,
+    pub fire: bool,
+    pub reload: bool,
+    pub interact: bool,
     pub look_delta_x: f32,
     pub look_delta_y: f32,
 }
@@ -43,6 +51,8 @@ pub struct PilotSnapshot {
     pub traversal: TraversalState,
     pub double_jump_available: bool,
     pub grapple_target: Option<Vec3>,
+    pub weapon: WeaponState,
+    pub recoil_pitch_offset: f32,
     pub tick: u64,
 }
 
@@ -63,6 +73,9 @@ struct PilotComponent {
     last_kicked_wall_normal: Option<Vec3>,
     mantle: Option<MantleMotion>,
     grapple_timer: f32,
+    weapon: WeaponState,
+    recoil_pitch_offset: f32,
+    fire_held_last_tick: bool,
 }
 
 pub struct HeadlessSimulation {
@@ -71,6 +84,11 @@ pub struct HeadlessSimulation {
     physics: PhysicsWorld,
     static_colliders: Vec<ColliderHandle>,
     grapple_anchors: Vec<GrappleAnchor>,
+    dummies: Vec<DummySnapshot>,
+    dropped_weapons: Vec<DroppedWeaponSnapshot>,
+    tracers: Vec<TracerSnapshot>,
+    events: Vec<CombatEvent>,
+    weapons: WeaponCatalog,
     controller: KinematicCharacterController,
     tuning: PilotTuning,
     spawn_pos: Vec3,
@@ -80,6 +98,11 @@ pub struct HeadlessSimulation {
 
 impl HeadlessSimulation {
     pub fn new(scene: &SectorScene, tuning: PilotTuning) -> Self {
+        Self::with_weapons(scene, tuning, WeaponCatalog::default())
+    }
+
+    pub fn with_weapons(scene: &SectorScene, tuning: PilotTuning, weapons: WeaponCatalog) -> Self {
+        let starting_weapon = WeaponState::from_spec(weapons.spec(WeaponKind::M76MinutemanRifle));
         let mut ecs = World::new();
         let pilot_entity = ecs.spawn((PilotComponent {
             feet_pos: scene.pilot_spawn,
@@ -97,6 +120,9 @@ impl HeadlessSimulation {
             last_kicked_wall_normal: None,
             mantle: None,
             grapple_timer: 0.0,
+            weapon: starting_weapon,
+            recoil_pitch_offset: 0.0,
+            fire_held_last_tick: false,
         },));
 
         let mut physics = PhysicsWorld::new();
@@ -122,6 +148,11 @@ impl HeadlessSimulation {
             physics,
             static_colliders: Vec::new(),
             grapple_anchors: scene.grapple_anchors.clone(),
+            dummies: Vec::new(),
+            dropped_weapons: Vec::new(),
+            tracers: Vec::new(),
+            events: Vec::new(),
+            weapons,
             controller,
             tuning,
             spawn_pos: scene.pilot_spawn,
@@ -129,7 +160,91 @@ impl HeadlessSimulation {
             tick: 0,
         };
         sim.rebuild_scene_colliders(scene);
+        sim.spawn_scene_entities(scene);
         sim
+    }
+
+    pub fn update_weapons(&mut self, weapons: WeaponCatalog) {
+        self.weapons = weapons;
+    }
+
+    pub fn weapon_spec(&self, kind: WeaponKind) -> &WeaponSpec {
+        self.weapons.spec(kind)
+    }
+
+    pub fn dummies(&self) -> Vec<DummySnapshot> {
+        self.dummies.clone()
+    }
+
+    pub fn dropped_weapons(&self) -> Vec<DroppedWeaponSnapshot> {
+        self.dropped_weapons.clone()
+    }
+
+    pub fn active_tracers(&self) -> &[TracerSnapshot] {
+        &self.tracers
+    }
+
+    fn nearby_pickup_index(&self, feet_pos: Vec3) -> Option<usize> {
+        let pilot_mid = feet_pos + Vec3::Y * 0.9;
+        self.dropped_weapons
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| {
+                let d = (p.position - pilot_mid).length();
+                (d <= PICKUP_INTERACT_RANGE).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    pub fn nearby_weapon_pickup(&self) -> Option<DroppedWeaponSnapshot> {
+        let feet_pos = self
+            .ecs
+            .get::<&PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists")
+            .feet_pos;
+        let idx = self.nearby_pickup_index(feet_pos)?;
+        Some(self.dropped_weapons[idx].clone())
+    }
+
+    pub fn drain_events(&mut self) -> Vec<CombatEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn spawn_scene_entities(&mut self, scene: &SectorScene) {
+        self.dummies = scene
+            .target_dummies
+            .iter()
+            .enumerate()
+            .map(|(i, d)| DummySnapshot {
+                id: i as u32 + 1,
+                name: d.name.clone(),
+                position: d.position,
+                half_extents: DUMMY_HALF_EXTENTS,
+                health: d.max_health,
+                max_health: d.max_health,
+                destroyed: false,
+                hit_flash: 0.0,
+                destroyed_age: 0.0,
+            })
+            .collect();
+        self.dropped_weapons = scene
+            .weapon_pickups
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let spec = self.weapons.spec(p.kind);
+                DroppedWeaponSnapshot {
+                    id: i as u32 + 1,
+                    kind: p.kind,
+                    display_name: spec.display_name.clone(),
+                    position: p.position,
+                    ammo_in_mag: spec.magazine_size,
+                    reserve_ammo: spec.starting_reserve,
+                }
+            })
+            .collect();
+        self.tracers.clear();
     }
 
     pub fn tuning(&self) -> &PilotTuning {
@@ -151,6 +266,7 @@ impl HeadlessSimulation {
         }
         self.grapple_anchors = scene.grapple_anchors.clone();
         self.rebuild_scene_colliders(scene);
+        self.spawn_scene_entities(scene);
         let fell_out = self
             .ecs
             .get::<&PilotComponent>(self.pilot_entity)
@@ -192,6 +308,9 @@ impl HeadlessSimulation {
         pilot.last_kicked_wall_normal = None;
         pilot.mantle = None;
         pilot.grapple_timer = 0.0;
+        pilot.recoil_pitch_offset = 0.0;
+        pilot.weapon.recoil_kick = 0.0;
+        pilot.fire_held_last_tick = false;
     }
 
     fn query_pipeline<'a>(&'a self, dispatcher: &'a DefaultQueryDispatcher) -> QueryPipeline<'a> {
@@ -240,6 +359,8 @@ impl HeadlessSimulation {
             wish = wish.normalize();
         }
         let sprinting = input.sprint && input.move_forward > 0.1;
+
+        self.step_weapon(&mut pilot, input, dt);
 
         let dispatcher = DefaultQueryDispatcher;
         let queries = self.query_pipeline(&dispatcher);
@@ -602,8 +723,183 @@ impl HeadlessSimulation {
             traversal: pilot.traversal,
             double_jump_available: pilot.double_jump_available,
             grapple_target,
+            weapon: pilot.weapon,
+            recoil_pitch_offset: pilot.recoil_pitch_offset,
             tick: self.tick,
         }
+    }
+
+    fn step_weapon(&mut self, pilot: &mut PilotComponent, input: PilotInput, dt: f32) {
+        for tracer in &mut self.tracers {
+            tracer.age += dt;
+        }
+        self.tracers.retain(|t| t.age < t.lifetime);
+        for dummy in &mut self.dummies {
+            dummy.hit_flash = (dummy.hit_flash - dt).max(0.0);
+            if dummy.destroyed {
+                dummy.destroyed_age += dt;
+            }
+        }
+
+        pilot.weapon.fire_cooldown = (pilot.weapon.fire_cooldown - dt).max(0.0);
+        pilot.weapon.recoil_kick *= (-18.0 * dt).exp();
+        pilot.recoil_pitch_offset *= (-10.0 * dt).exp();
+        if pilot.recoil_pitch_offset < 1e-4 {
+            pilot.recoil_pitch_offset = 0.0;
+        }
+
+        if input.interact
+            && let Some(idx) = self.nearby_pickup_index(pilot.feet_pos)
+        {
+            let prev = pilot.weapon;
+            let pickup = &mut self.dropped_weapons[idx];
+            let equipped_kind = pickup.kind;
+            pilot.weapon = WeaponState {
+                kind: pickup.kind,
+                ammo_in_mag: pickup.ammo_in_mag,
+                reserve_ammo: pickup.reserve_ammo,
+                reload_remaining: 0.0,
+                fire_cooldown: 0.0,
+                recoil_kick: 0.0,
+            };
+            pilot.recoil_pitch_offset = 0.0;
+            pilot.fire_held_last_tick = false;
+
+            let prev_spec = self.weapons.spec(prev.kind);
+            pickup.kind = prev.kind;
+            pickup.display_name = prev_spec.display_name.clone();
+            pickup.ammo_in_mag = prev.ammo_in_mag;
+            pickup.reserve_ammo = prev.reserve_ammo;
+            self.events.push(CombatEvent::WeaponPickedUp {
+                equipped: equipped_kind,
+                dropped: prev.kind,
+            });
+            return;
+        }
+
+        let spec = self.weapons.spec(pilot.weapon.kind).clone();
+
+        if pilot.weapon.reload_remaining > 0.0 {
+            pilot.weapon.reload_remaining = (pilot.weapon.reload_remaining - dt).max(0.0);
+            if pilot.weapon.reload_remaining == 0.0 {
+                let needed = spec.magazine_size.saturating_sub(pilot.weapon.ammo_in_mag);
+                let transfer = needed.min(pilot.weapon.reserve_ammo);
+                pilot.weapon.ammo_in_mag += transfer;
+                pilot.weapon.reserve_ammo -= transfer;
+                self.events.push(CombatEvent::ReloadCompleted {
+                    weapon: pilot.weapon.kind,
+                    ammo_in_mag: pilot.weapon.ammo_in_mag,
+                    reserve_ammo: pilot.weapon.reserve_ammo,
+                });
+            }
+            pilot.fire_held_last_tick = input.fire;
+            return;
+        }
+
+        let start_reload = input.reload
+            && pilot.weapon.ammo_in_mag < spec.magazine_size
+            && pilot.weapon.reserve_ammo > 0;
+        if start_reload {
+            pilot.weapon.reload_remaining = spec.reload_duration;
+            self.events.push(CombatEvent::ReloadStarted {
+                weapon: pilot.weapon.kind,
+            });
+            pilot.fire_held_last_tick = input.fire;
+            return;
+        }
+
+        let trigger_ok = if spec.automatic {
+            input.fire
+        } else {
+            input.fire && !pilot.fire_held_last_tick
+        };
+        if trigger_ok && pilot.weapon.ammo_in_mag == 0 && pilot.weapon.reserve_ammo > 0 {
+            pilot.weapon.reload_remaining = spec.reload_duration;
+            self.events.push(CombatEvent::ReloadStarted {
+                weapon: pilot.weapon.kind,
+            });
+        } else if trigger_ok && pilot.weapon.fire_cooldown <= 0.0 && pilot.weapon.ammo_in_mag > 0 {
+            pilot.weapon.ammo_in_mag -= 1;
+            pilot.weapon.fire_cooldown = spec.fire_interval;
+            pilot.weapon.recoil_kick = spec.recoil_kick;
+
+            // Fire along current aim (including existing recoil), then apply this shot's kick upward.
+            let eye = pilot.feet_pos + Vec3::Y * pilot.eye_offset_y;
+            let dir = look_direction(pilot.yaw, pilot.pitch + pilot.recoil_pitch_offset);
+            pilot.recoil_pitch_offset = (pilot.recoil_pitch_offset + spec.recoil_pitch).min(0.22);
+
+            let ray = Ray::new(
+                Vector::new(eye.x, eye.y, eye.z),
+                Vector::new(dir.x, dir.y, dir.z),
+            );
+            let dispatcher = DefaultQueryDispatcher;
+            let queries = self.query_pipeline(&dispatcher);
+            let world_dist = queries
+                .cast_ray(&ray, spec.max_range, true)
+                .map(|(_, toi)| toi)
+                .unwrap_or(spec.max_range);
+
+            let mut closest_dummy: Option<(usize, f32)> = None;
+            for (idx, dummy) in self.dummies.iter().enumerate() {
+                if dummy.destroyed {
+                    continue;
+                }
+                let min = Vec3::new(
+                    dummy.position.x - dummy.half_extents.x,
+                    dummy.position.y,
+                    dummy.position.z - dummy.half_extents.z,
+                );
+                let max = Vec3::new(
+                    dummy.position.x + dummy.half_extents.x,
+                    dummy.position.y + dummy.half_extents.y * 2.0,
+                    dummy.position.z + dummy.half_extents.z,
+                );
+                if let Some(toi) = ray_aabb_toi(eye, dir, min, max, world_dist)
+                    && closest_dummy.is_none_or(|(_, best)| toi < best)
+                {
+                    closest_dummy = Some((idx, toi));
+                }
+            }
+
+            let (dist, hit_target) = if let Some((idx, toi)) = closest_dummy {
+                let dummy = &mut self.dummies[idx];
+                dummy.health = (dummy.health - spec.damage).max(0.0);
+                dummy.hit_flash = 0.14;
+                self.events.push(CombatEvent::DummyDamaged {
+                    dummy_id: dummy.id,
+                    damage: spec.damage,
+                    remaining_health: dummy.health,
+                });
+                if dummy.health <= 0.0 {
+                    dummy.destroyed = true;
+                    dummy.destroyed_age = 0.0;
+                    self.events.push(CombatEvent::DummyDestroyed {
+                        dummy_id: dummy.id,
+                        position: dummy.position,
+                    });
+                }
+                (toi, true)
+            } else {
+                (world_dist, false)
+            };
+
+            let end = eye + dir * dist;
+            self.tracers.push(TracerSnapshot {
+                start: eye + dir * 0.45,
+                end,
+                age: 0.0,
+                lifetime: TRACER_LIFETIME_SEC,
+                hit_target,
+                weapon: pilot.weapon.kind,
+            });
+            self.events.push(CombatEvent::WeaponFired {
+                weapon: pilot.weapon.kind,
+                origin: eye,
+                end,
+                hit_target,
+            });
+        }
+        pilot.fire_held_last_tick = input.fire;
     }
 
     fn rebuild_scene_colliders(&mut self, scene: &SectorScene) {

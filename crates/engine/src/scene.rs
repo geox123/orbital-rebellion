@@ -6,6 +6,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value;
 
 use crate::EngineError;
+use crate::combat::WeaponKind;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -61,10 +62,26 @@ pub struct GrappleAnchor {
 }
 
 #[derive(Clone, Debug)]
+pub struct TargetDummySpawn {
+    pub name: String,
+    pub position: Vec3,
+    pub max_health: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct WeaponPickupSpawn {
+    pub name: String,
+    pub kind: WeaponKind,
+    pub position: Vec3,
+}
+
+#[derive(Clone, Debug)]
 pub struct SectorScene {
     pub meshes: Vec<SceneMesh>,
     pub colliders: Vec<SceneCollider>,
     pub grapple_anchors: Vec<GrappleAnchor>,
+    pub target_dummies: Vec<TargetDummySpawn>,
+    pub weapon_pickups: Vec<WeaponPickupSpawn>,
     pub pilot_spawn: Vec3,
     pub pilot_spawn_yaw: f32,
     pub has_pilot_spawn: bool,
@@ -80,6 +97,8 @@ impl SectorScene {
             meshes: Vec::new(),
             colliders: Vec::new(),
             grapple_anchors: Vec::new(),
+            target_dummies: Vec::new(),
+            weapon_pickups: Vec::new(),
             pilot_spawn: Vec3::new(0.0, 0.05, 12.0),
             pilot_spawn_yaw: 0.0,
             has_pilot_spawn: false,
@@ -156,6 +175,54 @@ fn visit_node(
         if let Some(kind) = kind {
             let (_scale, _rot, translation) = world.to_scale_rotation_translation();
             out.grapple_anchors.push(GrappleAnchor {
+                name: node_name.clone(),
+                kind,
+                position: translation,
+            });
+        }
+    }
+
+    if let Some(dummy_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("target_dummy"))
+        .and_then(Value::as_str)
+    {
+        if dummy_tag == "armored" {
+            let max_health = extras
+                .as_ref()
+                .and_then(|v| v.get("max_health"))
+                .and_then(Value::as_f64)
+                .map(|h| h as f32)
+                .unwrap_or(100.0)
+                .max(1.0);
+            let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+            out.target_dummies.push(TargetDummySpawn {
+                name: node_name.clone(),
+                position: translation,
+                max_health,
+            });
+        } else {
+            eprintln!("[scene] unknown target_dummy tag {dummy_tag:?} on node {node_name:?}");
+        }
+    }
+
+    if let Some(pickup_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("weapon_pickup"))
+        .and_then(Value::as_str)
+    {
+        let kind = match pickup_tag {
+            "m76_minuteman_rifle" => Some(WeaponKind::M76MinutemanRifle),
+            "crown_coil_carbine" => Some(WeaponKind::CrownCoilCarbine),
+            "pilot_rail_musket" => Some(WeaponKind::PilotRailMusket),
+            other => {
+                eprintln!("[scene] unknown weapon_pickup tag {other:?} on node {node_name:?}");
+                None
+            }
+        };
+        if let Some(kind) = kind {
+            let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+            out.weapon_pickups.push(WeaponPickupSpawn {
                 name: node_name.clone(),
                 kind,
                 position: translation,

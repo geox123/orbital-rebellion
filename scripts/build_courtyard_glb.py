@@ -134,6 +134,27 @@ def add_grapple_anchor(name, location, kind):
     return anchor
 
 
+def add_target_dummy(name, location, max_health=100.0):
+    dummy = bpy.data.objects.new(name, None)
+    dummy.empty_display_type = "CUBE"
+    dummy.empty_display_size = 0.45
+    dummy.location = location
+    dummy["target_dummy"] = "armored"
+    dummy["max_health"] = float(max_health)
+    bpy.context.collection.objects.link(dummy)
+    return dummy
+
+
+def add_weapon_pickup(name, location, weapon_tag):
+    pickup = bpy.data.objects.new(name, None)
+    pickup.empty_display_type = "PLAIN_AXES"
+    pickup.empty_display_size = 0.35
+    pickup.location = location
+    pickup["weapon_pickup"] = weapon_tag
+    bpy.context.collection.objects.link(pickup)
+    return pickup
+
+
 def build_courtyard():
     clear_scene()
 
@@ -227,6 +248,15 @@ def build_courtyard():
     add_grapple_anchor("Anchor_FoundryChimney", (-18.4, 13.55, 8.75), "chimney")
     add_grapple_anchor("Anchor_OakBalcony", (13.0, 6.21, 3.70), "balcony")
     add_grapple_anchor("Anchor_FrameHatch", (10.5, 13.0, 4.45), "frame_hatch")
+
+    # Armored courtyard target dummy spawns.
+    add_target_dummy("TargetDummy_WellNorth", (0.0, 7.5, 0.0), 100.0)
+    add_target_dummy("TargetDummy_WestCover", (-7.8, 6.0, 0.0), 120.0)
+    add_target_dummy("TargetDummy_Balcony", (15.5, 7.0, 3.5), 100.0)
+
+    # Dropped field weapon pickups flanking the south courtyard approach.
+    add_weapon_pickup("Pickup_CrownCarbine", (-2.4, -8.5, 0.25), "crown_coil_carbine")
+    add_weapon_pickup("Pickup_RailMusket", (2.4, -8.5, 0.25), "pilot_rail_musket")
 
     # Corner autumn maple canopies outside/peeking above walls for warm Appalachian framing
     for idx, (tx, ty, tz, rad) in enumerate([

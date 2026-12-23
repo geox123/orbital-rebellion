@@ -183,6 +183,8 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 - Export colonial town blocks, foundry courtyards, barns, and *Concord Valley* slices from **Blender 5.2** as `.glb` files using **glTF custom properties (`extras`)** on Blender Empties and meshes:
   - `{"collider": "trimesh"}` / `{"collider": "convex"}` / `{"collider": "cuboid"}` / `{"collider": "none"}`
   - `{"grapple_anchor": "rooftop" | "balcony" | "chimney" | "frame_hatch"}`
+  - `{"target_dummy": "armored", "max_health": 100.0}`
+  - `{"weapon_pickup": "m76_minuteman_rifle" | "crown_coil_carbine" | "pilot_rail_musket"}`
   - `{"spawner": "royal_dragoon", "team": "crown"}`
   - `{"capture_zone": "B_FOUNDRY", "radius": 18.0}`
   - `{"knox_socket": "chest_core"}` / `{"limb_socket": "left_arm"}`

@@ -1,13 +1,18 @@
 //! Headless simulation, scene loading, and Pilot tuning for Orbital Rebellion.
 
+pub mod combat;
 pub mod scene;
 pub mod sim;
 pub mod traversal;
 pub mod tuning;
 
+pub use combat::{
+    CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
+    TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
+};
 pub use scene::{
     ColliderSpec, GrappleAnchor, GrappleAnchorKind, SceneCollider, SceneMesh, SceneVertex,
-    SectorScene,
+    SectorScene, TargetDummySpawn, WeaponPickupSpawn,
 };
 pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
 pub use traversal::TraversalState;

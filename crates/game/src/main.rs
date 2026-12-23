@@ -1,3 +1,4 @@
+mod combat_visuals;
 mod renderer;
 mod watcher;
 
@@ -7,10 +8,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use combat_visuals::{DynamicMeshes, ViewmodelState, build_combat_visuals};
 use glam::{Mat4, Vec3, Vec4};
 use orbital_rebellion_engine::{
-    FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot, PilotTuning, SectorScene,
-    TraversalState,
+    CombatEvent, DroppedWeaponSnapshot, FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot,
+    PilotTuning, SectorScene, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{CameraView, FrameStatus, GpuRenderer};
 use watcher::{AssetWatcher, ChangedAssets};
@@ -27,6 +29,7 @@ struct AssetPaths {
     sky_shader: PathBuf,
     toon_shader: PathBuf,
     pilot_tuning: PathBuf,
+    weapons_tuning: PathBuf,
     courtyard_scene: PathBuf,
 }
 
@@ -41,6 +44,7 @@ impl AssetPaths {
             sky_shader: root.join("assets/shaders/sky_crown.wgsl"),
             toon_shader: root.join("assets/shaders/toon_outline.wgsl"),
             pilot_tuning: root.join("assets/tuning/pilot.ron"),
+            weapons_tuning: root.join("assets/tuning/weapons.ron"),
             courtyard_scene: root.join("assets/scenes/colonial_courtyard.glb"),
         }
     }
@@ -56,9 +60,16 @@ struct AppState {
 
     keys: HashSet<KeyCode>,
     cursor_captured: bool,
+    fire_held: bool,
     pending_look: (f32, f32),
     jump_queued: bool,
     grapple_queued: bool,
+    reload_queued: bool,
+    interact_queued: bool,
+
+    dynamic_meshes: DynamicMeshes,
+    hit_marker_timer: f32,
+    kill_marker_timer: f32,
 
     prev_snap: PilotSnapshot,
     accumulator: f32,
@@ -120,6 +131,14 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        let weapons = match WeaponCatalog::load_ron(&self.paths.weapons_tuning) {
+            Ok(w) => w,
+            Err(e) => {
+                self.init_error = Some(e.to_string());
+                event_loop.exit();
+                return;
+            }
+        };
         let renderer = match GpuRenderer::new(
             Arc::clone(&window),
             &scene,
@@ -144,12 +163,13 @@ impl ApplicationHandler for App {
             None,
         );
 
-        let sim = HeadlessSimulation::new(&scene, tuning);
+        let sim = HeadlessSimulation::with_weapons(&scene, tuning, weapons);
         let prev_snap = sim.snapshot();
         let watcher = AssetWatcher::new(
             self.paths.sky_shader.clone(),
             self.paths.toon_shader.clone(),
             self.paths.pilot_tuning.clone(),
+            self.paths.weapons_tuning.clone(),
             self.paths.courtyard_scene.clone(),
         );
 
@@ -162,9 +182,15 @@ impl ApplicationHandler for App {
             watcher,
             keys: HashSet::new(),
             cursor_captured: false,
+            fire_held: false,
             pending_look: (0.0, 0.0),
             jump_queued: false,
             grapple_queued: false,
+            reload_queued: false,
+            interact_queued: false,
+            dynamic_meshes: DynamicMeshes::default(),
+            hit_marker_timer: 0.0,
+            kill_marker_timer: 0.0,
             prev_snap,
             accumulator: 0.0,
             last_frame: Instant::now(),
@@ -188,14 +214,21 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                 state.keys.clear();
+                state.fire_held = false;
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state: btn_state,
                 button: MouseButton::Left,
                 ..
             } => {
-                if self.smoke_test_frames.is_none() && !state.cursor_captured {
-                    set_cursor_capture(&state.window, &mut state.cursor_captured, true);
+                if btn_state == ElementState::Pressed {
+                    if self.smoke_test_frames.is_none() && !state.cursor_captured {
+                        set_cursor_capture(&state.window, &mut state.cursor_captured, true);
+                    } else if state.cursor_captured {
+                        state.fire_held = true;
+                    }
+                } else {
+                    state.fire_held = false;
                 }
             }
             WindowEvent::MouseInput {
@@ -213,11 +246,16 @@ impl ApplicationHandler for App {
                         ElementState::Pressed => {
                             if code == KeyCode::Escape {
                                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                                state.fire_held = false;
                             } else if code == KeyCode::Space && !event.repeat {
                                 state.jump_queued = true;
                             } else if code == KeyCode::KeyF && !event.repeat {
                                 state.grapple_queued = true;
                             } else if code == KeyCode::KeyR && !event.repeat {
+                                state.reload_queued = true;
+                            } else if code == KeyCode::KeyE && !event.repeat {
+                                state.interact_queued = true;
+                            } else if code == KeyCode::Backspace && !event.repeat {
                                 state.sim.respawn_pilot();
                                 state.prev_snap = state.sim.snapshot();
                             } else if code == KeyCode::F5 && !event.repeat {
@@ -225,6 +263,7 @@ impl ApplicationHandler for App {
                                     sky_shader: true,
                                     toon_shader: true,
                                     pilot_tuning: true,
+                                    weapons_tuning: true,
                                     courtyard_scene: true,
                                 };
                                 apply_reloads(state, &self.paths, all);
@@ -250,14 +289,36 @@ impl ApplicationHandler for App {
                     apply_reloads(state, &self.paths, changed);
                 }
 
+                state.hit_marker_timer = (state.hit_marker_timer - dt).max(0.0);
+                state.kill_marker_timer = (state.kill_marker_timer - dt).max(0.0);
+
                 state.accumulator += dt;
                 while state.accumulator >= FIXED_DT {
                     state.prev_snap = state.sim.snapshot();
                     let input = build_pilot_input(state);
                     state.sim.step(input, FIXED_DT);
+                    for ev in state.sim.drain_events() {
+                        match ev {
+                            CombatEvent::DummyDamaged { .. } => {
+                                state.hit_marker_timer = 0.14;
+                            }
+                            CombatEvent::DummyDestroyed { .. } => {
+                                state.kill_marker_timer = 0.35;
+                                state.toast =
+                                    Some(("TARGET DESTROYED".to_string(), Instant::now()));
+                            }
+                            CombatEvent::WeaponPickedUp { equipped, .. } => {
+                                let name = state.sim.weapon_spec(equipped).display_name.clone();
+                                state.toast = Some((format!("EQUIPPED {name}"), Instant::now()));
+                            }
+                            _ => {}
+                        }
+                    }
                     state.pending_look = (0.0, 0.0);
                     state.jump_queued = false;
                     state.grapple_queued = false;
+                    state.reload_queued = false;
+                    state.interact_queued = false;
                     state.accumulator -= FIXED_DT;
                 }
 
@@ -265,7 +326,11 @@ impl ApplicationHandler for App {
                 let alpha = (state.accumulator / FIXED_DT).clamp(0.0, 1.0);
                 let eye = state.prev_snap.eye_position.lerp(curr.eye_position, alpha);
                 let yaw = state.prev_snap.yaw + (curr.yaw - state.prev_snap.yaw) * alpha;
-                let pitch = state.prev_snap.pitch + (curr.pitch - state.prev_snap.pitch) * alpha;
+                let base_pitch =
+                    state.prev_snap.pitch + (curr.pitch - state.prev_snap.pitch) * alpha;
+                let recoil_pitch = state.prev_snap.recoil_pitch_offset
+                    + (curr.recoil_pitch_offset - state.prev_snap.recoil_pitch_offset) * alpha;
+                let pitch = (base_pitch + recoil_pitch).clamp(-1.54, 1.54);
                 let roll = state.prev_snap.roll + (curr.roll - state.prev_snap.roll) * alpha;
                 let camera = CameraView {
                     eye,
@@ -279,6 +344,29 @@ impl ApplicationHandler for App {
                 } else {
                     state.sim.best_grapple_candidate().map(|a| a.position)
                 };
+                let nearby_pickup = state.sim.nearby_weapon_pickup();
+                let weapon_spec = state.sim.weapon_spec(curr.weapon.kind).clone();
+                let time_sec = state.start_time.elapsed().as_secs_f32();
+                let move_speed =
+                    (curr.velocity.x * curr.velocity.x + curr.velocity.z * curr.velocity.z).sqrt();
+                let dummies = state.sim.dummies();
+                let pickups = state.sim.dropped_weapons();
+                let tracers = state.sim.active_tracers();
+                let vm = ViewmodelState {
+                    camera,
+                    weapon: curr.weapon,
+                    spec: &weapon_spec,
+                    move_speed,
+                    grounded: curr.grounded,
+                    time_sec,
+                };
+                build_combat_visuals(&mut state.dynamic_meshes, &vm, &dummies, &pickups, tracers);
+                state.renderer.upload_dynamic_meshes(
+                    &state.dynamic_meshes.outlined_verts,
+                    &state.dynamic_meshes.outlined_indices,
+                    &state.dynamic_meshes.tracer_verts,
+                    &state.dynamic_meshes.tracer_indices,
+                );
 
                 let toast_text = state.toast.as_ref().and_then(|(msg, at)| {
                     if at.elapsed() < Duration::from_secs(3) {
@@ -295,6 +383,10 @@ impl ApplicationHandler for App {
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
                     let params = HudParams {
                         snap: curr,
+                        weapon_spec: &weapon_spec,
+                        nearby_pickup: nearby_pickup.as_ref(),
+                        hit_marker: state.hit_marker_timer > 0.0,
+                        kill_marker: state.kill_marker_timer > 0.0,
                         fps: state.fps_smooth,
                         cursor_captured: state.cursor_captured,
                         toast: toast_text.as_deref(),
@@ -307,7 +399,6 @@ impl ApplicationHandler for App {
                     .egui_state
                     .handle_platform_output(&state.window, egui_output.platform_output.clone());
 
-                let time_sec = state.start_time.elapsed().as_secs_f32();
                 let ppp = state.window.scale_factor() as f32;
                 match state.renderer.render_frame(
                     camera,
@@ -389,6 +480,9 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
             || state.keys.contains(&KeyCode::ControlRight)
             || state.keys.contains(&KeyCode::KeyC),
         grapple: state.grapple_queued,
+        fire: state.fire_held && state.cursor_captured,
+        reload: state.reload_queued,
+        interact: state.interact_queued,
         look_delta_x: state.pending_look.0,
         look_delta_y: state.pending_look.1,
     }
@@ -443,6 +537,16 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
             Err(e) => errors.push(e.to_string()),
         }
     }
+    if changed.weapons_tuning {
+        match WeaponCatalog::load_ron(&paths.weapons_tuning) {
+            Ok(weapons) => {
+                state.sim.update_weapons(weapons);
+                succeeded.weapons_tuning = true;
+                reloaded.push("weapons.ron");
+            }
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
     if changed.courtyard_scene {
         match SectorScene::load_glb(&paths.courtyard_scene) {
             Ok(scene) => {
@@ -471,6 +575,10 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
 
 struct HudParams<'a> {
     snap: PilotSnapshot,
+    weapon_spec: &'a WeaponSpec,
+    nearby_pickup: Option<&'a DroppedWeaponSnapshot>,
+    hit_marker: bool,
+    kill_marker: bool,
     fps: f32,
     cursor_captured: bool,
     toast: Option<&'a str>,
@@ -530,6 +638,23 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
     painter.line_segment([center + egui::vec2(3.0, 0.0), center + egui::vec2(8.0, 0.0)], stroke);
     painter.line_segment([center + egui::vec2(0.0, -8.0), center + egui::vec2(0.0, -3.0)], stroke);
     painter.line_segment([center + egui::vec2(0.0, 3.0), center + egui::vec2(0.0, 8.0)], stroke);
+    if params.hit_marker || params.kill_marker {
+        let hm_col = if params.kill_marker {
+            egui::Color32::from_rgb(245, 72, 62)
+        } else {
+            egui::Color32::from_rgb(255, 240, 200)
+        };
+        let hm = egui::Stroke::new(2.0, hm_col);
+        for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+            painter.line_segment(
+                [
+                    center + egui::vec2(dx * 5.0, dy * 5.0),
+                    center + egui::vec2(dx * 11.0, dy * 11.0),
+                ],
+                hm,
+            );
+        }
+    }
 
     let amber = egui::Color32::from_rgb(245, 198, 92);
     if let Some(target) = snap.grapple_target {
@@ -605,14 +730,79 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                 });
         });
 
+    // Bottom-right Weapon & Ammo card.
+    egui::Area::new(egui::Id::unique("weapon_hud"))
+        .anchor(egui::Align2::RIGHT_BOTTOM, [-14.0, -14.0])
+        .show(&ctx, |ui| {
+            egui::Frame::new()
+                .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 185))
+                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(176, 140, 74)))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(245, 224, 178),
+                        egui::RichText::new(&params.weapon_spec.display_name).strong(),
+                    );
+                    let ammo_color = if snap.weapon.ammo_in_mag == 0 {
+                        egui::Color32::from_rgb(242, 88, 74)
+                    } else {
+                        egui::Color32::from_rgb(252, 246, 232)
+                    };
+                    ui.horizontal(|ui| {
+                        ui.colored_label(
+                            ammo_color,
+                            egui::RichText::new(format!("{:02}", snap.weapon.ammo_in_mag))
+                                .size(22.0)
+                                .strong(),
+                        );
+                        ui.label(
+                            egui::RichText::new(format!("/ {:03}", snap.weapon.reserve_ammo))
+                                .size(15.0)
+                                .color(egui::Color32::from_rgb(198, 192, 178)),
+                        );
+                    });
+                    if snap.weapon.reload_remaining > 0.0 {
+                        let dur = params.weapon_spec.reload_duration.max(0.01);
+                        let progress = (1.0 - snap.weapon.reload_remaining / dur).clamp(0.0, 1.0);
+                        ui.add(
+                            egui::ProgressBar::new(progress)
+                                .desired_width(140.0)
+                                .text("RELOADING"),
+                        );
+                    }
+                });
+        });
+
+    if let Some(pickup) = params.nearby_pickup {
+        egui::Area::new(egui::Id::unique("pickup_prompt"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 18, 215))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 190, 104)))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(252, 232, 180),
+                            format!(
+                                "[E] SWAP FOR {} ({}/{})",
+                                pickup.display_name, pickup.ammo_in_mag, pickup.reserve_ammo
+                            ),
+                        );
+                    });
+            });
+    }
+
     // Bottom-left compact control hint.
     egui::Area::new(egui::Id::unique("controls"))
         .anchor(egui::Align2::LEFT_BOTTOM, [14.0, -14.0])
         .show(&ctx, |ui| {
             let prompt = if params.cursor_captured {
-                "WASD Move  ·  Shift Sprint  ·  Space Jump/Wall-Kick  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  R Respawn  ·  Esc Cursor  ·  F5 Reload"
+                "WASD Move  ·  LMB Fire  ·  R Reload  ·  E Swap  ·  Shift Sprint  ·  Space Jump/Kick  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  F5 Reload Assets"
             } else {
-                "Click window to look  ·  WASD Move  ·  Shift Sprint  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  R Respawn  ·  F5 Reload"
+                "Click to lock  ·  LMB Fire  ·  R Reload  ·  E Swap  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  Backspace Respawn  ·  F5 Assets"
             };
             egui::Frame::new()
                 .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 150))
