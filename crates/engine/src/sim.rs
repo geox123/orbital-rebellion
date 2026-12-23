@@ -735,11 +735,202 @@ impl HeadlessSimulation {
         std::mem::take(&mut self.skirmish_events)
     }
 
-    pub fn set_extra_allied_pilots(&mut self, positions: &[Vec3]) {
+    pub fn set_extra_pilots(&mut self, pilots: &[(Vec3, Faction)]) {
         if let Some(director) = &mut self.skirmish {
-            director.extra_allied_pilots.clear();
-            director.extra_allied_pilots.extend_from_slice(positions);
+            director.multiplayer_managed = true;
+            director.extra_pilots.clear();
+            director.extra_pilots.extend_from_slice(pilots);
         }
+    }
+
+    pub fn set_frame_owner_faction(&mut self, frame_id: u32, faction: Option<Faction>) {
+        if let Some(director) = &mut self.skirmish {
+            match faction {
+                Some(f) => {
+                    director.frame_owner_factions.insert(frame_id, f);
+                }
+                None => {
+                    director.frame_owner_factions.remove(&frame_id);
+                }
+            }
+        }
+    }
+
+    pub fn frame_owner_faction(&self, frame_id: u32) -> Option<Faction> {
+        let director = self.skirmish.as_ref()?;
+        director
+            .frame_owner_factions
+            .get(&frame_id)
+            .copied()
+            .or_else(|| {
+                director
+                    .bot_frames
+                    .iter()
+                    .find(|bf| bf.frame_id == frame_id)
+                    .map(|bf| bf.faction)
+            })
+            .or_else(|| self.knox_controls_frame(frame_id).then_some(director.config.pilot_faction))
+    }
+
+    pub fn deduct_faction_tickets(&mut self, faction: Faction, amount: f32) {
+        if let Some(director) = &mut self.skirmish {
+            director.deduct_tickets(faction, amount);
+        }
+    }
+
+    pub fn set_frame_shield_raised(&mut self, frame_id: u32, raised: bool) {
+        if let Some(idx) = self.frames.iter().position(|f| f.id == frame_id) {
+            let combat = &mut self.frame_combats[idx];
+            combat.shield_raised = raised
+                && !combat.downed
+                && combat.has_offhand_shield
+                && !combat.limb(LimbSocket::LeftArm).severed;
+        }
+    }
+
+    pub fn step_frame_graft_for_frame(
+        &mut self,
+        frame_id: u32,
+        graft_held: bool,
+        graft_held_last_tick: bool,
+        dt: f32,
+    ) {
+        let Some(frame_idx) = self.frames.iter().position(|f| f.id == frame_id) else {
+            return;
+        };
+        if self.frame_combats[frame_idx].downed {
+            return;
+        }
+        let pos = self.frames[frame_idx].position;
+        self.step_field_graft(frame_idx, pos, graft_held, graft_held_last_tick, dt);
+    }
+
+    pub fn set_frame_aim_yaw(&mut self, frame_id: u32, yaw: f32) {
+        let Some(idx) = self.frames.iter().position(|f| f.id == frame_id) else {
+            return;
+        };
+        self.frames[idx].yaw = yaw;
+        self.frame_combats[idx].yaw = yaw;
+        let (forward, _) = yaw_basis(yaw);
+        let pos = self.frames[idx].position;
+        self.step_frame_ik(idx, pos + Vec3::Y * 5.0 + forward * 40.0, FIXED_DT);
+    }
+
+    pub fn frame_primary_weapon_info(
+        &self,
+        frame_id: u32,
+    ) -> Option<(Option<FrameWeaponKind>, Vec3, bool)> {
+        let idx = self.frames.iter().position(|f| f.id == frame_id)?;
+        let combat = &self.frame_combats[idx];
+        if combat.downed {
+            return None;
+        }
+        let right_severed = combat.limb(LimbSocket::RightArm).severed;
+        let muzzle = combat.right_arm_pose.wrist;
+        Some((combat.primary_weapon, muzzle, right_severed))
+    }
+
+    pub fn bot_frames_snapshot(&self) -> Vec<(u32, Faction, FrameModelKind, Vec3)> {
+        let Some(director) = &self.skirmish else {
+            return Vec::new();
+        };
+        director
+            .bot_frames
+            .iter()
+            .filter_map(|bf| {
+                let fi = self.frames.iter().position(|f| f.id == bf.frame_id)?;
+                (!self.frame_combats[fi].downed && !self.frames[fi].occupied_by_pilot).then_some((
+                    bf.frame_id,
+                    bf.faction,
+                    bf.kind,
+                    self.frames[fi].position,
+                ))
+            })
+            .collect()
+    }
+
+    pub fn infantry_faction(&self, idx: usize) -> Option<Faction> {
+        self.skirmish
+            .as_ref()?
+            .infantry
+            .get(idx)
+            .map(|i| i.snap.faction)
+    }
+
+    pub fn raycast_combat_targets_pub(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_range: f32,
+        exclude_frame_id: Option<u32>,
+    ) -> (f32, Option<CombatHitTarget>) {
+        self.raycast_combat_targets(origin, dir, max_range, exclude_frame_id)
+    }
+
+    pub fn apply_combat_hit_pub(&mut self, hit: Option<CombatHitTarget>, damage: f32) -> bool {
+        self.apply_combat_hit(hit, damage)
+    }
+
+    pub fn push_tracer(&mut self, start: Vec3, end: Vec3, hit_target: bool, weapon: WeaponKind) {
+        self.tracers.push(TracerSnapshot {
+            start,
+            end,
+            age: 0.0,
+            lifetime: TRACER_LIFETIME_SEC,
+            hit_target,
+            weapon,
+        });
+    }
+
+    pub fn push_weapon_fired(
+        &mut self,
+        weapon: WeaponKind,
+        origin: Vec3,
+        end: Vec3,
+        hit_target: bool,
+    ) {
+        self.events.push(CombatEvent::WeaponFired {
+            weapon,
+            origin,
+            end,
+            hit_target,
+        });
+    }
+
+    pub fn push_primary_weapon_offline(&mut self, frame_id: u32) {
+        self.frame_combat_events
+            .push(FrameCombatEvent::PrimaryWeaponOffline { frame_id });
+    }
+
+    pub fn reset_for_rematch(&mut self, scene: &SectorScene, config: SkirmishConfig) {
+        self.events.clear();
+        self.frame_events.clear();
+        self.frame_combat_events.clear();
+        self.skirmish_events.clear();
+        self.knox_events.clear();
+        self.knox_bark_events.clear();
+        self.spawn_scene_entities(scene);
+        self.enable_skirmish(scene, config);
+        if let Some(director) = &mut self.skirmish {
+            director.multiplayer_managed = true;
+        }
+        self.knox = KnoxRuntime::new(Some(LanternCoreId(1)));
+        let mut pilot = *self
+            .ecs
+            .get::<&PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists");
+        pilot.feet_pos = scene.pilot_spawn;
+        pilot.velocity = Vec3::ZERO;
+        pilot.yaw = scene.pilot_spawn_yaw;
+        pilot.pitch = 0.0;
+        pilot.active_frame_id = None;
+        pilot.carried_core = Some(LanternCoreId(1));
+        pilot.fire_held_last_tick = false;
+        pilot.graft_held_last_tick = false;
+        *self
+            .ecs
+            .get::<&mut PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists") = pilot;
     }
 
     pub fn set_frame_occupied(&mut self, frame_id: u32, occupied: bool) {
@@ -911,7 +1102,8 @@ impl HeadlessSimulation {
                 frame_positions.push((bf_faction, my_pos));
 
                 bf.fire_cooldown = (bf.fire_cooldown - dt).max(0.0);
-                if bf.fire_cooldown <= 0.0
+                if !director.multiplayer_managed
+                    && bf.fire_cooldown <= 0.0
                     && let Some(wpn) = self.frame_combats[f_idx].primary_weapon
                     && let Some(&(_, enemy_id, _, enemy_pos)) = bot_snapshot
                         .iter()
@@ -1445,14 +1637,20 @@ impl HeadlessSimulation {
         self.frame_combat_events
             .push(FrameCombatEvent::FrameDowned { frame_id });
 
-        // Deduct tickets only if a controlled/powered Frame (AI bot or Knox-controlled) is downed.
+        // Deduct tickets when a controlled/powered Frame (player-owned, AI bot, or Knox-controlled) is downed.
         let knox_controls = self.knox_controls_frame(frame_id);
         if let Some(director) = &mut self.skirmish {
             let controlling_faction = director
-                .bot_frames
-                .iter()
-                .find(|bf| bf.frame_id == frame_id)
-                .map(|bf| bf.faction)
+                .frame_owner_factions
+                .get(&frame_id)
+                .copied()
+                .or_else(|| {
+                    director
+                        .bot_frames
+                        .iter()
+                        .find(|bf| bf.frame_id == frame_id)
+                        .map(|bf| bf.faction)
+                })
                 .or_else(|| knox_controls.then_some(director.config.pilot_faction));
             if let Some(faction) = controlling_faction {
                 director.deduct_tickets(faction, FRAME_TICKET_COST);
@@ -3557,7 +3755,7 @@ fn normalize_quat(q: Quat) -> Quat {
     }
 }
 
-fn frame_weapon_tracer(kind: FrameWeaponKind) -> WeaponKind {
+pub(crate) fn frame_weapon_tracer(kind: FrameWeaponKind) -> WeaponKind {
     match kind {
         FrameWeaponKind::FrameRailMusket
         | FrameWeaponKind::LonghunterHeavyRailgun
@@ -3584,8 +3782,8 @@ fn sync_frame_hull_ratios(frame: &mut FrameSnapshot, critical_hull_ratio: f32) {
     frame.critical_eject_warning = frame.hull <= frame.max_hull * critical_hull_ratio;
 }
 
-#[derive(Clone, Copy)]
-enum CombatHitTarget {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombatHitTarget {
     Dummy(usize),
     FrameLimb { frame_id: u32, socket: LimbSocket },
     Infantry(usize),

@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -8,6 +10,7 @@ use crate::scene::{CapturePointId, SectorScene, SpawnerUnitKind};
 pub const DEFAULT_STARTING_TICKETS: f32 = 300.0;
 pub const PILOT_MAX_HEALTH: f32 = 100.0;
 pub const PILOT_RESPAWN_DURATION_SEC: f32 = 4.0;
+pub const PILOT_TICKET_COST: f32 = 2.0;
 pub const INFANTRY_MAX_HEALTH: f32 = 55.0;
 pub const INFANTRY_MOVE_SPEED: f32 = 5.4;
 pub const INFANTRY_FIRE_RANGE: f32 = 42.0;
@@ -178,7 +181,9 @@ pub(crate) struct SectorDirector {
     pub combat_intensity: f32,
     pub home_spawn: Vec3,
     pub ai_tick_counter: u64,
-    pub extra_allied_pilots: Vec<Vec3>,
+    pub extra_pilots: Vec<(Vec3, Faction)>,
+    pub multiplayer_managed: bool,
+    pub frame_owner_factions: HashMap<u32, Faction>,
 }
 
 impl SectorDirector {
@@ -236,7 +241,9 @@ impl SectorDirector {
             combat_intensity: 0.25,
             home_spawn: scene.pilot_spawn,
             ai_tick_counter: 0,
-            extra_allied_pilots: Vec::new(),
+            extra_pilots: Vec::new(),
+            multiplayer_managed: false,
+            frame_owner_factions: HashMap::new(),
         }
     }
 
@@ -338,11 +345,11 @@ impl SectorDirector {
                     }
                 }
             };
-            if !self.pilot_downed {
+            if !self.multiplayer_managed && !self.pilot_downed {
                 add_weight(self.config.pilot_faction, pilot_pos, 1.5);
             }
-            for &ally_pos in &self.extra_allied_pilots {
-                add_weight(self.config.pilot_faction, ally_pos, 1.5);
+            for &(p_pos, p_faction) in &self.extra_pilots {
+                add_weight(p_faction, p_pos, 1.5);
             }
             for inf in &self.infantry {
                 if inf.snap.alive {

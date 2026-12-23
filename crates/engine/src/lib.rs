@@ -53,13 +53,13 @@ pub use nav::{
 };
 pub use net::{
     AuthoritativeSnapshotPacket, CROWN_SPAWN_PAD, ClientConnectionState, ClientControlMessage,
-    ClientNetSession, ClientSessionCore, CosmeticDebrisRecord, FrameNetState, HangarNetLoadout,
-    HostNetSession, HostSessionCore, InfantryNetState, LobbyPlayerSummary, MAX_HUMAN_PLAYERS,
-    MILITIA_SPAWN_PAD, MatchPhase, NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState,
-    ReliableNetEvent, SNAPSHOT_INTERVAL_SEC, SyncedCoreEvent, SyncedGraftRecord,
-    SyncedZoneCapture, ZoneNetState, clamp_multiplayer_frame, default_frame_for_faction,
-    default_pilot_display_name, faction_spawn_pad, normalize_frame_for_faction,
-    sanitize_display_name,
+    ClientNetSession, ClientSessionCore, CosmeticDebrisRecord, FRAME_DROP_COOLDOWN_SEC,
+    FrameNetState, HangarNetLoadout, HostNetSession, HostSessionCore, InfantryNetState,
+    LobbyPlayerSummary, MAX_HUMAN_PLAYERS, MILITIA_SPAWN_PAD, MatchPhase, NetCoreOwnership,
+    NetInputFrame, PlayerId, PlayerNetState, ReliableNetEvent, SNAPSHOT_INTERVAL_SEC,
+    SyncedCoreEvent, SyncedGraftRecord, SyncedZoneCapture, ZoneNetState, clamp_multiplayer_frame,
+    default_frame_for_faction, default_pilot_display_name, faction_spawn_pad,
+    normalize_frame_for_faction, sanitize_display_name,
 };
 pub use room_code::{RoomCode, RoomCodeError};
 pub use scene::{
@@ -70,7 +70,8 @@ pub use scene::{
 };
 pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
 pub use skirmish::{
-    CaptureZoneState, InfantryBotSnapshot, MatchOutcome, RespawnSectorChoice, SkirmishConfig,
+    CaptureZoneState, FRAME_TICKET_COST, InfantryBotSnapshot, MatchOutcome, PILOT_MAX_HEALTH,
+    PILOT_RESPAWN_DURATION_SEC, PILOT_TICKET_COST, RespawnSectorChoice, SkirmishConfig,
     SkirmishEvent, SkirmishSnapshot, TacticalCommand,
 };
 pub use story::{GameMode, StoryCampaignState, StoryEvent, StoryMissionStatus, StoryStage};

@@ -23,9 +23,9 @@ use combat_visuals::{
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
 use menu_ui::{
-    AppScreen, MultiplayerModalAction, MultiplayerModalState, PauseAction, StagingLobbyAction,
-    StagingLobbyState, StorySaveSummary, TitleAction, barn_hangar_orbit_camera,
-    concord_valley_lobby_camera,
+    AppScreen, MatchEndedAction, MatchEndedState, MultiplayerModalAction, MultiplayerModalState,
+    PauseAction, StagingLobbyAction, StagingLobbyState, StorySaveSummary, TitleAction,
+    barn_hangar_orbit_camera, concord_valley_lobby_camera,
 };
 use net_steam::{SharedSteamSession, SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
@@ -36,10 +36,10 @@ use orbital_rebellion_engine::{
     FramePrototype, FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation,
     HostNetSession, HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent,
     KnoxPosture, KnoxSnapshot, LimbSocket, LobbyPlayerSummary, MAX_HUMAN_PLAYERS, MatchPhase,
-    NetInputFrame, PilotInput, PilotSnapshot, PilotTuning, PlayerId, RoomCode, SectorScene,
-    SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent, StoryCampaignState, StoryEvent,
-    TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec, clamp_multiplayer_frame,
-    normalize_frame_for_faction,
+    NetInputFrame, PilotInput, PilotSnapshot, PilotTuning, PlayerId, PlayerNetState, RoomCode,
+    SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent, StoryCampaignState,
+    StoryEvent, TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
+    clamp_multiplayer_frame, normalize_frame_for_faction,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -1134,7 +1134,9 @@ impl ApplicationHandler for App {
                                             state.screen = AppScreen::TitleMenu;
                                         }
                                     }
-                                    AppScreen::StagingLobby | AppScreen::TitleMenu => {}
+                                    AppScreen::StagingLobby
+                                    | AppScreen::TitleMenu
+                                    | AppScreen::MatchEnded => {}
                                 }
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
@@ -1578,6 +1580,43 @@ impl ApplicationHandler for App {
                     state.local_mp_ready = me.ready;
                     state.last_synced_lobby_pid = Some(player_id);
                 }
+                // Match-end transition for Host and connected clients.
+                if matches!(state.screen, AppScreen::Playing | AppScreen::Paused) {
+                    let net_ended = state.net_runtime.as_ref().is_some_and(|rt| {
+                        rt.host_core()
+                            .is_some_and(|h| h.match_phase() == MatchPhase::MatchEnded)
+                            || rt
+                                .client_core()
+                                .is_some_and(|c| c.match_phase == MatchPhase::MatchEnded)
+                    });
+                    if net_ended {
+                        state.screen = AppScreen::MatchEnded;
+                        state.tactical_map_open = false;
+                        set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                    }
+                }
+                // Rematch transition back to StagingLobby when Host calls return_to_lobby().
+                if matches!(
+                    state.screen,
+                    AppScreen::MatchEnded | AppScreen::Playing | AppScreen::Paused
+                ) && let Some(c_core) =
+                    state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && c_core.is_connected()
+                    && c_core.match_phase == MatchPhase::StagingLobby
+                {
+                    state.local_mp_ready = false;
+                    state.tactical_map_open = false;
+                    state.keys.clear();
+                    state.fire_held = false;
+                    state.rmb_held = false;
+                    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                    let (scene_path, _) = self.paths.sector_paths(ActiveSector::ConcordValley);
+                    if let Ok(scene) = SectorScene::load_glb(scene_path) {
+                        state.sim.reset_for_rematch(&scene, SkirmishConfig::default());
+                    }
+                    state.screen = AppScreen::StagingLobby;
+                    state.toast = Some(("RETURNED TO STAGING LOBBY".to_string(), Instant::now()));
+                }
                 // Mid-match rejoin or host deployment: remote client enters Playing automatically
                 // once LobbyHello has been processed and the host has deployed this player.
                 if state.screen == AppScreen::StagingLobby
@@ -1944,6 +1983,30 @@ impl ApplicationHandler for App {
                 let mut mp_modal_action = MultiplayerModalAction::None;
                 let mut lobby_action = StagingLobbyAction::None;
                 let mut pause_action = PauseAction::None;
+                let mut match_ended_action = MatchEndedAction::None;
+                let online_hud_players: (Option<PlayerId>, Vec<PlayerNetState>) =
+                    match state.net_runtime.as_ref() {
+                        Some(rt) if rt.host_core().is_some() => {
+                            let h = rt.host_core().unwrap();
+                            (Some(PlayerId(1)), h.all_players())
+                        }
+                        Some(rt) if rt.client_core().is_some() => {
+                            let c = rt.client_core().unwrap();
+                            let local_pid = match c.state {
+                                ClientConnectionState::Connected { player_id, .. } => {
+                                    Some(player_id)
+                                }
+                                _ => None,
+                            };
+                            let players = c
+                                .latest_snapshot
+                                .as_ref()
+                                .map(|s| s.players.clone())
+                                .unwrap_or_default();
+                            (local_pid, players)
+                        }
+                        _ => (None, Vec::new()),
+                    };
                 let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
@@ -2025,7 +2088,7 @@ impl ApplicationHandler for App {
                             };
                             lobby_action = menu_ui::draw_staging_lobby(ui.ctx(), &view);
                         }
-                        AppScreen::Playing | AppScreen::Paused => {
+                        AppScreen::Playing | AppScreen::Paused | AppScreen::MatchEnded => {
                     let params = HudParams {
                         snap: curr,
                         weapon_spec: &weapon_spec,
@@ -2184,6 +2247,98 @@ impl ApplicationHandler for App {
                                     });
                             });
                     }
+                    if !online_hud_players.1.is_empty() {
+                        let (local_pid, ref players) = online_hud_players;
+                        egui::Area::new(egui::Id::unique("net_player_roster"))
+                            .anchor(egui::Align2::RIGHT_TOP, [-12.0, 44.0])
+                            .show(ui.ctx(), |ui| {
+                                egui::Frame::new()
+                                    .fill(egui::Color32::from_rgba_unmultiplied(14, 18, 28, 200))
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        egui::Color32::from_rgb(96, 110, 128),
+                                    ))
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        for p in players {
+                                            let (tag, col) = match p.faction {
+                                                Faction::ContinentalMilitia => (
+                                                    "[MIL]",
+                                                    egui::Color32::from_rgb(132, 212, 244),
+                                                ),
+                                                Faction::OrbitalCrown => (
+                                                    "[CRN]",
+                                                    egui::Color32::from_rgb(248, 128, 114),
+                                                ),
+                                            };
+                                            let is_you = local_pid == Some(p.player_id);
+                                            let status = if p.downed {
+                                                format!("DOWN {:.1}s", p.respawn_timer_sec)
+                                            } else {
+                                                format!("{:.0} HP", p.health)
+                                            };
+                                            ui.horizontal(|ui| {
+                                                ui.colored_label(col, tag);
+                                                let name = if is_you {
+                                                    format!("{}*", p.display_name)
+                                                } else {
+                                                    p.display_name.clone()
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(name)
+                                                        .size(11.5)
+                                                        .color(egui::Color32::from_rgb(238, 228, 204)),
+                                                );
+                                                ui.small(
+                                                    egui::RichText::new(status).color(if p.downed {
+                                                        egui::Color32::from_rgb(248, 128, 114)
+                                                    } else {
+                                                        egui::Color32::from_rgb(174, 174, 168)
+                                                    }),
+                                                );
+                                            });
+                                        }
+                                    });
+                            });
+                        if let Some(local_p) = local_pid
+                            .and_then(|id| players.iter().find(|p| p.player_id == id))
+                            && (local_p.downed || local_p.frame_drop_cooldown_sec > 0.0)
+                        {
+                            egui::Area::new(egui::Id::unique("net_local_timers"))
+                                .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -92.0])
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::new()
+                                        .fill(egui::Color32::from_rgba_unmultiplied(24, 18, 22, 220))
+                                        .stroke(egui::Stroke::new(
+                                            1.2,
+                                            egui::Color32::from_rgb(236, 194, 102),
+                                        ))
+                                        .corner_radius(4.0)
+                                        .inner_margin(egui::Margin::symmetric(14, 6))
+                                        .show(ui, |ui| {
+                                            if local_p.downed {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(248, 128, 114),
+                                                    format!(
+                                                        "PILOT DOWN — RESPAWNING AT PAD IN {:.1}s",
+                                                        local_p.respawn_timer_sec
+                                                    ),
+                                                );
+                                            }
+                                            if local_p.frame_drop_cooldown_sec > 0.0 {
+                                                ui.colored_label(
+                                                    egui::Color32::from_rgb(250, 222, 138),
+                                                    format!(
+                                                        "CHASSIS RESPAWN IN {:.1}s",
+                                                        local_p.frame_drop_cooldown_sec
+                                                    ),
+                                                );
+                                            }
+                                        });
+                                });
+                        }
+                    }
                     if state.screen == AppScreen::Paused {
                         let can_invite = state.room_code.is_some()
                             && matches!(state.net_runtime.as_ref(), Some(GameNetRuntime::SteamHost(_)));
@@ -2191,6 +2346,54 @@ impl ApplicationHandler for App {
                             ui.ctx(),
                             state.room_code.as_deref(),
                             can_invite,
+                        );
+                    }
+                    if state.screen == AppScreen::MatchEnded {
+                        let winner = state
+                            .net_runtime
+                            .as_ref()
+                            .and_then(|rt| {
+                                rt.host_core()
+                                    .and_then(|h| h.sim.skirmish_snapshot())
+                                    .and_then(|s| match s.outcome {
+                                        orbital_rebellion_engine::MatchOutcome::Victory { winner } => {
+                                            Some(winner)
+                                        }
+                                        _ => None,
+                                    })
+                                    .or_else(|| rt.client_core().and_then(|c| c.synced_match_winner))
+                                    .or_else(|| {
+                                        rt.client_core()
+                                            .and_then(|c| c.latest_snapshot.as_ref())
+                                            .and_then(|s| match s.outcome {
+                                                orbital_rebellion_engine::MatchOutcome::Victory {
+                                                    winner,
+                                                } => Some(winner),
+                                                _ => None,
+                                            })
+                                    })
+                            })
+                            .or_else(|| {
+                                skirmish_snap.as_ref().and_then(|s| match s.outcome {
+                                    orbital_rebellion_engine::MatchOutcome::Victory { winner } => {
+                                        Some(winner)
+                                    }
+                                    _ => None,
+                                })
+                            })
+                            .unwrap_or(Faction::ContinentalMilitia);
+                        let is_online = state.net_runtime.is_some();
+                        let is_host = state
+                            .net_runtime
+                            .as_ref()
+                            .is_some_and(GameNetRuntime::is_host);
+                        match_ended_action = menu_ui::draw_match_ended(
+                            ui.ctx(),
+                            &MatchEndedState {
+                                winner,
+                                is_host,
+                                is_online,
+                            },
                         );
                     }
                         }
@@ -2558,6 +2761,30 @@ impl ApplicationHandler for App {
                         return;
                     }
                 }
+                match match_ended_action {
+                    MatchEndedAction::None => {}
+                    MatchEndedAction::ReturnToLobby => {
+                        if let Some(host) = state
+                            .net_runtime
+                            .as_mut()
+                            .and_then(GameNetRuntime::host_core_mut)
+                        {
+                            host.return_to_lobby();
+                            state.local_mp_ready = false;
+                            state.tactical_map_open = false;
+                            state.keys.clear();
+                            state.fire_held = false;
+                            state.rmb_held = false;
+                            set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                            state.screen = AppScreen::StagingLobby;
+                            state.toast =
+                                Some(("RETURNED TO STAGING LOBBY".to_string(), Instant::now()));
+                        }
+                    }
+                    MatchEndedAction::ReturnToTitle => {
+                        leave_multiplayer_to_title(state, &self.paths, None);
+                    }
+                }
                 if story_res.open_hangar {
                     state.hangar_ui_open = true;
                     set_cursor_capture(&state.window, &mut state.cursor_captured, false);
@@ -2746,7 +2973,18 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
         eject: state.eject_queued,
         toggle_camera: state.toggle_camera_queued,
         extract_core: state.extract_core_queued,
-        shield_block: state.sim.active_frame().is_some()
+        shield_block: (state.sim.active_frame().is_some()
+            || state.net_runtime.as_ref().is_some_and(|rt| {
+                rt.host_core()
+                    .and_then(|h| h.player_state(PlayerId(1)))
+                    .is_some_and(|p| p.active_frame_id.is_some())
+                    || rt.client_core().is_some_and(|c| {
+                        matches!(c.state, ClientConnectionState::Connected { player_id, .. }
+                            if c.latest_snapshot.as_ref().is_some_and(|s| {
+                                s.players.iter().any(|p| p.player_id == player_id && p.active_frame_id.is_some())
+                            }))
+                    })
+            }))
             && (state.rmb_held
                 || state.keys.contains(&KeyCode::ControlLeft)
                 || state.keys.contains(&KeyCode::ControlRight)
@@ -2776,6 +3014,10 @@ fn build_net_input(state: &AppState, input: &PilotInput) -> NetInputFrame {
         interact_frame: input.interact,
         eject: input.eject,
         extract_core: input.extract_core,
+        fire: input.fire,
+        reload: input.reload,
+        shield_block: input.shield_block,
+        graft: input.graft,
         posture_order: input.knox_posture,
         order_zone: state.net_order_zone_queued,
     }

@@ -7,7 +7,7 @@ use orbital_rebellion_engine::{
 use crate::net_steam::{STEAM_OFFLINE_MESSAGE, SteamFriendEntry};
 use crate::renderer::CameraView;
 
-/// Top-level application screen state separating the live 3D launcher, lobby, play, and pause flows.
+/// Top-level application screen state separating the live 3D launcher, lobby, play, pause, and rematch flows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppScreen {
     TitleMenu,
@@ -15,6 +15,7 @@ pub enum AppScreen {
     StagingLobby,
     Playing,
     Paused,
+    MatchEnded,
 }
 
 /// Lightweight summary of an existing `saves/story_campaign.ron` file cached for the Title Screen.
@@ -94,6 +95,22 @@ pub enum PauseAction {
     InviteFriends,
     ReturnToTitle,
     Quit,
+}
+
+/// View model driving the post-match Victory / Defeat overlay and rematch controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MatchEndedState {
+    pub winner: Faction,
+    pub is_host: bool,
+    pub is_online: bool,
+}
+
+/// User action emitted by the post-match `MatchEnded` overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchEndedAction {
+    None,
+    ReturnToLobby,
+    ReturnToTitle,
 }
 
 /// Read-only view model driving the two-column Pre-Match `StagingLobby` screen.
@@ -1014,6 +1031,78 @@ pub fn draw_pause_menu(
     action
 }
 
+/// Draws the post-match Victory / Defeat overlay with rematch (`RETURN TO LOBBY`) and exit controls.
+pub fn draw_match_ended(ctx: &egui::Context, state: &MatchEndedState) -> MatchEndedAction {
+    let mut action = MatchEndedAction::None;
+    draw_dim_scrim(ctx, "match_ended_scrim");
+
+    let (banner, accent) = match state.winner {
+        Faction::ContinentalMilitia => ("CONTINENTAL MILITIA VICTORY", SKY_CYAN),
+        Faction::OrbitalCrown => ("ORBITAL CROWN VICTORY", ERR_CORAL),
+    };
+
+    let area = egui::Area::new(egui::Id::unique("match_ended_panel"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .movable(false)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(modal_bg())
+                .stroke(egui::Stroke::new(2.0, accent))
+                .corner_radius(6.0)
+                .inner_margin(egui::Margin::symmetric(34, 26))
+                .show(ui, |ui| {
+                    ui.set_width(380.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new("MATCH COMPLETE")
+                                .size(12.0)
+                                .strong()
+                                .color(MUTED),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new(banner)
+                                .size(22.0)
+                                .strong()
+                                .color(accent),
+                        );
+                        ui.add_space(4.0);
+                        ui.small(
+                            egui::RichText::new("CONCORD VALLEY SECTOR SECURED").color(PARCHMENT),
+                        );
+                    });
+                    ui.add_space(14.0);
+                    ui.separator();
+                    ui.add_space(12.0);
+
+                    if state.is_online {
+                        if state.is_host {
+                            if menu_button(ui, "RETURN TO LOBBY").clicked() {
+                                action = MatchEndedAction::ReturnToLobby;
+                            }
+                            ui.add_space(8.0);
+                        } else {
+                            ui.vertical_centered(|ui| {
+                                ui.colored_label(
+                                    MUTED,
+                                    egui::RichText::new("Waiting for Host to return to lobby...")
+                                        .size(12.5),
+                                );
+                            });
+                            ui.add_space(8.0);
+                        }
+                    }
+                    if menu_button_secondary(ui, "RETURN TO TITLE").clicked() {
+                        action = MatchEndedAction::ReturnToTitle;
+                    }
+                });
+        });
+    ctx.move_to_top(area.response.layer_id);
+
+    action
+}
+
 /// Draws a transient status/error toast above menus, pause overlays, and active HUD.
 pub fn draw_toast(ctx: &egui::Context, msg: &str) {
     egui::Area::new(egui::Id::unique("toast"))
@@ -1238,6 +1327,51 @@ mod tests {
             |ui| {
                 let act = draw_staging_lobby(ui.ctx(), &state);
                 assert_eq!(act, StagingLobbyAction::None);
+            },
+        );
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn match_ended_shows_return_to_lobby_for_host_only_and_blocks_clicks() {
+        let ctx = egui::Context::default();
+        let mut underlying_clicked = false;
+        let host_state = MatchEndedState {
+            winner: Faction::OrbitalCrown,
+            is_host: true,
+            is_online: true,
+        };
+        let mut action = MatchEndedAction::None;
+        click_at(&ctx, egui::pos2(80.0, 80.0), |ctx| {
+            egui::Area::new(egui::Id::unique("underlying_match_hud"))
+                .fixed_pos(egui::pos2(20.0, 20.0))
+                .show(ctx, |ui| {
+                    if ui
+                        .add_sized([160.0, 120.0], egui::Button::new("UNDERLYING"))
+                        .clicked()
+                    {
+                        underlying_clicked = true;
+                    }
+                });
+            action = draw_match_ended(ctx, &host_state);
+        });
+        assert!(!underlying_clicked, "match ended scrim must block underlying clicks");
+        assert_eq!(action, MatchEndedAction::None);
+
+        let client_state = MatchEndedState {
+            winner: Faction::ContinentalMilitia,
+            is_host: false,
+            is_online: true,
+        };
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let act = draw_match_ended(ui.ctx(), &client_state);
+                assert_eq!(act, MatchEndedAction::None);
             },
         );
         out.textures_delta.clear();
