@@ -61,8 +61,8 @@ $Version = $Version.Trim() -replace '^[vV]', ''
 if ([string]::IsNullOrWhiteSpace($Version)) {
     throw "Resolved release version is empty."
 }
-if ($Version -match '[\\/:*?"<>|]') {
-    throw "Invalid characters in release version: '$Version'"
+if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)*$') {
+    throw "Invalid release version format: '$Version' (expected SemVer like 0.1.0)"
 }
 
 if ([string]::IsNullOrWhiteSpace($OutputDir)) {
@@ -101,23 +101,25 @@ if (-not (Test-Path -LiteralPath $ExePath -PathType Leaf)) {
     throw "Missing release executable: $ExePath"
 }
 
-# Discover steam_api64.dll from steamworks-sys build output
+# Discover steam_api64.dll from the newest steamworks-sys build directory (the DLL preserves an old archive timestamp)
 $SteamBuildRoot = Join-Path $ReleaseDir "build"
-$SteamDllCandidates = @()
+$SteamDllPath = $null
 if (Test-Path -LiteralPath $SteamBuildRoot) {
-    $SteamDllCandidates = @(
-        Get-ChildItem -LiteralPath $SteamBuildRoot -Directory -Filter "steamworks-sys-*" | ForEach-Object {
-            $candidate = Join-Path $_.FullName "out\steam_api64.dll"
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                Get-Item -LiteralPath $candidate
-            }
-        } | Sort-Object LastWriteTimeUtc -Descending
+    $SteamBuildDirs = @(
+        Get-ChildItem -LiteralPath $SteamBuildRoot -Directory -Filter "steamworks-sys-*" |
+            Sort-Object LastWriteTimeUtc -Descending
     )
+    foreach ($dir in $SteamBuildDirs) {
+        $candidate = Join-Path $dir.FullName "out\steam_api64.dll"
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $SteamDllPath = (Get-Item -LiteralPath $candidate).FullName
+            break
+        }
+    }
 }
-if ($SteamDllCandidates.Count -eq 0) {
+if (-not $SteamDllPath) {
     throw "Missing steam_api64.dll under $SteamBuildRoot\steamworks-sys-*\out\steam_api64.dll"
 }
-$SteamDllPath = $SteamDllCandidates[0].FullName
 Write-Host "[verify] Found executable : $ExePath"
 Write-Host "[verify] Found Steam DLL  : $SteamDllPath"
 
@@ -141,6 +143,7 @@ $StagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("orbital-rebellion-s
 
 try {
     New-Item -ItemType Directory -Path $StagingRoot -Force | Out-Null
+    $StagingRoot = (Get-Item -LiteralPath $StagingRoot).FullName
 
     # Copy executable and Steam runtime DLL
     Copy-Item -LiteralPath $ExePath -Destination (Join-Path $StagingRoot "orbital-rebellion-game.exe") -Force
@@ -245,18 +248,18 @@ Before Concord Valley begins, all connected Pilots meet in the Staging Lobby:
 ------------------------------------
 Movement & Combat
   W / A / S / D       Move
-  Shift               Sprint
+  Shift               Sprint (Pilot) / Dash (Tactical Frame)
   Space               Jump / Wall-Run / Thruster Boost
-  Ctrl or C           Crouch / Slide
+  Ctrl or C           Crouch / Slide (Pilot) / Shield Block (Tactical Frame)
   Mouse               Aim
   Left Click          Fire Weapon (Rail-Musket / Pilot Rifle)
-  Right Click         Shield Block / Aim
+  Right Click         Shield Block (Tactical Frame) / Grapple Anchor (Pilot)
   R                   Reload
   V                   Toggle 1st-Person / 3rd-Person Camera
 
 Pilot & Tactical Frame Systems
   F                   Grapple Anchor
-  E                   Board / Interact / Insert Lantern Core
+  E                   Board / Pick Up or Swap Weapon / Insert Lantern Core
   X                   Eject from Tactical Frame
   G                   Extract Lantern Core (Knox)
   J                   Jettison Damaged Limb
@@ -271,6 +274,7 @@ Knox Tactical Orders (Solo / Companion)
 Menus & Overlays
   Tab or M            Tactical Sector Overview
   F2                  Barn Hangar Foundry Overlay
+  F5                  Reload Assets
   Backspace           Respawn Pilot
   Esc                 Pause Menu (Resume / Copy Room Code / Invite Friends /
                       Return to Title / Quit)
@@ -338,14 +342,21 @@ Menus & Overlays
             throw "Archive verification failed: stray source file(s) found: $($ForbiddenEntries -join ', ')"
         }
         $AppIdEntry = $VerifyArchive.GetEntry("steam_appid.txt")
-        $Reader = New-Object System.IO.StreamReader($AppIdEntry.Open())
+        $Stream = $AppIdEntry.Open()
+        $Mem = New-Object System.IO.MemoryStream
         try {
-            $AppIdText = $Reader.ReadToEnd()
+            $Stream.CopyTo($Mem)
+            $AppIdBytes = $Mem.ToArray()
         } finally {
-            $Reader.Dispose()
+            $Mem.Dispose()
+            $Stream.Dispose()
         }
-        if ($AppIdText -ne "480") {
-            throw "Archive verification failed: steam_appid.txt content was '$AppIdText' (expected exact '480')"
+        $ExpectedBytes = [byte[]](0x34, 0x38, 0x30) # exact ASCII '480', no BOM/newline
+        if ($AppIdBytes.Length -ne $ExpectedBytes.Length -or
+            $AppIdBytes[0] -ne $ExpectedBytes[0] -or
+            $AppIdBytes[1] -ne $ExpectedBytes[1] -or
+            $AppIdBytes[2] -ne $ExpectedBytes[2]) {
+            throw "Archive verification failed: steam_appid.txt bytes did not equal exact '480' (no BOM/newline)"
         }
         Write-Host "[verify] Zip verified OK ($($EntryNames.Count) entries, all required files present, steam_appid.txt='480')."
     } finally {
