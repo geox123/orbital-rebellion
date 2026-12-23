@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (defaults to Cargo.toml)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        run: |
+          $ver = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            if ("${{ github.ref_type }}" -eq "tag") {
+              $ver = "${{ github.ref_name }}"
+            } else {
+              $inSection = $false
+              foreach ($line in Get-Content -LiteralPath "Cargo.toml") {
+                $t = $line.Trim()
+                if ($t -match '^\[(.+)\]$') {
+                  $inSection = ($Matches[1] -eq "workspace.package")
+                  continue
+                }
+                if ($inSection -and $t -match '^version\s*=\s*"([^"]+)"') {
+                  $ver = $Matches[1]
+                  break
+                }
+              }
+            }
+          }
+          $ver = $ver.Trim() -replace '^[vV]', ''
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            throw "Could not determine release version."
+          }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Resolved release version: $ver"
+
+      - name: Build and package Windows release zip
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package_release.ps1 `
+            -Version "${{ steps.version.outputs.version }}" `
+            -OutputDir dist `
+            -SkipCleanup
+
+      - name: Verify zip contents
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Join-Path "dist" "OrbitalRebellion-v${{ steps.version.outputs.version }}-win64.zip"
+          if (-not (Test-Path -LiteralPath $zipPath)) {
+            throw "Expected archive not found: $zipPath"
+          }
+          $required = @(
+            "orbital-rebellion-game.exe",
+            "steam_api64.dll",
+            "steam_appid.txt",
+            "HOW_TO_PLAY.txt",
+            "assets/scenes/colonial_courtyard.glb",
+            "assets/scenes/concord_valley.glb",
+            "assets/scenes/barn_hangar.glb",
+            "assets/scenes/coastal_star_fort.glb"
+          )
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $zipPath).Path)
+          try {
+            $names = @($zip.Entries | ForEach-Object { $_.FullName })
+            foreach ($req in $required) {
+              if ($names -notcontains $req) {
+                throw "Missing required zip entry: $req"
+              }
+            }
+            Write-Host "Verified $zipPath ($($names.Count) entries)."
+          } finally {
+            $zip.Dispose()
+          }
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/OrbitalRebellion-v${{ steps.version.outputs.version }}-win64.zip
+          generate_release_notes: true
+
+      - name: Upload workflow artifact (dry-run)
+        if: github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrbitalRebellion-v${{ steps.version.outputs.version }}-win64
+          path: dist/OrbitalRebellion-v${{ steps.version.outputs.version }}-win64.zip
+          if-no-files-found: error

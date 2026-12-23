@@ -2,6 +2,16 @@
 
 **[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Vote on the 6 Core Gameplay Calls (Interactive Poll) ->](https://geox123.github.io/orbital-rebellion/decisions.html)** · **[Read the Full Technical Blueprint ->](docs/TECHNICAL_BLUEPRINT.md)**
 
+## Play Now — Download & Friend Quickstart (`v0.1.0`)
+
+**[Download Latest Windows Release (`OrbitalRebellion-v0.1.0-win64.zip`) ->](https://github.com/geox123/orbital-rebellion/releases/latest)** · **[All Releases ->](https://github.com/geox123/orbital-rebellion/releases)**
+
+1. **Unzip & Launch:** Extract the entire `.zip` into one folder (keep `orbital-rebellion-game.exe`, `steam_api64.dll`, `steam_appid.txt`, and `assets/` together) and double-click `orbital-rebellion-game.exe`. You will land directly on the live 3D **Barn Hangar** Title Screen.
+2. **Invite or Join a Friend:** Keep Steam open for **Steam Friends** (1-click **Join** & **Invite** via Spacewar dev AppID `480`), or share a **Room Code** (`ORB-XXXX-XXXX-XXXX-XXXX` for Steam P2P relay, or `LOC-127.0.0.1:27015` for local loopback tests). If Steam is closed, Solo Story Mode, **Barn Hangar** Foundry, Practice **Sectors**, and local loopback still run cleanly.
+3. **Staging Lobby (Co-Op or PvP):** Pick **Continental Militia** (Co-Op together — *Minuteman*, *Ranger Courier*, *Ironwall Sapper*, *Longhunter Rifleman*) or **Orbital Crown** (Head-to-Head PvP — *Vanguard*, *Spectre*, *Aegis*, *Arbalest*), toggle **Ready**, and deploy into *Concord Valley*. See the bundled `HOW_TO_PLAY.txt` inside the `.zip` for full **Pilot** and **Tactical Frame** controls (including **Field Grafting** with `H`).
+
+---
+
 Twenty visual concept mockups built across five rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Tactical Frames** (sleek futuristic **Orbital Crown** Gen-IV evolutions sharing the exact chassis DNA of the rusted, salvaged **Continental Militia** Gen-II lineup), a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted orbital-elites story** culminating in a heroic **"Last Shooting" sacrifice finale**.
 
 ## The Pitch at a Glance
