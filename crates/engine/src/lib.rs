@@ -1,0 +1,23 @@
+//! Headless simulation, scene loading, and Pilot tuning for Orbital Rebellion.
+
+pub mod scene;
+pub mod sim;
+pub mod tuning;
+
+pub use scene::{ColliderSpec, SceneCollider, SceneMesh, SceneVertex, SectorScene};
+pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
+pub use tuning::PilotTuning;
+
+#[derive(Debug, thiserror::Error)]
+pub enum EngineError {
+    #[error("failed to read {path}: {source}")]
+    Io {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse RON tuning: {0}")]
+    Ron(String),
+    #[error("failed to load glTF scene: {0}")]
+    Gltf(String),
+}

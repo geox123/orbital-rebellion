@@ -1,0 +1,10 @@
+(
+    walk_speed: 5.5,
+    sprint_speed: 9.2,
+    jump_velocity: 6.8,
+    gravity: 18.5,
+    eye_height: 1.65,
+    capsule_radius: 0.35,
+    capsule_half_height: 0.55,
+    mouse_sensitivity: 0.0022,
+)

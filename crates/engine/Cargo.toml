@@ -1,0 +1,16 @@
+[package]
+name = "orbital-rebellion-engine"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytemuck.workspace = true
+glam.workspace = true
+gltf.workspace = true
+hecs.workspace = true
+rapier3d.workspace = true
+ron.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
