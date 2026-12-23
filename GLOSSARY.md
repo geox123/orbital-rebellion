@@ -73,3 +73,13 @@ _Avoid_: Looting, equipping
 **Barn Hangar**:
 A concealed colonial brick-and-timber foundry where **Pilots** repair damaged **Chassis**, refit salvaged limbs, and prepare between missions.
 _Avoid_: Garage, shop, customization menu
+
+### Multiplayer & Sessions
+
+**Staging Lobby**:
+The pre-match gathering phase before a **Sector** skirmish begins, where connected **Pilots** choose their faction (**Continental Militia** or **Orbital Crown**), select a starting **Tactical Frame**, and signal readiness before deployment.
+_Avoid_: Waiting room, character select, pregame screen
+
+**Room Code**:
+A short shareable session identifier that lets a **Pilot** join or rejoin an active **Staging Lobby** or **Sector** skirmish without manual network configuration.
+_Avoid_: Server IP, join key, lobby password
