@@ -53,11 +53,11 @@ The **Continental Militia** lead **Pilot**'s loyal AI partner residing inside a 
 _Avoid_: BT, companion bot
 
 **Minuteman**:
-The **Continental Militia**'s rugged, older-generation **Tactical Frame** scavenged from retired **Orbital Crown** armor—repainted in navy and buff over chipped white with rust streaks, welded patch plates, and small exposed wiring bundles.
+The **Continental Militia**'s rugged, older-generation balanced **Tactical Frame** line scavenged from retired **Orbital Crown** armor, repainted in navy and buff over chipped white with rust streaks, welded patch plates, and small exposed wiring bundles. The four militia variants are **Minuteman** (assault), **Ranger Courier** (recon), **Ironwall Sapper** (breacher), and **Longhunter Rifleman** (sniper).
 _Avoid_: Rebel Gundam, Militia Suit
 
 **Royal Dragoon**:
-The **Orbital Crown**'s factory-new, futuristic porcelain-white, satin-graphite, crimson, and brushed-gold **Tactical Frame** line (including **Vanguard**, **Spectre**, **Aegis**, and **Arbalest** variants), featuring sleek horizontal visors and low-profile aero brow crests.
+The **Orbital Crown**'s factory-new, futuristic porcelain-white, satin-graphite, crimson, and brushed-gold **Tactical Frame** line featuring sleek horizontal visors and low-profile aero brow crests. The four imperial variants are **Vanguard** (assault), **Spectre** (recon), **Aegis** (breacher), and **Arbalest** (sniper).
 _Avoid_: Crown Enforcer, White Gundam, Noble Mech
 
 ### Gear & Salvage
