@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use kira::effect::distortion::{DistortionBuilder, DistortionKind};
 use kira::effect::filter::{FilterBuilder, FilterMode};
-use kira::sound::static_sound::{StaticSoundData, StaticSoundSettings};
+use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
 use kira::track::{TrackBuilder, TrackHandle};
-use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame};
+use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Tween};
 use orbital_rebellion_engine::KnoxBarkEvent;
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -14,6 +14,10 @@ const SAMPLE_RATE: u32 = 44_100;
 pub struct KnoxRadioAudio {
     _manager: Option<AudioManager<DefaultBackend>>,
     radio_track: Option<TrackHandle>,
+    exploration_stem: Option<StaticSoundHandle>,
+    combat_stem: Option<StaticSoundHandle>,
+    climax_stem: Option<StaticSoundHandle>,
+    current_intensity: f32,
 }
 
 impl KnoxRadioAudio {
@@ -24,6 +28,10 @@ impl KnoxRadioAudio {
             return Self {
                 _manager: None,
                 radio_track: None,
+                exploration_stem: None,
+                combat_stem: None,
+                climax_stem: None,
+                current_intensity: 0.0,
             };
         };
 
@@ -49,9 +57,43 @@ impl KnoxRadioAudio {
             }
         };
 
+        let exploration_stem = manager
+            .play(synthesize_music_stem(110.0, 1.0, false))
+            .ok();
+        let combat_stem = manager
+            .play(synthesize_music_stem(146.83, 2.5, true))
+            .ok();
+        let climax_stem = manager
+            .play(synthesize_music_stem(164.81, 4.0, true))
+            .ok();
+
         Self {
             _manager: Some(manager),
             radio_track,
+            exploration_stem,
+            combat_stem,
+            climax_stem,
+            current_intensity: 0.0,
+        }
+    }
+
+    /// Smoothly crossfades synchronized exploration, heavy combat, and climax music stems.
+    pub fn set_music_intensity(&mut self, combat_intensity: f32, climax_weight: f32) {
+        let c = combat_intensity.clamp(0.0, 1.0);
+        let x = climax_weight.clamp(0.0, 1.0);
+        self.current_intensity = c;
+        let tween = Tween::default();
+        if let Some(stem) = self.exploration_stem.as_mut() {
+            let db = -18.0 - 16.0 * (c * 0.7 + x * 0.5).clamp(0.0, 1.0);
+            stem.set_volume(Decibels(db), tween);
+        }
+        if let Some(stem) = self.combat_stem.as_mut() {
+            let db = -42.0 + 24.0 * c;
+            stem.set_volume(Decibels(db), tween);
+        }
+        if let Some(stem) = self.climax_stem.as_mut() {
+            let db = -52.0 + 34.0 * x;
+            stem.set_volume(Decibels(db), tween);
         }
     }
 
@@ -111,6 +153,34 @@ fn synthesize_radio_bark(pitch_hz: f32, duration_sec: f32) -> StaticSoundData {
         sample_rate: SAMPLE_RATE,
         frames: Arc::from(frames),
         settings: StaticSoundSettings::new(),
+        slice: None,
+    }
+}
+
+/// Synthesizes a seamless looping tonal stem for adaptive exploration/combat/climax crossfading.
+fn synthesize_music_stem(root_hz: f32, pulse_hz: f32, percussive: bool) -> StaticSoundData {
+    let dur = 4.0_f32;
+    let total_samples = (dur * SAMPLE_RATE as f32) as usize;
+    let mut frames = Vec::with_capacity(total_samples);
+    for i in 0..total_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let pad = (t * std::f32::consts::TAU * root_hz).sin() * 0.25
+            + (t * std::f32::consts::TAU * root_hz * 1.4983).sin() * 0.14;
+        let pulse = if percussive {
+            let beat = (t * std::f32::consts::TAU * pulse_hz).sin().max(0.0).powf(4.0);
+            beat * 0.22
+        } else {
+            0.08 + 0.04 * (t * std::f32::consts::TAU * 0.25).sin()
+        };
+        let s = (pad * (0.55 + pulse) + if percussive { (t * std::f32::consts::TAU * root_hz * 0.5).sin() * pulse * 0.45 } else { 0.0 }) * 0.35;
+        frames.push(Frame::new(s, s));
+    }
+    StaticSoundData {
+        sample_rate: SAMPLE_RATE,
+        frames: Arc::from(frames),
+        settings: StaticSoundSettings::new()
+            .volume(Decibels(-38.0))
+            .loop_region(0.0..),
         slice: None,
     }
 }

@@ -2,6 +2,7 @@ mod audio;
 mod combat_visuals;
 mod frame_visuals;
 mod renderer;
+mod tactical_map;
 mod watcher;
 
 use std::collections::HashSet;
@@ -11,17 +12,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use audio::KnoxRadioAudio;
-use combat_visuals::{DynamicMeshes, ViewmodelState, build_combat_visuals};
+use combat_visuals::{DynamicMeshes, ViewmodelState, append_infantry_bots, build_combat_visuals};
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, CameraMode, ChassisPowerState, CombatEvent,
-    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT,
+    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction,
     FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype,
     FrameSnapshot, FrameTuning, FrameVariantCatalog, HeadlessSimulation, KnoxBarkCatalog,
-    KnoxBarkEvent, KnoxCoreState,
-    KnoxEvent, KnoxPosture, KnoxSnapshot, LimbSocket, PilotInput, PilotSnapshot, PilotTuning,
-    SectorScene, SeveredLimbDebrisSnapshot, TraversalState, WeaponCatalog, WeaponSpec,
+    KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture, KnoxSnapshot, LimbSocket, PilotInput,
+    PilotSnapshot, PilotTuning, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig,
+    SkirmishEvent, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -49,6 +50,9 @@ struct AssetPaths {
     pilot_nav: PathBuf,
     frame_nav: PathBuf,
     courtyard_scene: PathBuf,
+    concord_scene: PathBuf,
+    concord_pilot_nav: PathBuf,
+    concord_frame_nav: PathBuf,
     minuteman_model: PathBuf,
     royal_dragoon_model: PathBuf,
 }
@@ -72,10 +76,19 @@ impl AssetPaths {
             pilot_nav: root.join("assets/nav/colonial_courtyard_pilot.nav"),
             frame_nav: root.join("assets/nav/colonial_courtyard_frame.nav"),
             courtyard_scene: root.join("assets/scenes/colonial_courtyard.glb"),
+            concord_scene: root.join("assets/scenes/concord_valley.glb"),
+            concord_pilot_nav: root.join("assets/nav/concord_valley_pilot.nav"),
+            concord_frame_nav: root.join("assets/nav/concord_valley_frame.nav"),
             minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
             royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveSector {
+    Courtyard,
+    ConcordValley,
 }
 
 struct AppState {
@@ -122,19 +135,24 @@ struct AppState {
     fps_smooth: f32,
     frames_rendered: u64,
     toast: Option<(String, Instant)>,
+    tactical_map_open: bool,
+    pip_focus: Vec3,
+    last_pip_render: Instant,
 }
 
 struct App {
     paths: AssetPaths,
+    sector: ActiveSector,
     smoke_test_frames: Option<u64>,
     state: Option<AppState>,
     init_error: Option<String>,
 }
 
 impl App {
-    fn new(paths: AssetPaths, smoke_test_frames: Option<u64>) -> Self {
+    fn new(paths: AssetPaths, sector: ActiveSector, smoke_test_frames: Option<u64>) -> Self {
         Self {
             paths,
+            sector,
             smoke_test_frames,
             state: None,
             init_error: None,
@@ -147,8 +165,12 @@ impl ApplicationHandler for App {
         if self.state.is_some() || self.init_error.is_some() {
             return;
         }
+        let title = match self.sector {
+            ActiveSector::Courtyard => "Orbital Rebellion — Colonial Courtyard Slice",
+            ActiveSector::ConcordValley => "Orbital Rebellion — Concord Valley Skirmish (24v24)",
+        };
         let attrs = Window::default_attributes()
-            .with_title("Orbital Rebellion — Pilot Courtyard Slice")
+            .with_title(title)
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
@@ -159,7 +181,19 @@ impl ApplicationHandler for App {
             }
         };
 
-        let scene = match SectorScene::load_glb(&self.paths.courtyard_scene) {
+        let (scene_path, pilot_nav_path, frame_nav_path) = match self.sector {
+            ActiveSector::Courtyard => (
+                &self.paths.courtyard_scene,
+                &self.paths.pilot_nav,
+                &self.paths.frame_nav,
+            ),
+            ActiveSector::ConcordValley => (
+                &self.paths.concord_scene,
+                &self.paths.concord_pilot_nav,
+                &self.paths.concord_frame_nav,
+            ),
+        };
+        let scene = match SectorScene::load_glb(scene_path) {
             Ok(s) => s,
             Err(e) => {
                 self.init_error = Some(e.to_string());
@@ -205,7 +239,7 @@ impl ApplicationHandler for App {
                 KnoxBarkCatalog::embedded_default()
             }
         };
-        let nav_maps = DualScaleNavMaps::load_files(&self.paths.pilot_nav, &self.paths.frame_nav)
+        let nav_maps = DualScaleNavMaps::load_files(pilot_nav_path, frame_nav_path)
             .inspect_err(|e| {
                 eprintln!("[nav] failed to load baked .nav maps ({e}); Knox using direct steering");
             })
@@ -267,6 +301,9 @@ impl ApplicationHandler for App {
         sim.update_knox_barks(knox_barks);
         if let Some(nav) = nav_maps {
             sim.set_nav_maps(nav);
+        }
+        if self.sector == ActiveSector::ConcordValley {
+            sim.enable_skirmish(&scene, SkirmishConfig::default());
         }
         let knox_audio = KnoxRadioAudio::new();
         let prev_snap = sim.snapshot();
@@ -330,6 +367,9 @@ impl ApplicationHandler for App {
             fps_smooth: 60.0,
             frames_rendered: 0,
             toast: None,
+            tactical_map_open: false,
+            pip_focus: Vec3::ZERO,
+            last_pip_render: Instant::now() - Duration::from_secs(1),
         });
     }
 
@@ -355,7 +395,10 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 if btn_state == ElementState::Pressed {
-                    if self.smoke_test_frames.is_none() && !state.cursor_captured {
+                    if self.smoke_test_frames.is_none()
+                        && !state.cursor_captured
+                        && !state.tactical_map_open
+                    {
                         set_cursor_capture(&state.window, &mut state.cursor_captured, true);
                     } else if state.cursor_captured {
                         state.fire_held = true;
@@ -385,8 +428,22 @@ impl ApplicationHandler for App {
                     match event.state {
                         ElementState::Pressed => {
                             if code == KeyCode::Escape {
+                                state.tactical_map_open = false;
                                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                                 state.fire_held = false;
+                            } else if (code == KeyCode::Tab || code == KeyCode::KeyM)
+                                && !event.repeat
+                                && state.sim.skirmish_snapshot().is_some()
+                            {
+                                state.tactical_map_open = !state.tactical_map_open;
+                                if state.tactical_map_open {
+                                    set_cursor_capture(
+                                        &state.window,
+                                        &mut state.cursor_captured,
+                                        false,
+                                    );
+                                    state.fire_held = false;
+                                }
                             } else if code == KeyCode::Space && !event.repeat {
                                 state.jump_queued = true;
                             } else if code == KeyCode::KeyF && !event.repeat {
@@ -607,6 +664,28 @@ impl ApplicationHandler for App {
                         state.knox_audio.play_bark(&bark);
                         state.active_bark = Some((bark, Instant::now()));
                     }
+                    for sk_ev in state.sim.drain_skirmish_events() {
+                        let msg = match sk_ev {
+                            SkirmishEvent::ZoneCaptured { zone, owner } => Some(format!(
+                                "SECTOR [{}] -> {}",
+                                zone.label(),
+                                owner.map_or("NEUTRAL", Faction::label)
+                            )),
+                            SkirmishEvent::PilotDowned { respawn_delay_sec } => {
+                                Some(format!("PILOT DOWN — RESPAWN IN {respawn_delay_sec:.0}s"))
+                            }
+                            SkirmishEvent::MatchEnded { winner } => {
+                                Some(format!("MATCH COMPLETE — {} VICTORY", winner.label()))
+                            }
+                            _ => None,
+                        };
+                        if let Some(m) = msg {
+                            state.toast = Some((m, Instant::now()));
+                        }
+                    }
+                    if let Some(sk) = state.sim.skirmish_snapshot() {
+                        state.knox_audio.set_music_intensity(sk.combat_intensity, 0.0);
+                    }
                     state.pending_look = (0.0, 0.0);
                     state.jump_queued = false;
                     state.grapple_queued = false;
@@ -803,12 +882,33 @@ impl ApplicationHandler for App {
                     skip_frame_id,
                     time_sec,
                 );
+                let skirmish_snap = state.sim.skirmish_snapshot();
+                if let Some(ref sk) = skirmish_snap {
+                    append_infantry_bots(&mut state.dynamic_meshes, &sk.infantry);
+                }
                 state.renderer.upload_dynamic_meshes(
                     &state.dynamic_meshes.outlined_verts,
                     &state.dynamic_meshes.outlined_indices,
                     &state.dynamic_meshes.tracer_verts,
                     &state.dynamic_meshes.tracer_indices,
                 );
+
+                // Throttled 480x270 10 Hz overhead PiP recon preview strictly while map is open.
+                if state.tactical_map_open
+                    && skirmish_snap.is_some()
+                    && state.last_pip_render.elapsed() >= Duration::from_millis(100)
+                {
+                    state.last_pip_render = Instant::now();
+                    let pip_cam = CameraView {
+                        eye: state.pip_focus + Vec3::new(0.0, 52.0, 38.0),
+                        yaw: 0.0,
+                        pitch: -0.92,
+                        roll: 0.0,
+                    };
+                    state
+                        .renderer
+                        .render_pip_preview(pip_cam, time_sec, &state.frame_draws);
+                }
 
                 let toast_text = state.toast.as_ref().and_then(|(msg, at)| {
                     if at.elapsed() < Duration::from_secs(3) {
@@ -828,6 +928,10 @@ impl ApplicationHandler for App {
                 }
                 let knox_snap = state.sim.knox_snapshot();
 
+                let mut pending_tactical_cmds = Vec::new();
+                let mut close_map = false;
+                let mut new_pip_focus = state.pip_focus;
+                let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
                     let params = HudParams {
@@ -852,7 +956,56 @@ impl ApplicationHandler for App {
                         frame_tuning: state.sim.frame_tuning(),
                     };
                     draw_pilot_hud(ui, &params);
+                    if let Some(ref sk) = skirmish_snap {
+                        egui::Area::new(egui::Id::unique("skirmish_tickets"))
+                            .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
+                            .show(ui.ctx(), |ui| {
+                                let zones_text: String = sk
+                                    .zones
+                                    .iter()
+                                    .map(|z| {
+                                        let tag = match z.owner {
+                                            Some(Faction::ContinentalMilitia) => "M",
+                                            Some(Faction::OrbitalCrown) => "C",
+                                            None => "-",
+                                        };
+                                        format!("[{}:{tag}]", z.id.label())
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join(" ");
+                                egui::Frame::new()
+                                    .fill(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 195))
+                                    .corner_radius(4.0)
+                                    .inner_margin(egui::Margin::symmetric(12, 4))
+                                    .show(ui, |ui| {
+                                        ui.label(format!(
+                                            "MIL {:.0}  |  {zones_text}  |  CRN {:.0}   [TAB] MAP",
+                                            sk.militia_tickets, sk.crown_tickets
+                                        ));
+                                    });
+                            });
+                        if state.tactical_map_open {
+                            let res = tactical_map::draw_tactical_map(
+                                ui.ctx(),
+                                sk,
+                                curr.position,
+                                &frames,
+                                pip_tex,
+                                state.pip_focus,
+                            );
+                            pending_tactical_cmds = res.commands;
+                            new_pip_focus = res.pip_focus;
+                            close_map = res.close_requested;
+                        }
+                    }
                 });
+                state.pip_focus = new_pip_focus;
+                if close_map {
+                    state.tactical_map_open = false;
+                }
+                for cmd in pending_tactical_cmds {
+                    state.sim.issue_tactical_command(cmd);
+                }
                 state
                     .egui_state
                     .handle_platform_output(&state.window, egui_output.platform_output.clone());
@@ -1744,25 +1897,38 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
     }
 }
 
-fn parse_smoke_test_frames() -> Option<u64> {
+fn parse_cli_args() -> (ActiveSector, Option<u64>) {
+    let mut sector = ActiveSector::Courtyard;
+    let mut smoke_test_frames = None;
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--smoke-test-frames"
-            && let Some(val) = args.next()
-        {
-            return val.parse::<u64>().ok();
+        match arg.as_str() {
+            "--smoke-test-frames" => {
+                if let Some(val) = args.next() {
+                    smoke_test_frames = val.parse::<u64>().ok();
+                }
+            }
+            "--sector" => {
+                if let Some(val) = args.next() {
+                    sector = match val.as_str() {
+                        "concord_valley" | "concord" => ActiveSector::ConcordValley,
+                        _ => ActiveSector::Courtyard,
+                    };
+                }
+            }
+            _ => {}
         }
     }
-    None
+    (sector, smoke_test_frames)
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let smoke_test_frames = parse_smoke_test_frames();
+    let (sector, smoke_test_frames) = parse_cli_args();
     let paths = AssetPaths::resolve();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
 
-    let mut app = App::new(paths, smoke_test_frames);
+    let mut app = App::new(paths, sector, smoke_test_frames);
     event_loop.run_app(&mut app)?;
 
     if let Some(err) = app.init_error {

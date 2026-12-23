@@ -7,6 +7,7 @@ pub mod knox;
 pub mod nav;
 pub mod scene;
 pub mod sim;
+pub mod skirmish;
 pub mod traversal;
 pub mod tuning;
 pub mod variants;
@@ -35,10 +36,16 @@ pub use nav::{
     scene_colliders_to_trimesh,
 };
 pub use scene::{
-    ColliderSpec, FrameSpawn, FrameWeaponPickupSpawn, GrappleAnchor, GrappleAnchorKind,
-    SceneCollider, SceneMesh, SceneVertex, SectorScene, TargetDummySpawn, WeaponPickupSpawn,
+    CapturePointId, CaptureZoneSpawn, ColliderSpec, FoliageSpawn, FrameSpawn,
+    FrameWeaponPickupSpawn, GrappleAnchor, GrappleAnchorKind, SceneCollider, SceneMesh,
+    SceneVertex, SectorScene, SpawnerUnitKind, TargetDummySpawn, TreeKind, UnitSpawner,
+    WeaponPickupSpawn,
 };
 pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
+pub use skirmish::{
+    CaptureZoneState, InfantryBotSnapshot, MatchOutcome, RespawnSectorChoice, SkirmishConfig,
+    SkirmishEvent, SkirmishSnapshot, TacticalCommand,
+};
 pub use traversal::TraversalState;
 pub use tuning::PilotTuning;
 pub use variants::{FrameVariantCatalog, FrameVariantSpec, FrameVisualStyle};

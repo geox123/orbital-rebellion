@@ -7,8 +7,9 @@ use serde_json::Value;
 
 use crate::EngineError;
 use crate::combat::WeaponKind;
-use crate::frame::FrameModelKind;
+use crate::frame::{Faction, FrameModelKind};
 use crate::frame_combat::FrameWeaponKind;
+use serde::{Deserialize, Serialize};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -92,6 +93,71 @@ pub struct FrameWeaponPickupSpawn {
     pub position: Vec3,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CapturePointId {
+    A,
+    B,
+    C,
+}
+
+impl CapturePointId {
+    pub const ALL: [Self; 3] = [Self::A, Self::B, Self::C];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+        }
+    }
+
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "A" | "a" => Some(Self::A),
+            "B" | "b" => Some(Self::B),
+            "C" | "c" => Some(Self::C),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CaptureZoneSpawn {
+    pub id: CapturePointId,
+    pub title: String,
+    pub position: Vec3,
+    pub radius: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnerUnitKind {
+    Infantry,
+    Frame(FrameModelKind),
+}
+
+#[derive(Clone, Debug)]
+pub struct UnitSpawner {
+    pub name: String,
+    pub faction: Faction,
+    pub unit: SpawnerUnitKind,
+    pub position: Vec3,
+    pub yaw: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeKind {
+    Pine,
+    Maple,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FoliageSpawn {
+    pub kind: TreeKind,
+    pub position: Vec3,
+    pub yaw: f32,
+    pub scale: f32,
+}
+
 #[derive(Clone, Debug)]
 pub struct SectorScene {
     pub meshes: Vec<SceneMesh>,
@@ -101,6 +167,9 @@ pub struct SectorScene {
     pub weapon_pickups: Vec<WeaponPickupSpawn>,
     pub frame_weapon_pickups: Vec<FrameWeaponPickupSpawn>,
     pub frame_spawns: Vec<FrameSpawn>,
+    pub capture_zones: Vec<CaptureZoneSpawn>,
+    pub unit_spawners: Vec<UnitSpawner>,
+    pub foliage_trees: Vec<FoliageSpawn>,
     pub pilot_spawn: Vec3,
     pub pilot_spawn_yaw: f32,
     pub has_pilot_spawn: bool,
@@ -120,6 +189,9 @@ impl SectorScene {
             weapon_pickups: Vec::new(),
             frame_weapon_pickups: Vec::new(),
             frame_spawns: Vec::new(),
+            capture_zones: Vec::new(),
+            unit_spawners: Vec::new(),
+            foliage_trees: Vec::new(),
             pilot_spawn: Vec3::new(0.0, 0.05, 12.0),
             pilot_spawn_yaw: 0.0,
             has_pilot_spawn: false,
@@ -287,6 +359,95 @@ fn visit_node(
             });
         } else {
             eprintln!("[scene] unknown frame_spawn tag {frame_tag:?} on node {node_name:?}");
+        }
+    }
+
+    if let Some(zone_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("capture_zone"))
+        .and_then(Value::as_str)
+        && let Some(id) = CapturePointId::from_tag(zone_tag)
+    {
+        let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+        let title = extras
+            .as_ref()
+            .and_then(|v| v.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or(zone_tag)
+            .to_string();
+        let radius = extras
+            .as_ref()
+            .and_then(|v| v.get("radius"))
+            .and_then(Value::as_f64)
+            .map(|r| r as f32)
+            .unwrap_or(18.0)
+            .max(4.0);
+        out.capture_zones.push(CaptureZoneSpawn {
+            id,
+            title,
+            position: translation,
+            radius,
+        });
+    }
+
+    if let Some(spawner_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("spawner"))
+        .and_then(Value::as_str)
+    {
+        let team_tag = extras
+            .as_ref()
+            .and_then(|v| v.get("team"))
+            .and_then(Value::as_str)
+            .unwrap_or("crown");
+        if let Some(faction) = Faction::from_tag(team_tag) {
+            let unit = if spawner_tag == "infantry" {
+                Some(SpawnerUnitKind::Infantry)
+            } else {
+                FrameModelKind::from_tag(spawner_tag).map(SpawnerUnitKind::Frame)
+            };
+            if let Some(unit) = unit {
+                let (_scale, rot, translation) = world.to_scale_rotation_translation();
+                let forward = rot * Vec3::NEG_Z;
+                let yaw = (-forward.x).atan2(-forward.z);
+                out.unit_spawners.push(UnitSpawner {
+                    name: node_name.clone(),
+                    faction,
+                    unit,
+                    position: translation,
+                    yaw,
+                });
+            }
+        }
+    }
+
+    if let Some(tree_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("foliage_tree"))
+        .and_then(Value::as_str)
+    {
+        let kind = match tree_tag {
+            "pine" => Some(TreeKind::Pine),
+            "maple" => Some(TreeKind::Maple),
+            _ => None,
+        };
+        if let Some(kind) = kind {
+            let (_scale, rot, translation) = world.to_scale_rotation_translation();
+            let forward = rot * Vec3::NEG_Z;
+            let yaw = (-forward.x).atan2(-forward.z);
+            let scale = extras
+                .as_ref()
+                .and_then(|v| v.get("scale"))
+                .and_then(Value::as_f64)
+                .map(|s| s as f32)
+                .unwrap_or(1.0)
+                .clamp(0.4, 3.0);
+            out.foliage_trees.push(FoliageSpawn {
+                kind,
+                position: translation,
+                yaw,
+                scale,
+            });
         }
     }
 

@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use orbital_rebellion_engine::{
     BaseRigLineage, FrameModelKind, FramePartKind, FramePrototype, SceneVertex, SectorScene,
+    TreeKind,
 };
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -174,6 +175,12 @@ pub struct GpuRenderer {
 
     dynamic_outlined: DynamicMeshBuffer,
     tracers: DynamicMeshBuffer,
+
+    pip_uniform_buffer: wgpu::Buffer,
+    pip_uniform_bg: wgpu::BindGroup,
+    pip_view: wgpu::TextureView,
+    pip_depth_view: wgpu::TextureView,
+    pip_texture_id: egui::TextureId,
 
     pub egui_renderer: egui_wgpu::Renderer,
 }
@@ -358,7 +365,7 @@ impl GpuRenderer {
         let dynamic_outlined = DynamicMeshBuffer::new(&device, "dynamic_outlined", 2048, 3072);
         let tracers = DynamicMeshBuffer::new(&device, "tracers", 256, 384);
 
-        let egui_renderer = egui_wgpu::Renderer::new(
+        let mut egui_renderer = egui_wgpu::Renderer::new(
             &device,
             format,
             egui_wgpu::RendererOptions {
@@ -368,6 +375,37 @@ impl GpuRenderer {
                 predictable_texture_filtering: false,
             },
         );
+        let pip_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("tactical_pip_color"),
+            size: wgpu::Extent3d {
+                width: 480,
+                height: 270,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let pip_uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("pip_frame_uniforms"),
+            contents: bytemuck::bytes_of(&initial_uniforms),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let pip_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pip_frame_uniform_bg"),
+            layout: &uniform_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: pip_uniform_buffer.as_entire_binding(),
+            }],
+        });
+        let pip_view = pip_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let pip_depth_view = create_depth_view(&device, 480, 270);
+        let pip_texture_id =
+            egui_renderer.register_native_texture(&device, &pip_view, wgpu::FilterMode::Linear);
 
         Ok(Self {
             surface,
@@ -396,12 +434,124 @@ impl GpuRenderer {
             dragoon_mesh,
             dynamic_outlined,
             tracers,
+            pip_uniform_buffer,
+            pip_uniform_bg,
+            pip_view,
+            pip_depth_view,
+            pip_texture_id,
             egui_renderer,
         })
     }
 
     pub fn adapter_label(&self) -> &str {
         &self.adapter_label
+    }
+
+    pub fn pip_texture_id(&self) -> egui::TextureId {
+        self.pip_texture_id
+    }
+
+    /// Renders the throttled `480×270` offscreen recon preview used inside the overhead tactical map.
+    pub fn render_pip_preview(
+        &mut self,
+        camera: CameraView,
+        time_sec: f32,
+        frame_draws: &[FrameDrawCall],
+    ) {
+        let proj = glam::camera::rh::proj::directx::perspective(
+            62.0_f32.to_radians(),
+            480.0 / 270.0,
+            0.5,
+            450.0,
+        );
+        let (sin_y, cos_y) = camera.yaw.sin_cos();
+        let (sin_p, cos_p) = camera.pitch.sin_cos();
+        let forward = Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p).normalize_or(Vec3::NEG_Z);
+        let view = glam::camera::rh::view::look_to_mat4(camera.eye, forward, Vec3::Y);
+        let uniforms = pack_uniforms(proj * view, camera.eye, time_sec);
+        self.queue
+            .write_buffer(&self.pip_uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+
+        while self.frame_object_bgs.len() < frame_draws.len() {
+            let idx = self.frame_object_bgs.len();
+            self.frame_object_bgs.push(create_object_uniform(
+                &self.device,
+                &self.object_bgl,
+                &format!("frame_object_{idx}"),
+                Mat4::IDENTITY,
+                [1.0; 4],
+            ));
+        }
+        for (i, draw) in frame_draws.iter().enumerate() {
+            let obj = ObjectUniforms {
+                model: draw.model.to_cols_array_2d(),
+                tint: draw.tint,
+            };
+            self.queue
+                .write_buffer(&self.frame_object_bgs[i].0, 0, bytemuck::bytes_of(&obj));
+        }
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("pip_encoder"),
+            });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("pip_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.pip_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.22,
+                            g: 0.30,
+                            b: 0.42,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.pip_depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.set_bind_group(0, &self.pip_uniform_bg, &[]);
+            pass.draw(0..3, 0..1);
+            if self.index_count > 0 {
+                pass.set_bind_group(1, &self.identity_object_bg, &[]);
+                pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
+                pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.toon_pipeline);
+                pass.draw_indexed(0..self.index_count, 0, 0..1);
+            }
+            for (i, draw) in frame_draws.iter().enumerate() {
+                let rig = match draw.origin_kind.base_rig() {
+                    BaseRigLineage::MilitiaGen2 => &self.minuteman_mesh,
+                    BaseRigLineage::CrownGen4 => &self.dragoon_mesh,
+                };
+                let mesh = &rig.parts[draw.part as usize];
+                if mesh.index_count == 0 {
+                    continue;
+                }
+                pass.set_bind_group(1, &self.frame_object_bgs[i].1, &[]);
+                pass.set_vertex_buffer(0, mesh.vb.slice(..));
+                pass.set_index_buffer(mesh.ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_pipeline(&self.toon_pipeline);
+                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            }
+        }
+        self.queue.submit(std::iter::once(encoder.finish()));
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -822,6 +972,39 @@ fn create_scene_buffers(
         let base = vertices.len() as u32;
         vertices.extend_from_slice(&mesh.vertices);
         indices.extend(mesh.indices.iter().map(|i| base + i));
+    }
+    // Batch all autumn pine/maple foliage instances into the single static scene mesh.
+    for tree in &scene.foliage_trees {
+        let rot = glam::Quat::from_rotation_y(tree.yaw);
+        let s = tree.scale;
+        crate::combat_visuals::append_oriented_box(
+            &mut vertices,
+            &mut indices,
+            tree.position + Vec3::Y * (2.6 * s),
+            rot,
+            Vec3::new(0.32 * s, 2.6 * s, 0.32 * s),
+            [0.30, 0.19, 0.12, 1.0],
+        );
+        let (crown_off, crown_half, crown_col) = match tree.kind {
+            TreeKind::Maple => (
+                Vec3::Y * (6.2 * s),
+                Vec3::new(2.4 * s, 1.9 * s, 2.4 * s),
+                [0.68, 0.28, 0.10, 1.0],
+            ),
+            TreeKind::Pine => (
+                Vec3::Y * (6.6 * s),
+                Vec3::new(1.7 * s, 2.8 * s, 1.7 * s),
+                [0.14, 0.28, 0.16, 1.0],
+            ),
+        };
+        crate::combat_visuals::append_oriented_box(
+            &mut vertices,
+            &mut indices,
+            tree.position + crown_off,
+            rot,
+            crown_half,
+            crown_col,
+        );
     }
 
     let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {

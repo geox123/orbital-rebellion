@@ -1,7 +1,8 @@
 use glam::{Quat, Vec3};
 use orbital_rebellion_engine::{
-    ChassisPowerState, DroppedWeaponSnapshot, DummySnapshot, FrameSnapshot, SceneVertex,
-    TracerSnapshot, WeaponKind, WeaponSpec, WeaponState, traversal::look_direction,
+    ChassisPowerState, DroppedWeaponSnapshot, DummySnapshot, Faction, FrameSnapshot,
+    InfantryBotSnapshot, SceneVertex, TracerSnapshot, WeaponKind, WeaponSpec, WeaponState,
+    traversal::look_direction,
 };
 
 use crate::renderer::CameraView;
@@ -20,6 +21,53 @@ impl DynamicMeshes {
         self.outlined_indices.clear();
         self.tracer_verts.clear();
         self.tracer_indices.clear();
+    }
+}
+
+/// Appends crisp 1.8m Infantry bot silhouettes (knee-height scale next to 7m Tactical Frames).
+pub fn append_infantry_bots(out: &mut DynamicMeshes, bots: &[InfantryBotSnapshot]) {
+    for bot in bots {
+        if !bot.alive {
+            continue;
+        }
+        let rot = Quat::from_rotation_y(bot.yaw);
+        let (coat, trim) = match bot.faction {
+            Faction::ContinentalMilitia => ([0.18, 0.28, 0.44, 1.0], [0.76, 0.64, 0.42, 1.0]),
+            Faction::OrbitalCrown => ([0.88, 0.87, 0.84, 1.0], [0.74, 0.16, 0.18, 1.0]),
+        };
+        // Torso, head, legs, and short rifle bar.
+        append_oriented_box(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            bot.position + Vec3::Y * 1.02,
+            rot,
+            Vec3::new(0.24, 0.36, 0.16),
+            coat,
+        );
+        append_oriented_box(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            bot.position + Vec3::Y * 1.58,
+            rot,
+            Vec3::new(0.16, 0.18, 0.16),
+            trim,
+        );
+        append_oriented_box(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            bot.position + Vec3::Y * 0.36,
+            rot,
+            Vec3::new(0.20, 0.36, 0.14),
+            [0.20, 0.20, 0.22, 1.0],
+        );
+        append_oriented_box(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            bot.position + rot * Vec3::new(0.24, 1.08, -0.34),
+            rot,
+            Vec3::new(0.05, 0.06, 0.34),
+            [0.16, 0.18, 0.20, 1.0],
+        );
     }
 }
 
