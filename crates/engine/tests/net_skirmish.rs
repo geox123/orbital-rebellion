@@ -7,7 +7,7 @@ use orbital_rebellion_engine::{
     ArmSide, CapturePointId, ClientConnectionState, ClientNetSession, FIXED_DT, Faction,
     FrameModelKind, FrameTuning, FrameVariantCatalog, HeadlessSimulation, HostNetSession,
     KnoxPosture, LanternCoreId, MatchOutcome, NetCoreOwnership, NetInputFrame, PilotTuning,
-    SectorScene, SkirmishConfig, WeaponCatalog,
+    PlayerId, SectorScene, SkirmishConfig, WeaponCatalog,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -122,6 +122,14 @@ fn three_peers_complete_concord_valley_match_over_real_udp_loopback() {
     assert_eq!(s2.players.len(), 3);
     assert!(matches!(s1.outcome, MatchOutcome::Victory { .. }));
     assert_eq!(s1.outcome, s2.outcome);
+    assert!((s1.militia_tickets - s2.militia_tickets).abs() < 0.5);
+    assert!((s1.crown_tickets - s2.crown_tickets).abs() < 0.5);
+    assert_eq!(s1.zones.len(), s2.zones.len());
+    assert_eq!(s1.frames.len(), s2.frames.len());
+    assert!(!s1.infantry.is_empty());
+    // Smooth 20 Hz remote player interpolation returns midpoint between snapshots.
+    let interp = c2.interpolated_remote_player(PlayerId(1), 0.5);
+    assert!(interp.is_some());
 }
 
 #[test]
@@ -186,8 +194,8 @@ fn each_player_owns_and_recalls_personal_lantern_core_independently() {
         c2.step(NetInputFrame::default(), FIXED_DT);
         thread::sleep(Duration::from_millis(2));
     }
-    assert!(c2.synced_core_events.iter().any(|&(pid, cid, target, recall)| {
-        pid == p2_id && cid == p2_core && target.is_none() && recall
+    assert!(c2.synced_core_events.iter().any(|ev| {
+        ev.player_id == p2_id && ev.core_id == p2_core && ev.target_frame_id.is_none() && ev.auto_recalled
     }));
     assert!(!c1.cosmetic_debris.is_empty());
     assert_ne!(LanternCoreId(1), p2_core);
@@ -235,7 +243,9 @@ fn simulated_latency_prediction_graft_sync_and_clean_host_disconnect() {
         c1.step(NetInputFrame::default(), FIXED_DT);
         thread::sleep(Duration::from_millis(2));
     }
-    assert!(c1.synced_grafts.contains(&(f_id, true, FrameModelKind::Arbalest)));
+    assert!(c1.synced_grafts.iter().any(|g| {
+        g.frame_id == f_id && g.side == ArmSide::Right && g.origin_kind == FrameModelKind::Arbalest
+    }));
 
     // Clean return-to-menu state on host disconnect.
     host.shutdown_gracefully("host left match");

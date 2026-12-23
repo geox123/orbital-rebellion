@@ -38,8 +38,10 @@ pub use nav::{
 };
 pub use net::{
     AuthoritativeSnapshotPacket, ClientConnectionState, ClientNetSession, ClientSessionCore,
-    CosmeticDebrisRecord, FrameNetState, HostNetSession, HostSessionCore, MAX_HUMAN_PLAYERS,
-    NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState, ReliableNetEvent, ZoneNetState,
+    CosmeticDebrisRecord, FrameNetState, HostNetSession, HostSessionCore, InfantryNetState,
+    MAX_HUMAN_PLAYERS, NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState,
+    ReliableNetEvent, SNAPSHOT_INTERVAL_SEC, SyncedCoreEvent, SyncedGraftRecord,
+    SyncedZoneCapture, ZoneNetState,
 };
 pub use scene::{
     CapturePointId, CaptureZoneSpawn, ColliderSpec, FoliageSpawn, FrameSpawn,

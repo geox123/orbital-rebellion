@@ -330,35 +330,27 @@ impl SectorDirector {
             let mut militia_weight = 0.0_f32;
             let mut crown_weight = 0.0_f32;
 
-            if !self.pilot_downed && horiz_dist(pilot_pos, zone.position) <= zone.radius {
-                match self.config.pilot_faction {
-                    Faction::ContinentalMilitia => militia_weight += 1.5,
-                    Faction::OrbitalCrown => crown_weight += 1.5,
+            let mut add_weight = |faction: Faction, pos: Vec3, weight: f32| {
+                if horiz_dist(pos, zone.position) <= zone.radius {
+                    match faction {
+                        Faction::ContinentalMilitia => militia_weight += weight,
+                        Faction::OrbitalCrown => crown_weight += weight,
+                    }
                 }
+            };
+            if !self.pilot_downed {
+                add_weight(self.config.pilot_faction, pilot_pos, 1.5);
             }
             for &ally_pos in &self.extra_allied_pilots {
-                if horiz_dist(ally_pos, zone.position) <= zone.radius {
-                    match self.config.pilot_faction {
-                        Faction::ContinentalMilitia => militia_weight += 1.5,
-                        Faction::OrbitalCrown => crown_weight += 1.5,
-                    }
-                }
+                add_weight(self.config.pilot_faction, ally_pos, 1.5);
             }
             for inf in &self.infantry {
-                if inf.snap.alive && horiz_dist(inf.snap.position, zone.position) <= zone.radius {
-                    match inf.snap.faction {
-                        Faction::ContinentalMilitia => militia_weight += 0.35,
-                        Faction::OrbitalCrown => crown_weight += 0.35,
-                    }
+                if inf.snap.alive {
+                    add_weight(inf.snap.faction, inf.snap.position, 0.35);
                 }
             }
             for &(faction, pos) in frame_positions {
-                if horiz_dist(pos, zone.position) <= zone.radius {
-                    match faction {
-                        Faction::ContinentalMilitia => militia_weight += 2.0,
-                        Faction::OrbitalCrown => crown_weight += 2.0,
-                    }
-                }
+                add_weight(faction, pos, 2.0);
             }
 
             if militia_weight > 0.0 && crown_weight > 0.0 {

@@ -1,11 +1,18 @@
 use std::time::Duration;
 
 use orbital_rebellion_engine::{
-    ClientConnectionState, ClientSessionCore, HeadlessSimulation, HostSessionCore, NetInputFrame,
-    SectorScene, SkirmishConfig,
+    ClientConnectionState, ClientSessionCore, HeadlessSimulation, HostSessionCore,
+    MAX_HUMAN_PLAYERS, NetInputFrame, SectorScene, SkirmishConfig,
 };
 use renet_steam::{AccessPermission, SteamClientTransport, SteamServerConfig, SteamServerTransport};
 use steamworks::{Client as SteamClient, SteamId};
+
+fn init_steam_relay(app_id: u32) -> Result<SteamClient, String> {
+    let steam = SteamClient::init_app(app_id)
+        .map_err(|e| format!("Steam client unavailable ({e}) — use UDP loopback instead"))?;
+    steam.networking_utils().init_relay_network_access();
+    Ok(steam)
+}
 
 /// Lazy zero-port-forwarding Steam peer-to-peer relay host (AppID 480 dev default).
 /// Only initialized when the player explicitly hosts via Steam P2P, so headless CI
@@ -24,14 +31,12 @@ impl SteamRelayHost {
         sim: HeadlessSimulation,
         config: SkirmishConfig,
     ) -> Result<Self, String> {
-        let steam = SteamClient::init_app(app_id)
-            .map_err(|e| format!("Steam client unavailable ({e}) — use UDP loopback instead"))?;
-        steam.networking_utils().init_relay_network_access();
+        let steam = init_steam_relay(app_id)?;
         let core = HostSessionCore::new(scene, sim, config);
         let transport = SteamServerTransport::new(
             steam.clone(),
             SteamServerConfig {
-                max_clients: max_clients.clamp(2, 4),
+                max_clients: max_clients.clamp(1, MAX_HUMAN_PLAYERS - 1),
                 access_permission: AccessPermission::Public,
             },
         )
@@ -72,9 +77,7 @@ pub struct SteamRelayClient {
 
 impl SteamRelayClient {
     pub fn join(app_id: u32, host_steam_id_raw: u64) -> Result<Self, String> {
-        let steam = SteamClient::init_app(app_id)
-            .map_err(|e| format!("Steam client unavailable ({e}) — use UDP loopback instead"))?;
-        steam.networking_utils().init_relay_network_access();
+        let steam = init_steam_relay(app_id)?;
         let core = ClientSessionCore::new();
         let host_id = SteamId::from_raw(host_steam_id_raw);
         let transport = SteamClientTransport::new(steam.clone(), &host_id)

@@ -469,6 +469,28 @@ impl HeadlessSimulation {
         }
     }
 
+    pub fn set_frame_occupied(&mut self, frame_id: u32, occupied: bool) {
+        if let Some(frame) = self.frames.iter_mut().find(|f| f.id == frame_id) {
+            frame.occupied_by_pilot = occupied;
+        }
+    }
+
+    pub fn move_autonomous_frame(&mut self, frame_id: u32, goal: Vec3, dt: f32) {
+        let Some(frame) = self.frames.iter_mut().find(|f| f.id == frame_id) else {
+            return;
+        };
+        if frame.occupied_by_pilot {
+            return;
+        }
+        let delta = Vec3::new(goal.x - frame.position.x, 0.0, goal.z - frame.position.z);
+        let dist = delta.length();
+        if dist > 4.0 {
+            let dir = delta / dist;
+            frame.position += dir * 6.5 * dt;
+            frame.yaw = (-dir.x).atan2(-dir.z);
+        }
+    }
+
     pub fn issue_tactical_command(&mut self, cmd: TacticalCommand) {
         match cmd {
             TacticalCommand::OrderPartnerPosture(posture) => {
@@ -1561,6 +1583,15 @@ impl HeadlessSimulation {
     }
 
     /// Places the Pilot at an explicit feet position and orientation, clearing velocity and active traversal.
+    /// Updates Pilot position and view angles without clearing embark or traversal state.
+    pub fn sync_pilot_pose_keep_state(&mut self, feet_pos: Vec3, yaw: f32, pitch: f32) {
+        if let Ok(mut pilot) = self.ecs.get::<&mut PilotComponent>(self.pilot_entity) {
+            pilot.feet_pos = feet_pos;
+            pilot.yaw = yaw;
+            pilot.pitch = pitch.clamp(-1.54, 1.54);
+        }
+    }
+
     pub fn set_pilot_pose(&mut self, feet_pos: Vec3, yaw: f32, pitch: f32) {
         let mut pilot = self
             .ecs

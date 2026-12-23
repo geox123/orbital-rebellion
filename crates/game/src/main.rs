@@ -21,13 +21,14 @@ use glam::{Mat4, Vec3, Vec4};
 use net_steam::{SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, CameraMode, ChassisPowerState, ClientConnectionState,
-    ClientNetSession, CombatEvent, DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot,
-    DualScaleNavMaps, FIXED_DT, Faction, FrameCombatEvent, FrameCombatSnapshot, FrameEvent,
-    FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning, FrameVariantCatalog,
-    HeadlessSimulation, HostNetSession, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent,
-    KnoxPosture, KnoxSnapshot, LimbSocket, NetInputFrame, PilotInput, PilotSnapshot, PilotTuning,
+    ClientNetSession, ClientSessionCore, CombatEvent, DroppedFrameWeaponSnapshot,
+    DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction, FrameCombatEvent,
+    FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning,
+    FrameVariantCatalog, HeadlessSimulation, HostNetSession, HostSessionCore, KnoxBarkCatalog,
+    KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture, KnoxSnapshot, LimbSocket,
+    MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput, PilotSnapshot, PilotTuning,
     PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent,
-    TraversalState, WeaponCatalog, WeaponSpec,
+    TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -103,6 +104,190 @@ enum GameNetRuntime {
     SteamClient(Box<SteamRelayClient>),
 }
 
+impl GameNetRuntime {
+    fn step(&mut self, input: NetInputFrame, dt: f32) {
+        match self {
+            Self::UdpHost(h) => h.step(input, dt),
+            Self::UdpClient(c) => c.step(input, dt),
+            Self::SteamHost(h) => h.step(input, dt),
+            Self::SteamClient(c) => c.step(input, dt),
+        }
+    }
+
+    fn shutdown_host(&mut self, reason: &str) {
+        match self {
+            Self::UdpHost(h) => h.shutdown_gracefully(reason),
+            Self::SteamHost(h) => h.shutdown_gracefully(reason),
+            Self::UdpClient(_) | Self::SteamClient(_) => {}
+        }
+    }
+
+    fn is_client(&self) -> bool {
+        matches!(self, Self::UdpClient(_) | Self::SteamClient(_))
+    }
+
+    fn host_core(&self) -> Option<&HostSessionCore> {
+        match self {
+            Self::UdpHost(h) => Some(&h.core),
+            Self::SteamHost(h) => Some(&h.core),
+            _ => None,
+        }
+    }
+
+    fn host_core_mut(&mut self) -> Option<&mut HostSessionCore> {
+        match self {
+            Self::UdpHost(h) => Some(&mut h.core),
+            Self::SteamHost(h) => Some(&mut h.core),
+            _ => None,
+        }
+    }
+
+    fn client_core(&self) -> Option<&ClientSessionCore> {
+        match self {
+            Self::UdpClient(c) => Some(&c.core),
+            Self::SteamClient(c) => Some(&c.core),
+            _ => None,
+        }
+    }
+
+    fn hud_state(&self) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
+        match self {
+            Self::UdpHost(h) => host_hud_state(&h.core, "UDP HOST"),
+            Self::SteamHost(h) => {
+                host_hud_state(&h.core, &format!("STEAM HOST {}", h.host_steam_id()))
+            }
+            Self::UdpClient(c) => client_hud_state(&c.core, "UDP"),
+            Self::SteamClient(c) => client_hud_state(&c.core, "STEAM"),
+        }
+    }
+}
+
+fn host_hud_state(core: &HostSessionCore, label: &str) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
+    let remote = core
+        .all_players()
+        .into_iter()
+        .filter(|p| p.player_id != PlayerId(1))
+        .map(|p| (Vec3::from_array(p.position), p.yaw))
+        .collect();
+    let badge = format!(
+        "ONLINE {label} — {}/{MAX_HUMAN_PLAYERS} PILOTS · CORE #1",
+        core.connected_player_count()
+    );
+    (remote, Some(badge), None)
+}
+
+fn client_hud_state(
+    core: &ClientSessionCore,
+    label: &str,
+) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
+    match &core.state {
+        ClientConnectionState::Connecting => {
+            (Vec::new(), Some(format!("ONLINE {label} — CONNECTING...")), None)
+        }
+        ClientConnectionState::Connected { player_id, core_id } => {
+            let alpha = core.interpolation_alpha();
+            let mut remote = Vec::new();
+            let mut count = 1;
+            if let Some(snap) = &core.latest_snapshot {
+                count = snap.players.len();
+                for p in &snap.players {
+                    if p.player_id != *player_id {
+                        let pos = core
+                            .interpolated_remote_player(p.player_id, alpha)
+                            .unwrap_or_else(|| Vec3::from_array(p.position));
+                        remote.push((pos, p.yaw));
+                    }
+                }
+            }
+            let badge = format!(
+                "ONLINE {label} CLIENT — {count}/{MAX_HUMAN_PLAYERS} PILOTS · CORE #{}",
+                core_id.0
+            );
+            (remote, Some(badge), None)
+        }
+        ClientConnectionState::ReturnedToMenu { reason } => (Vec::new(), None, Some(reason.clone())),
+    }
+}
+
+fn steam_app_id() -> u32 {
+    env::var("ORBITAL_STEAM_APP_ID")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(480)
+}
+
+fn init_net_runtime(
+    mode: &NetLaunchMode,
+    scene: &SectorScene,
+    sim: &HeadlessSimulation,
+    nav_maps: Option<DualScaleNavMaps>,
+    knox_barks: KnoxBarkCatalog,
+) -> (Option<GameNetRuntime>, Option<String>) {
+    let make_host_sim = || {
+        let mut s = HeadlessSimulation::with_all_catalogs(
+            scene,
+            sim.tuning().clone(),
+            sim.weapons().clone(),
+            sim.frame_tuning().clone(),
+            sim.frame_variants().clone(),
+        );
+        s.update_knox_barks(knox_barks.clone());
+        if let Some(nav) = nav_maps.clone() {
+            s.set_nav_maps(nav);
+        }
+        s
+    };
+    match mode {
+        NetLaunchMode::UdpHost(port) => {
+            match HostNetSession::bind_loopback(*port, scene, make_host_sim(), SkirmishConfig::default()) {
+                Ok(host) => {
+                    let msg = format!("ONLINE HOST READY — {}", host.local_addr());
+                    (Some(GameNetRuntime::UdpHost(Box::new(host))), Some(msg))
+                }
+                Err(err) => (None, Some(format!("NET HOST FAILED: {err}"))),
+            }
+        }
+        NetLaunchMode::UdpJoin(addr_str) => match addr_str.parse::<std::net::SocketAddr>() {
+            Ok(addr) => {
+                let cid = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                match ClientNetSession::connect_loopback(addr, cid) {
+                    Ok(client) => (
+                        Some(GameNetRuntime::UdpClient(Box::new(client))),
+                        Some(format!("CONNECTING TO {addr}...")),
+                    ),
+                    Err(err) => (None, Some(format!("NET JOIN FAILED: {err}"))),
+                }
+            }
+            Err(err) => (None, Some(format!("INVALID HOST ADDRESS '{addr_str}': {err}"))),
+        },
+        NetLaunchMode::SteamHost => match SteamRelayHost::start(
+            steam_app_id(),
+            MAX_HUMAN_PLAYERS - 1,
+            scene,
+            make_host_sim(),
+            SkirmishConfig::default(),
+        ) {
+            Ok(host) => {
+                let msg = format!("STEAM P2P HOST — ID {}", host.host_steam_id());
+                (Some(GameNetRuntime::SteamHost(Box::new(host))), Some(msg))
+            }
+            Err(err) => (None, Some(err)),
+        },
+        NetLaunchMode::SteamJoin(steam_id) => {
+            match SteamRelayClient::join(steam_app_id(), *steam_id) {
+                Ok(client) => (
+                    Some(GameNetRuntime::SteamClient(Box::new(client))),
+                    Some(format!("JOINING STEAM HOST {steam_id}...")),
+                ),
+                Err(err) => (None, Some(err)),
+            }
+        }
+    }
+}
+
 struct AppState {
     window: Arc<Window>,
     renderer: GpuRenderer,
@@ -151,6 +336,7 @@ struct AppState {
     pip_focus: Vec3,
     last_pip_render: Instant,
     net_runtime: Option<GameNetRuntime>,
+    net_order_zone_queued: Option<orbital_rebellion_engine::CapturePointId>,
 }
 
 struct App {
@@ -318,6 +504,8 @@ impl ApplicationHandler for App {
             frame_tuning,
             frame_variants,
         );
+        let knox_barks_for_net = knox_barks.clone();
+        let nav_maps_for_net = nav_maps.clone();
         sim.update_knox_barks(knox_barks);
         if let Some(nav) = nav_maps {
             sim.set_nav_maps(nav);
@@ -347,103 +535,11 @@ impl ApplicationHandler for App {
             courtyard_scene: self.paths.courtyard_scene.clone(),
         });
 
-        let mut startup_toast: Option<(String, Instant)> = None;
-        let net_runtime = if let Some(mode) = &self.net_mode {
-            match mode {
-                NetLaunchMode::UdpHost(port) => {
-                    let host_sim = HeadlessSimulation::with_all_catalogs(
-                        &scene,
-                        sim.tuning().clone(),
-                        sim.weapons().clone(),
-                        sim.frame_tuning().clone(),
-                        sim.frame_variants().clone(),
-                    );
-                    match HostNetSession::bind_loopback(
-                        *port,
-                        &scene,
-                        host_sim,
-                        SkirmishConfig::default(),
-                    ) {
-                        Ok(host) => {
-                            startup_toast = Some((
-                                format!("ONLINE HOST READY — {}", host.local_addr()),
-                                Instant::now(),
-                            ));
-                            Some(GameNetRuntime::UdpHost(Box::new(host)))
-                        }
-                        Err(err) => {
-                            startup_toast = Some((format!("NET HOST FAILED: {err}"), Instant::now()));
-                            None
-                        }
-                    }
-                }
-                NetLaunchMode::UdpJoin(addr_str) => match addr_str.parse::<std::net::SocketAddr>() {
-                    Ok(addr) => {
-                        let cid = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .unwrap_or_default()
-                            .as_millis() as u64;
-                        match ClientNetSession::connect_loopback(addr, cid) {
-                            Ok(client) => {
-                                startup_toast =
-                                    Some((format!("CONNECTING TO {addr}..."), Instant::now()));
-                                Some(GameNetRuntime::UdpClient(Box::new(client)))
-                            }
-                            Err(err) => {
-                                startup_toast =
-                                    Some((format!("NET JOIN FAILED: {err}"), Instant::now()));
-                                None
-                            }
-                        }
-                    }
-                    Err(err) => {
-                        startup_toast =
-                            Some((format!("INVALID HOST ADDRESS '{addr_str}': {err}"), Instant::now()));
-                        None
-                    }
-                },
-                NetLaunchMode::SteamHost => {
-                    let host_sim = HeadlessSimulation::with_all_catalogs(
-                        &scene,
-                        sim.tuning().clone(),
-                        sim.weapons().clone(),
-                        sim.frame_tuning().clone(),
-                        sim.frame_variants().clone(),
-                    );
-                    match SteamRelayHost::start(480, 4, &scene, host_sim, SkirmishConfig::default())
-                    {
-                        Ok(host) => {
-                            startup_toast = Some((
-                                format!("STEAM P2P HOST — ID {}", host.host_steam_id()),
-                                Instant::now(),
-                            ));
-                            Some(GameNetRuntime::SteamHost(Box::new(host)))
-                        }
-                        Err(err) => {
-                            startup_toast = Some((err, Instant::now()));
-                            None
-                        }
-                    }
-                }
-                NetLaunchMode::SteamJoin(steam_id) => {
-                    match SteamRelayClient::join(480, *steam_id) {
-                        Ok(client) => {
-                            startup_toast = Some((
-                                format!("JOINING STEAM HOST {steam_id}..."),
-                                Instant::now(),
-                            ));
-                            Some(GameNetRuntime::SteamClient(Box::new(client)))
-                        }
-                        Err(err) => {
-                            startup_toast = Some((err, Instant::now()));
-                            None
-                        }
-                    }
-                }
-            }
-        } else {
-            None
+        let (net_runtime, startup_toast_msg) = match &self.net_mode {
+            Some(mode) => init_net_runtime(mode, &scene, &sim, nav_maps_for_net, knox_barks_for_net),
+            None => (None, None),
         };
+        let startup_toast = startup_toast_msg.map(|m| (m, Instant::now()));
 
         self.state = Some(AppState {
             window,
@@ -489,6 +585,7 @@ impl ApplicationHandler for App {
             pip_focus: Vec3::ZERO,
             last_pip_render: Instant::now() - Duration::from_secs(1),
             net_runtime,
+            net_order_zone_queued: None,
         });
     }
 
@@ -502,11 +599,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => {
                 if let Some(rt) = &mut state.net_runtime {
-                    match rt {
-                        GameNetRuntime::UdpHost(h) => h.shutdown_gracefully("host closed window"),
-                        GameNetRuntime::SteamHost(h) => h.shutdown_gracefully("host closed window"),
-                        GameNetRuntime::UdpClient(_) | GameNetRuntime::SteamClient(_) => {}
-                    }
+                    rt.shutdown_host("host closed window");
                 }
                 event_loop.exit();
             }
@@ -663,19 +756,39 @@ impl ApplicationHandler for App {
 
                 state.accumulator += dt;
                 while state.accumulator >= FIXED_DT {
-                    state.prev_snap = state.sim.snapshot();
-                    state.prev_frames = state.sim.frames();
-                    state.prev_frame_combats = state.sim.frame_combat_snapshots();
+                    let is_net_client = state
+                        .net_runtime
+                        .as_ref()
+                        .is_some_and(GameNetRuntime::is_client);
+                    let is_net_host = state
+                        .net_runtime
+                        .as_ref()
+                        .is_some_and(|r| r.host_core().is_some());
+                    {
+                        let snap_sim = state
+                            .net_runtime
+                            .as_ref()
+                            .and_then(|rt| rt.host_core().map(|h| &h.sim))
+                            .unwrap_or(&state.sim);
+                        state.prev_snap = snap_sim.snapshot();
+                        state.prev_frames = snap_sim.frames();
+                        state.prev_frame_combats = snap_sim.frame_combat_snapshots();
+                    }
                     let input = build_pilot_input(state);
+                    if is_net_client {
+                        let s = state.sim.snapshot();
+                        let sens = state.sim.tuning().mouse_sensitivity;
+                        let yaw = s.yaw - input.look_delta_x * sens;
+                        let pitch = (s.pitch - input.look_delta_y * sens).clamp(-1.54, 1.54);
+                        state.sim.sync_pilot_pose_keep_state(s.position, yaw, pitch);
+                    }
                     let net_input = build_net_input(state, &input);
-                    state.sim.step(input, FIXED_DT);
                     if let Some(rt) = &mut state.net_runtime {
-                        match rt {
-                            GameNetRuntime::UdpHost(h) => h.step(net_input, FIXED_DT),
-                            GameNetRuntime::UdpClient(c) => c.step(net_input, FIXED_DT),
-                            GameNetRuntime::SteamHost(h) => h.step(net_input, FIXED_DT),
-                            GameNetRuntime::SteamClient(c) => c.step(net_input, FIXED_DT),
-                        }
+                        rt.step(net_input, FIXED_DT);
+                        state.net_order_zone_queued = None;
+                    }
+                    if !is_net_client && !is_net_host {
+                        state.sim.step(input, FIXED_DT);
                     }
                     for ev in state.sim.drain_events() {
                         match ev {
@@ -837,7 +950,22 @@ impl ApplicationHandler for App {
                     state.accumulator -= FIXED_DT;
                 }
 
-                let curr = state.sim.snapshot();
+                let active_sim = state
+                    .net_runtime
+                    .as_ref()
+                    .and_then(|rt| rt.host_core().map(|h| &h.sim))
+                    .unwrap_or(&state.sim);
+                let mut curr = active_sim.snapshot();
+                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && c_core.is_connected()
+                {
+                    curr.position = c_core.predicted_pos;
+                    curr.eye_position = c_core.predicted_pos + Vec3::Y * 1.6;
+                    curr.velocity = c_core.predicted_vel;
+                    state.prev_snap.eye_position = curr.eye_position;
+                    state.prev_snap.yaw = curr.yaw;
+                    state.prev_snap.pitch = curr.pitch;
+                }
                 let alpha = (state.accumulator / FIXED_DT).clamp(0.0, 1.0);
                 let yaw = state.prev_snap.yaw + (curr.yaw - state.prev_snap.yaw) * alpha;
                 let base_pitch =
@@ -847,8 +975,8 @@ impl ApplicationHandler for App {
                 let pitch = (base_pitch + recoil_pitch).clamp(-1.54, 1.54);
                 let roll = state.prev_snap.roll + (curr.roll - state.prev_snap.roll) * alpha;
 
-                let raw_frames = state.sim.frames();
-                let frames: Vec<FrameSnapshot> = raw_frames
+                let raw_frames = active_sim.frames();
+                let mut frames: Vec<FrameSnapshot> = raw_frames
                     .iter()
                     .map(|f| {
                         let mut interp = *f;
@@ -859,12 +987,27 @@ impl ApplicationHandler for App {
                         interp
                     })
                     .collect();
+                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && let Some(net_snap) = &c_core.latest_snapshot
+                {
+                    for f in &mut frames {
+                        if let Some(nf) = net_snap.frames.iter().find(|nf| nf.id == f.id) {
+                            f.position = Vec3::from_array(nf.position);
+                            f.yaw = nf.yaw;
+                            f.hull = nf.core_armor;
+                            f.max_hull = nf.max_core_armor;
+                            f.power = nf.power_core.map_or(
+                                ChassisPowerState::Inert,
+                                |core| ChassisPowerState::Powered { core },
+                            );
+                        }
+                    }
+                }
                 let active_frame = curr
                     .active_frame_id
                     .and_then(|id| frames.iter().find(|f| f.id == id).copied());
                 let target_camera = if let Some(frame) = active_frame {
-                    let eye = state
-                        .sim
+                    let eye = active_sim
                         .compute_frame_camera_at(frame.position, yaw, pitch, curr.camera_mode)
                         .map(|c| c.position)
                         .unwrap_or(frame.position + Vec3::Y * 5.45);
@@ -918,17 +1061,17 @@ impl ApplicationHandler for App {
                 {
                     None
                 } else {
-                    state.sim.best_grapple_candidate().map(|a| a.position)
+                    active_sim.best_grapple_candidate().map(|a| a.position)
                 };
                 let nearby_pickup = if curr.active_frame_id.is_some() {
                     None
                 } else {
-                    state.sim.nearby_weapon_pickup()
+                    active_sim.nearby_weapon_pickup()
                 };
-                let nearby_frame = state.sim.nearby_frame();
-                let nearby_frame_weapon = state.sim.nearby_dropped_frame_weapon();
-                let nearby_debris = state.sim.nearby_salvageable_debris();
-                let raw_combats = state.sim.frame_combat_snapshots();
+                let nearby_frame = active_sim.nearby_frame();
+                let nearby_frame_weapon = active_sim.nearby_dropped_frame_weapon();
+                let nearby_debris = active_sim.nearby_salvageable_debris();
+                let raw_combats = active_sim.frame_combat_snapshots();
                 let combats: Vec<FrameCombatSnapshot> = raw_combats
                     .iter()
                     .map(|c| {
@@ -978,16 +1121,16 @@ impl ApplicationHandler for App {
                     None
                 };
 
-                let weapon_spec = state.sim.weapon_spec(curr.weapon.kind).clone();
+                let weapon_spec = active_sim.weapon_spec(curr.weapon.kind).clone();
                 let time_sec = state.start_time.elapsed().as_secs_f32();
                 let move_speed =
                     (curr.velocity.x * curr.velocity.x + curr.velocity.z * curr.velocity.z).sqrt();
-                let dummies = state.sim.dummies();
-                let pickups = state.sim.dropped_weapons();
-                let tracers = state.sim.active_tracers();
-                let debris = state.sim.severed_debris();
-                let dropped_frame_weapons = state.sim.dropped_frame_weapons();
-                let hazards = state.sim.socket_hazards();
+                let dummies = active_sim.dummies();
+                let pickups = active_sim.dropped_weapons();
+                let tracers = active_sim.active_tracers();
+                let debris = active_sim.severed_debris();
+                let dropped_frame_weapons = active_sim.dropped_frame_weapons();
+                let hazards = active_sim.socket_hazards();
                 let vm = ViewmodelState {
                     camera,
                     weapon: curr.weapon,
@@ -1019,100 +1162,50 @@ impl ApplicationHandler for App {
                     skip_frame_id,
                     time_sec,
                 );
-                let skirmish_snap = state.sim.skirmish_snapshot();
-                if let Some(ref sk) = skirmish_snap {
+                let mut skirmish_snap = active_sim.skirmish_snapshot();
+                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
+                    && let Some(net_snap) = &c_core.latest_snapshot
+                {
+                    if let Some(ref mut sk) = skirmish_snap {
+                        sk.militia_tickets = net_snap.militia_tickets;
+                        sk.crown_tickets = net_snap.crown_tickets;
+                        sk.outcome = net_snap.outcome;
+                        for nz in &net_snap.zones {
+                            if let Some(z) = sk.zones.iter_mut().find(|z| z.id == nz.id) {
+                                z.control = nz.control;
+                                z.owner = nz.owner;
+                            }
+                        }
+                    }
+                    let net_inf: Vec<orbital_rebellion_engine::InfantryBotSnapshot> = net_snap
+                        .infantry
+                        .iter()
+                        .map(|i| orbital_rebellion_engine::InfantryBotSnapshot {
+                            id: i.id,
+                            faction: i.faction,
+                            position: Vec3::from_array(i.position),
+                            yaw: i.yaw,
+                            health: if i.alive { 55.0 } else { 0.0 },
+                            max_health: 55.0,
+                            alive: i.alive,
+                            objective: orbital_rebellion_engine::CapturePointId::B,
+                            respawn_timer: 0.0,
+                        })
+                        .collect();
+                    append_infantry_bots(&mut state.dynamic_meshes, &net_inf);
+                } else if let Some(ref sk) = skirmish_snap {
                     append_infantry_bots(&mut state.dynamic_meshes, &sk.infantry);
                 }
-                let mut net_hud_badge: Option<String> = None;
-                let mut net_disconnect_reason: Option<String> = None;
-                if let Some(rt) = &state.net_runtime {
-                    match rt {
-                        GameNetRuntime::UdpHost(h) => {
-                            let remote: Vec<(Vec3, f32)> = h
-                                .core
-                                .all_players()
-                                .into_iter()
-                                .filter(|p| p.player_id != PlayerId(1))
-                                .map(|p| (Vec3::from_array(p.position), p.yaw))
-                                .collect();
-                            append_remote_pilots(&mut state.dynamic_meshes, &remote);
-                            net_hud_badge = Some(format!(
-                                "ONLINE UDP HOST — {}/4 PILOTS · CORE #1",
-                                h.core.connected_player_count()
-                            ));
-                        }
-                        GameNetRuntime::SteamHost(h) => {
-                            let remote: Vec<(Vec3, f32)> = h
-                                .core
-                                .all_players()
-                                .into_iter()
-                                .filter(|p| p.player_id != PlayerId(1))
-                                .map(|p| (Vec3::from_array(p.position), p.yaw))
-                                .collect();
-                            append_remote_pilots(&mut state.dynamic_meshes, &remote);
-                            net_hud_badge = Some(format!(
-                                "ONLINE STEAM HOST ({}) — {}/4 PILOTS",
-                                h.host_steam_id(),
-                                h.core.connected_player_count()
-                            ));
-                        }
-                        GameNetRuntime::UdpClient(c) => match &c.core.state {
-                            ClientConnectionState::Connecting => {
-                                net_hud_badge = Some("ONLINE UDP — CONNECTING...".to_string());
-                            }
-                            ClientConnectionState::Connected { player_id, core_id } => {
-                                let count = c
-                                    .core
-                                    .latest_snapshot
-                                    .as_ref()
-                                    .map_or(1, |s| s.players.len());
-                                if let Some(snap) = &c.core.latest_snapshot {
-                                    let remote: Vec<(Vec3, f32)> = snap
-                                        .players
-                                        .iter()
-                                        .filter(|p| p.player_id != *player_id)
-                                        .map(|p| (Vec3::from_array(p.position), p.yaw))
-                                        .collect();
-                                    append_remote_pilots(&mut state.dynamic_meshes, &remote);
-                                }
-                                net_hud_badge = Some(format!(
-                                    "ONLINE UDP CLIENT — {count}/4 PILOTS · CORE #{}",
-                                    core_id.0
-                                ));
-                            }
-                            ClientConnectionState::ReturnedToMenu { reason } => {
-                                net_disconnect_reason = Some(reason.clone());
-                            }
-                        },
-                        GameNetRuntime::SteamClient(c) => match &c.core.state {
-                            ClientConnectionState::Connecting => {
-                                net_hud_badge = Some("ONLINE STEAM — CONNECTING...".to_string());
-                            }
-                            ClientConnectionState::Connected { player_id, core_id } => {
-                                let count = c
-                                    .core
-                                    .latest_snapshot
-                                    .as_ref()
-                                    .map_or(1, |s| s.players.len());
-                                if let Some(snap) = &c.core.latest_snapshot {
-                                    let remote: Vec<(Vec3, f32)> = snap
-                                        .players
-                                        .iter()
-                                        .filter(|p| p.player_id != *player_id)
-                                        .map(|p| (Vec3::from_array(p.position), p.yaw))
-                                        .collect();
-                                    append_remote_pilots(&mut state.dynamic_meshes, &remote);
-                                }
-                                net_hud_badge = Some(format!(
-                                    "ONLINE STEAM CLIENT — {count}/4 PILOTS · CORE #{}",
-                                    core_id.0
-                                ));
-                            }
-                            ClientConnectionState::ReturnedToMenu { reason } => {
-                                net_disconnect_reason = Some(reason.clone());
-                            }
-                        },
-                    }
+                let (remote_pilots, net_hud_badge, net_disconnect_reason) = state
+                    .net_runtime
+                    .as_ref()
+                    .map_or((Vec::new(), None, None), GameNetRuntime::hud_state);
+                if !remote_pilots.is_empty() {
+                    append_remote_pilots(&mut state.dynamic_meshes, &remote_pilots);
+                }
+                let mut return_to_local_clicked = false;
+                if net_disconnect_reason.is_some() && state.cursor_captured {
+                    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                 }
                 state.renderer.upload_dynamic_meshes(
                     &state.dynamic_meshes.outlined_verts,
@@ -1289,16 +1382,33 @@ impl ApplicationHandler for App {
                                             "SESSION ENDED — RETURNED TO MENU",
                                         );
                                         ui.label(reason);
+                                        if ui.button("Return to Local Play").clicked() {
+                                            return_to_local_clicked = true;
+                                        }
                                     });
                             });
                     }
                 });
+                if return_to_local_clicked {
+                    state.net_runtime = None;
+                }
                 state.pip_focus = new_pip_focus;
                 if close_map {
                     state.tactical_map_open = false;
                 }
                 for cmd in pending_tactical_cmds {
-                    state.sim.issue_tactical_command(cmd);
+                    if let TacticalCommand::OrderSquadObjective(zone) = cmd {
+                        state.net_order_zone_queued = Some(zone);
+                    }
+                    if let Some(host_core) = state
+                        .net_runtime
+                        .as_mut()
+                        .and_then(GameNetRuntime::host_core_mut)
+                    {
+                        host_core.sim.issue_tactical_command(cmd);
+                    } else {
+                        state.sim.issue_tactical_command(cmd);
+                    }
                 }
                 state
                     .egui_state
@@ -1423,7 +1533,7 @@ fn build_net_input(state: &AppState, input: &PilotInput) -> NetInputFrame {
         eject: input.eject,
         extract_core: input.extract_core,
         posture_order: input.knox_posture,
-        order_zone: None,
+        order_zone: state.net_order_zone_queued,
     }
 }
 

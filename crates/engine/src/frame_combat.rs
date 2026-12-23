@@ -223,7 +223,7 @@ impl FrameRigDimensions {
 }
 
 /// Destructible socket on a seven-meter Tactical Frame Chassis.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(usize)]
 pub enum LimbSocket {
     Head = 0,
@@ -245,7 +245,7 @@ impl LimbSocket {
     ];
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ArmSide {
     Left,
     Right,
