@@ -539,6 +539,9 @@ pub struct FrameSnapshot {
     pub dash_remaining: f32,
     pub hop_cooldown: f32,
     pub occupied_by_pilot: bool,
+    pub walk_speed_mult: f32,
+    pub dash_speed_mult: f32,
+    pub dash_cooldown_mult: f32,
 }
 
 /// Computed camera pose and converged weapon aim line for a piloted Tactical Frame.

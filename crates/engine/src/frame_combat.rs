@@ -28,6 +28,17 @@ pub struct FrameWeaponSpec {
 }
 
 impl FrameWeaponKind {
+    pub const ALL: [Self; 8] = [
+        Self::FrameRailMusket,
+        Self::RangerScatterCarbine,
+        Self::FoundryBreachCannon,
+        Self::LonghunterHeavyRailgun,
+        Self::CrownHeavyAutocannon,
+        Self::SpectrePulseCarbine,
+        Self::AegisSiegeProjector,
+        Self::ArbalestLinearCannon,
+    ];
+
     pub fn from_tag(tag: &str) -> Option<Self> {
         match tag {
             "frame_rail_musket" => Some(Self::FrameRailMusket),

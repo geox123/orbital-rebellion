@@ -1,6 +1,7 @@
 mod audio;
 mod combat_visuals;
 mod frame_visuals;
+mod hangar_ui;
 mod net_steam;
 mod renderer;
 mod tactical_map;
@@ -20,14 +21,14 @@ use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
 use net_steam::{SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
-    ArmPoseSnapshot, ArmSide, CameraMode, ChassisPowerState, ClientConnectionState,
-    ClientNetSession, ClientSessionCore, CombatEvent, DroppedFrameWeaponSnapshot,
-    DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction, FrameCombatEvent,
-    FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning,
-    FrameVariantCatalog, HeadlessSimulation, HostNetSession, HostSessionCore, KnoxBarkCatalog,
-    KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture, KnoxSnapshot, LimbSocket,
-    MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput, PilotSnapshot, PilotTuning,
-    PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent,
+    ArmPoseSnapshot, ArmSide, BarnHangarProfile, CameraMode, ChassisPowerState,
+    ClientConnectionState, ClientNetSession, ClientSessionCore, CombatEvent, DeploymentSector,
+    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction,
+    FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype,
+    FrameSnapshot, FrameTuning, FrameVariantCatalog, HeadlessSimulation, HostNetSession,
+    HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture,
+    KnoxSnapshot, LimbSocket, MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput, PilotSnapshot,
+    PilotTuning, PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent,
     TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{
@@ -59,6 +60,8 @@ struct AssetPaths {
     concord_scene: PathBuf,
     concord_pilot_nav: PathBuf,
     concord_frame_nav: PathBuf,
+    barn_hangar_scene: PathBuf,
+    hangar_save_file: PathBuf,
     minuteman_model: PathBuf,
     royal_dragoon_model: PathBuf,
 }
@@ -85,6 +88,8 @@ impl AssetPaths {
             concord_scene: root.join("assets/scenes/concord_valley.glb"),
             concord_pilot_nav: root.join("assets/nav/concord_valley_pilot.nav"),
             concord_frame_nav: root.join("assets/nav/concord_valley_frame.nav"),
+            barn_hangar_scene: root.join("assets/scenes/barn_hangar.glb"),
+            hangar_save_file: root.join("saves/barn_hangar_profile.ron"),
             minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
             royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
         }
@@ -95,6 +100,7 @@ impl AssetPaths {
 enum ActiveSector {
     Courtyard,
     ConcordValley,
+    BarnHangar,
 }
 
 enum GameNetRuntime {
@@ -337,6 +343,9 @@ struct AppState {
     last_pip_render: Instant,
     net_runtime: Option<GameNetRuntime>,
     net_order_zone_queued: Option<orbital_rebellion_engine::CapturePointId>,
+    hangar_profile: BarnHangarProfile,
+    hangar_ui_open: bool,
+    current_sector: ActiveSector,
 }
 
 struct App {
@@ -374,6 +383,7 @@ impl ApplicationHandler for App {
         let title = match self.sector {
             ActiveSector::Courtyard => "Orbital Rebellion — Colonial Courtyard Slice",
             ActiveSector::ConcordValley => "Orbital Rebellion — Concord Valley Skirmish (24v24)",
+            ActiveSector::BarnHangar => "Orbital Rebellion — Barn Hangar Foundry Refit",
         };
         let attrs = Window::default_attributes()
             .with_title(title)
@@ -397,6 +407,11 @@ impl ApplicationHandler for App {
                 &self.paths.concord_scene,
                 &self.paths.concord_pilot_nav,
                 &self.paths.concord_frame_nav,
+            ),
+            ActiveSector::BarnHangar => (
+                &self.paths.barn_hangar_scene,
+                &self.paths.pilot_nav,
+                &self.paths.frame_nav,
             ),
         };
         let scene = match SectorScene::load_glb(scene_path) {
@@ -504,6 +519,13 @@ impl ApplicationHandler for App {
             frame_tuning,
             frame_variants,
         );
+        let hangar_profile = BarnHangarProfile::load_ron(&self.paths.hangar_save_file)
+            .unwrap_or_else(|_| {
+                BarnHangarProfile::starter(FrameModelKind::Minuteman, sim.frame_variants())
+            });
+        if let Some(first_id) = sim.frames().first().map(|f| f.id) {
+            let _ = sim.apply_chassis_loadout(first_id, &hangar_profile.active_loadout);
+        }
         let knox_barks_for_net = knox_barks.clone();
         let nav_maps_for_net = nav_maps.clone();
         sim.update_knox_barks(knox_barks);
@@ -586,6 +608,9 @@ impl ApplicationHandler for App {
             last_pip_render: Instant::now() - Duration::from_secs(1),
             net_runtime,
             net_order_zone_queued: None,
+            hangar_profile,
+            hangar_ui_open: self.sector == ActiveSector::BarnHangar,
+            current_sector: self.sector,
         });
     }
 
@@ -716,6 +741,14 @@ impl ApplicationHandler for App {
                                 state.prev_snap = state.sim.snapshot();
                                 state.prev_frames = state.sim.frames();
                                 state.prev_frame_combats = state.sim.frame_combat_snapshots();
+                            } else if code == KeyCode::F2 && !event.repeat {
+                                state.hangar_ui_open = !state.hangar_ui_open;
+                                if state.hangar_ui_open {
+                                    state.hangar_profile.harvest_combat_salvage(&state.sim);
+                                    let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                                    set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                                    state.fire_held = false;
+                                }
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
                                     sky_shader: true,
@@ -1252,6 +1285,7 @@ impl ApplicationHandler for App {
                 let mut pending_tactical_cmds = Vec::new();
                 let mut close_map = false;
                 let mut new_pip_focus = state.pip_focus;
+                let mut hangar_res = hangar_ui::HangarUiResult::default();
                 let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
@@ -1344,6 +1378,14 @@ impl ApplicationHandler for App {
                             close_map = res.close_requested;
                         }
                     }
+                    if state.hangar_ui_open {
+                        hangar_res = hangar_ui::draw_barn_hangar_ui(
+                            ui.ctx(),
+                            &mut state.hangar_profile,
+                            state.sim.frame_variants(),
+                            state.sim.frame_tuning(),
+                        );
+                    }
                     if let Some(ref badge) = net_hud_badge {
                         egui::Area::new(egui::Id::unique("net_status_badge"))
                             .anchor(egui::Align2::RIGHT_TOP, [-12.0, 12.0])
@@ -1389,6 +1431,29 @@ impl ApplicationHandler for App {
                             });
                     }
                 });
+                if hangar_res.loadout_changed {
+                    let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                    if let Some(first_id) = state.sim.frames().first().map(|f| f.id) {
+                        let _ = state
+                            .sim
+                            .apply_chassis_loadout(first_id, &state.hangar_profile.active_loadout);
+                    }
+                }
+                if hangar_res.close_requested {
+                    state.hangar_ui_open = false;
+                }
+                if let Some(deploy) = hangar_res.deploy_sector {
+                    let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
+                    if let Err(err) = deploy_sector_from_hangar(state, &self.paths, deploy) {
+                        state.toast = Some((format!("DEPLOY FAILED: {err}"), Instant::now()));
+                    } else {
+                        state.hangar_ui_open = false;
+                        state.toast = Some((
+                            format!("DEPLOYED TO {}", deploy.display_name()),
+                            Instant::now(),
+                        ));
+                    }
+                }
                 if return_to_local_clicked {
                     state.net_runtime = None;
                 }
@@ -2321,6 +2386,52 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
     }
 }
 
+fn deploy_sector_from_hangar(
+    state: &mut AppState,
+    paths: &AssetPaths,
+    target: DeploymentSector,
+) -> Result<(), String> {
+    let (next_sector, scene_path, p_nav, f_nav) = match target {
+        DeploymentSector::Courtyard => (
+            ActiveSector::Courtyard,
+            &paths.courtyard_scene,
+            &paths.pilot_nav,
+            &paths.frame_nav,
+        ),
+        DeploymentSector::ConcordValley | DeploymentSector::CoastalStarFort => (
+            ActiveSector::ConcordValley,
+            &paths.concord_scene,
+            &paths.concord_pilot_nav,
+            &paths.concord_frame_nav,
+        ),
+    };
+    let scene = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
+    let mut sim = HeadlessSimulation::with_all_catalogs(
+        &scene,
+        state.sim.tuning().clone(),
+        state.sim.weapons().clone(),
+        state.sim.frame_tuning().clone(),
+        state.sim.frame_variants().clone(),
+    );
+    if let Ok(nav) = DualScaleNavMaps::load_files(p_nav, f_nav) {
+        sim.set_nav_maps(nav);
+    }
+    if next_sector == ActiveSector::ConcordValley {
+        sim.enable_skirmish(&scene, SkirmishConfig::default());
+    }
+    if let Some(first_id) = sim.frames().first().map(|f| f.id) {
+        let _ = sim.apply_chassis_loadout(first_id, &state.hangar_profile.active_loadout);
+    }
+    state.renderer.upload_scene(&scene);
+    state.prev_snap = sim.snapshot();
+    state.prev_frames = sim.frames();
+    state.prev_frame_combats = sim.frame_combat_snapshots();
+    state.sim = sim;
+    state.current_sector = next_sector;
+    state.net_runtime = None;
+    Ok(())
+}
+
 fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>) {
     let mut sector: Option<ActiveSector> = None;
     let mut smoke_test_frames = None;
@@ -2337,6 +2448,7 @@ fn parse_cli_args() -> (ActiveSector, Option<u64>, Option<NetLaunchMode>) {
                 if let Some(val) = args.next() {
                     sector = Some(match val.as_str() {
                         "concord_valley" | "concord" => ActiveSector::ConcordValley,
+                        "barn_hangar" | "hangar" => ActiveSector::BarnHangar,
                         _ => ActiveSector::Courtyard,
                     });
                 }

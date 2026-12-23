@@ -3,6 +3,7 @@
 pub mod combat;
 pub mod frame;
 pub mod frame_combat;
+pub mod hangar;
 pub mod knox;
 pub mod nav;
 pub mod net;
@@ -27,6 +28,10 @@ pub use frame_combat::{
     FrameCombatSnapshot, FrameRigDimensions, FrameWeaponKind, FrameWeaponSpec, LimbSocket,
     LimbState, SeveredLimbDebrisSnapshot, SocketSparkSmokeSnapshot, limb_local_bounds,
     socket_local_offset, solve_two_bone_ik,
+};
+pub use hangar::{
+    BarnHangarProfile, ChassisLoadout, DeploymentSector, EffectiveFrameStats, ReactorKind,
+    SalvagedPart, SocketPartConfig,
 };
 pub use knox::{
     KnoxBarkCatalog, KnoxBarkEntry, KnoxBarkEvent, KnoxBarkKey, KnoxBarkTrigger, KnoxCoreState,
