@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use orbital_rebellion_engine::{FrameModelKind, FramePrototype, SceneVertex, SectorScene};
+use orbital_rebellion_engine::{
+    FrameModelKind, FramePartKind, FramePrototype, SceneVertex, SectorScene,
+};
 use wgpu::util::DeviceExt;
 use winit::window::Window;
 
@@ -23,7 +25,8 @@ pub struct CameraView {
 
 #[derive(Clone, Copy)]
 pub struct FrameDrawCall {
-    pub kind: FrameModelKind,
+    pub origin_kind: FrameModelKind,
+    pub part: FramePartKind,
     pub model: Mat4,
     pub tint: [f32; 4],
 }
@@ -32,6 +35,9 @@ pub struct FrameDrawCall {
 pub struct CockpitOverlayState {
     pub hull_damage_ratio: f32,
     pub critical_eject_warning: bool,
+    pub optics_comms_degraded: bool,
+    pub shield_raised: bool,
+    pub graft_progress: f32,
 }
 
 pub struct RenderFrameParams<'a> {
@@ -65,12 +71,17 @@ struct ObjectUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CockpitUniforms {
     params: [f32; 4],
+    extra: [f32; 4],
 }
 
 struct FrameGpuMesh {
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     index_count: u32,
+}
+
+struct FramePrototypeGpuMeshes {
+    parts: [FrameGpuMesh; 8],
 }
 
 fn pack_uniforms(view_proj: Mat4, eye: Vec3, time_sec: f32) -> FrameUniforms {
@@ -158,8 +169,8 @@ pub struct GpuRenderer {
     index_buffer: wgpu::Buffer,
     index_count: u32,
 
-    minuteman_mesh: FrameGpuMesh,
-    dragoon_mesh: FrameGpuMesh,
+    minuteman_mesh: FramePrototypeGpuMeshes,
+    dragoon_mesh: FramePrototypeGpuMeshes,
 
     dynamic_outlined: DynamicMeshBuffer,
     tracers: DynamicMeshBuffer,
@@ -296,6 +307,7 @@ impl GpuRenderer {
             label: Some("cockpit_uniforms"),
             contents: bytemuck::bytes_of(&CockpitUniforms {
                 params: [0.0, 0.0, 0.0, 16.0 / 9.0],
+                extra: [0.0, 0.0, 0.0, 0.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -519,6 +531,16 @@ impl GpuRenderer {
                     },
                     aspect,
                 ],
+                extra: [
+                    if overlay.optics_comms_degraded {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    if overlay.shield_raised { 1.0 } else { 0.0 },
+                    overlay.graft_progress.clamp(0.0, 1.0),
+                    0.0,
+                ],
             };
             self.queue
                 .write_buffer(&self.cockpit_uniform_buffer, 0, bytemuck::bytes_of(&cu));
@@ -623,12 +645,13 @@ impl GpuRenderer {
                 pass.draw_indexed(0..self.index_count, 0, 0..1);
             }
 
-            // 3b. 7m Tactical Frame prototypes with per-object transform & power tint.
+            // 3b. Articulated 7m Tactical Frame sub-meshes & tumbling debris with per-object transform/tint.
             for (i, draw) in frame_draws.iter().enumerate() {
-                let mesh = match draw.kind {
+                let rig = match draw.origin_kind {
                     FrameModelKind::Minuteman => &self.minuteman_mesh,
                     FrameModelKind::RoyalDragoon => &self.dragoon_mesh,
                 };
+                let mesh = &rig.parts[draw.part as usize];
                 if mesh.index_count == 0 {
                     continue;
                 }
@@ -765,22 +788,28 @@ fn create_frame_gpu_mesh(
     device: &wgpu::Device,
     label: &str,
     proto: &FramePrototype,
-) -> FrameGpuMesh {
-    let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(&proto.mesh.vertices),
-        usage: wgpu::BufferUsages::VERTEX,
+) -> FramePrototypeGpuMeshes {
+    let parts = std::array::from_fn(|idx| {
+        let part = FramePartKind::ALL[idx];
+        let mesh = proto.parts.mesh(part);
+        let part_label = format!("{label}_{}", part.label());
+        let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&part_label),
+            contents: bytemuck::cast_slice(&mesh.vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(&part_label),
+            contents: bytemuck::cast_slice(&mesh.indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        FrameGpuMesh {
+            vb,
+            ib,
+            index_count: mesh.indices.len() as u32,
+        }
     });
-    let ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(&proto.mesh.indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
-    FrameGpuMesh {
-        vb,
-        ib,
-        index_count: proto.mesh.indices.len() as u32,
-    }
+    FramePrototypeGpuMeshes { parts }
 }
 
 fn create_scene_buffers(

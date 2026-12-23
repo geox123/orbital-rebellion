@@ -1,4 +1,5 @@
 mod combat_visuals;
+mod frame_visuals;
 mod renderer;
 mod watcher;
 
@@ -9,11 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use combat_visuals::{DynamicMeshes, ViewmodelState, build_combat_visuals};
-use glam::{Mat4, Quat, Vec3, Vec4};
+use frame_visuals::build_frame_visuals;
+use glam::{Mat4, Vec3, Vec4};
 use orbital_rebellion_engine::{
-    CameraMode, ChassisPowerState, CombatEvent, DroppedWeaponSnapshot, FIXED_DT, FrameEvent,
-    FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning, HeadlessSimulation, PilotInput,
-    PilotSnapshot, PilotTuning, SectorScene, TraversalState, WeaponCatalog, WeaponSpec,
+    ArmPoseSnapshot, ArmSide, CameraMode, ChassisPowerState, CombatEvent,
+    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, FIXED_DT, FrameCombatEvent,
+    FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning,
+    HeadlessSimulation, LimbSocket, PilotInput, PilotSnapshot, PilotTuning, SectorScene,
+    SeveredLimbDebrisSnapshot, TraversalState, WeaponCatalog, WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -73,6 +77,7 @@ struct AppState {
     keys: HashSet<KeyCode>,
     cursor_captured: bool,
     fire_held: bool,
+    rmb_held: bool,
     pending_look: (f32, f32),
     jump_queued: bool,
     grapple_queued: bool,
@@ -81,8 +86,10 @@ struct AppState {
     eject_queued: bool,
     toggle_camera_queued: bool,
     extract_core_queued: bool,
+    jettison_queued: bool,
 
     dynamic_meshes: DynamicMeshes,
+    frame_draws: Vec<FrameDrawCall>,
     hit_marker_timer: f32,
     kill_marker_timer: f32,
 
@@ -92,6 +99,7 @@ struct AppState {
 
     prev_snap: PilotSnapshot,
     prev_frames: Vec<FrameSnapshot>,
+    prev_frame_combats: Vec<FrameCombatSnapshot>,
     accumulator: f32,
     last_frame: Instant,
     start_time: Instant,
@@ -217,6 +225,7 @@ impl ApplicationHandler for App {
         let sim = HeadlessSimulation::with_catalogs(&scene, tuning, weapons, frame_tuning);
         let prev_snap = sim.snapshot();
         let prev_frames = sim.frames();
+        let prev_frame_combats = sim.frame_combat_snapshots();
         let initial_cam = CameraView {
             eye: prev_snap.eye_position,
             yaw: prev_snap.yaw,
@@ -243,6 +252,7 @@ impl ApplicationHandler for App {
             keys: HashSet::new(),
             cursor_captured: false,
             fire_held: false,
+            rmb_held: false,
             pending_look: (0.0, 0.0),
             jump_queued: false,
             grapple_queued: false,
@@ -251,7 +261,9 @@ impl ApplicationHandler for App {
             eject_queued: false,
             toggle_camera_queued: false,
             extract_core_queued: false,
+            jettison_queued: false,
             dynamic_meshes: DynamicMeshes::default(),
+            frame_draws: Vec::new(),
             hit_marker_timer: 0.0,
             kill_marker_timer: 0.0,
             last_cam_key: (prev_snap.active_frame_id, prev_snap.camera_mode),
@@ -259,6 +271,7 @@ impl ApplicationHandler for App {
             cam_blend: None,
             prev_snap,
             prev_frames,
+            prev_frame_combats,
             accumulator: 0.0,
             last_frame: Instant::now(),
             start_time: Instant::now(),
@@ -282,6 +295,7 @@ impl ApplicationHandler for App {
                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                 state.keys.clear();
                 state.fire_held = false;
+                state.rmb_held = false;
             }
             WindowEvent::MouseInput {
                 state: btn_state,
@@ -299,12 +313,19 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state: btn_state,
                 button: MouseButton::Right,
                 ..
             } => {
-                if state.cursor_captured {
-                    state.grapple_queued = true;
+                if btn_state == ElementState::Pressed {
+                    if state.cursor_captured {
+                        state.rmb_held = true;
+                        if state.sim.active_frame().is_none() {
+                            state.grapple_queued = true;
+                        }
+                    }
+                } else {
+                    state.rmb_held = false;
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -328,14 +349,21 @@ impl ApplicationHandler for App {
                                 state.toggle_camera_queued = true;
                             } else if code == KeyCode::KeyG && !event.repeat {
                                 state.extract_core_queued = true;
+                            } else if code == KeyCode::KeyJ && !event.repeat {
+                                state.jettison_queued = true;
                             } else if cfg!(debug_assertions) && code == KeyCode::KeyK && !event.repeat {
                                 if let Some(active) = state.sim.active_frame() {
-                                    state.sim.damage_frame(active.id, 80.0);
+                                    state.sim.damage_frame_limb(active.id, LimbSocket::RightArm, 45.0);
+                                }
+                            } else if cfg!(debug_assertions) && code == KeyCode::KeyL && !event.repeat {
+                                if let Some(active) = state.sim.active_frame() {
+                                    state.sim.damage_frame_limb(active.id, LimbSocket::Head, 40.0);
                                 }
                             } else if code == KeyCode::Backspace && !event.repeat {
                                 state.sim.respawn_pilot();
                                 state.prev_snap = state.sim.snapshot();
                                 state.prev_frames = state.sim.frames();
+                                state.prev_frame_combats = state.sim.frame_combat_snapshots();
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
                                     sky_shader: true,
@@ -376,6 +404,7 @@ impl ApplicationHandler for App {
                 while state.accumulator >= FIXED_DT {
                     state.prev_snap = state.sim.snapshot();
                     state.prev_frames = state.sim.frames();
+                    state.prev_frame_combats = state.sim.frame_combat_snapshots();
                     let input = build_pilot_input(state);
                     state.sim.step(input, FIXED_DT);
                     for ev in state.sim.drain_events() {
@@ -441,6 +470,44 @@ impl ApplicationHandler for App {
                             _ => {}
                         }
                     }
+                    for ev in state.sim.drain_frame_combat_events() {
+                        let msg = match ev {
+                            FrameCombatEvent::OpticsCommsDegraded { .. } => {
+                                Some("HEAD DESTROYED — OPTICS / COMMS DEGRADED".to_string())
+                            }
+                            FrameCombatEvent::OffhandShieldLost { .. } => {
+                                Some("LEFT ARM SEVERED — SHIELD LOST".to_string())
+                            }
+                            FrameCombatEvent::PrimaryWeaponDropped { weapon, .. } => {
+                                Some(format!("RIGHT ARM SEVERED — DROPPED {}", weapon.display_name()))
+                            }
+                            FrameCombatEvent::PrimaryWeaponOffline { .. } => {
+                                Some("PRIMARY WEAPON OFFLINE — FIELD GRAFT RIGHT ARM".to_string())
+                            }
+                            FrameCombatEvent::CoreCritical { .. } => {
+                                Some("CORE CRITICAL — PRESS [X] TO EJECT".to_string())
+                            }
+                            FrameCombatEvent::FrameDowned { .. } => {
+                                Some("CHASSIS DOWNED — LIMBS SALVAGEABLE".to_string())
+                            }
+                            FrameCombatEvent::FrameWeaponPickedUp { picked_up, .. } => {
+                                Some(format!("PICKED UP {}", picked_up.display_name()))
+                            }
+                            FrameCombatEvent::ArmJettisonBlocked { .. } => {
+                                Some("JETTISON BLOCKED — ARM INTACT".to_string())
+                            }
+                            FrameCombatEvent::FieldGraftBlockedIntactArm { .. } => {
+                                Some("FIELD GRAFT BLOCKED — SOCKET UNDAMAGED".to_string())
+                            }
+                            FrameCombatEvent::FieldGraftCompleted { origin_kind, .. } => {
+                                Some(format!("FIELD GRAFT COMPLETE — {} ARM", origin_kind.display_name()))
+                            }
+                            _ => None,
+                        };
+                        if let Some(m) = msg {
+                            state.toast = Some((m, Instant::now()));
+                        }
+                    }
                     state.pending_look = (0.0, 0.0);
                     state.jump_queued = false;
                     state.grapple_queued = false;
@@ -449,6 +516,7 @@ impl ApplicationHandler for App {
                     state.eject_queued = false;
                     state.toggle_camera_queued = false;
                     state.extract_core_queued = false;
+                    state.jettison_queued = false;
                     state.accumulator -= FIXED_DT;
                 }
 
@@ -541,6 +609,35 @@ impl ApplicationHandler for App {
                     state.sim.nearby_weapon_pickup()
                 };
                 let nearby_frame = state.sim.nearby_frame();
+                let nearby_frame_weapon = state.sim.nearby_dropped_frame_weapon();
+                let nearby_debris = state.sim.nearby_salvageable_debris();
+                let raw_combats = state.sim.frame_combat_snapshots();
+                let combats: Vec<FrameCombatSnapshot> = raw_combats
+                    .iter()
+                    .map(|c| {
+                        let mut interp = *c;
+                        if let Some(prev) = state
+                            .prev_frame_combats
+                            .iter()
+                            .find(|pc| pc.frame_id == c.frame_id)
+                        {
+                            interp.position = prev.position.lerp(c.position, alpha);
+                            interp.yaw = lerp_angle(prev.yaw, c.yaw, alpha);
+                            interp.ground_normal = prev
+                                .ground_normal
+                                .lerp(c.ground_normal, alpha)
+                                .normalize_or(Vec3::Y);
+                            interp.left_arm_pose =
+                                lerp_arm_pose(prev.left_arm_pose, c.left_arm_pose, alpha);
+                            interp.right_arm_pose =
+                                lerp_arm_pose(prev.right_arm_pose, c.right_arm_pose, alpha);
+                        }
+                        interp
+                    })
+                    .collect();
+                let active_combat = curr
+                    .active_frame_id
+                    .and_then(|id| combats.iter().find(|c| c.frame_id == id).copied());
                 let show_cockpit = curr.camera_mode == CameraMode::FirstPersonCockpit
                     && curr.active_frame_id.is_some()
                     && blend_t >= 0.55;
@@ -549,25 +646,16 @@ impl ApplicationHandler for App {
                 } else {
                     None
                 };
-                let frame_draws: Vec<FrameDrawCall> = frames
-                    .iter()
-                    .filter(|f| skip_frame_id != Some(f.id))
-                    .map(|f| FrameDrawCall {
-                        kind: f.kind,
-                        model: Mat4::from_rotation_translation(
-                            Quat::from_rotation_y(f.yaw),
-                            f.position,
-                        ),
-                        tint: match f.power {
-                            ChassisPowerState::Powered { .. } => [1.0, 1.0, 1.0, 1.0],
-                            ChassisPowerState::Inert => [0.66, 0.68, 0.72, 1.0],
-                        },
-                    })
-                    .collect();
                 let cockpit_overlay = if show_cockpit {
                     active_frame.map(|f| CockpitOverlayState {
                         hull_damage_ratio: f.hull_damage_ratio,
                         critical_eject_warning: f.critical_eject_warning,
+                        optics_comms_degraded: active_combat
+                            .is_some_and(|c| c.optics_comms_degraded),
+                        shield_raised: active_combat.is_some_and(|c| c.shield_raised),
+                        graft_progress: active_combat
+                            .and_then(|c| c.active_graft.map(|g| g.progress()))
+                            .unwrap_or(0.0),
                     })
                 } else {
                     None
@@ -580,6 +668,9 @@ impl ApplicationHandler for App {
                 let dummies = state.sim.dummies();
                 let pickups = state.sim.dropped_weapons();
                 let tracers = state.sim.active_tracers();
+                let debris = state.sim.severed_debris();
+                let dropped_frame_weapons = state.sim.dropped_frame_weapons();
+                let hazards = state.sim.socket_hazards();
                 let vm = ViewmodelState {
                     camera,
                     weapon: curr.weapon,
@@ -597,6 +688,18 @@ impl ApplicationHandler for App {
                     tracers,
                     &frames,
                     skip_frame_id,
+                );
+                build_frame_visuals(
+                    &mut state.frame_draws,
+                    &mut state.dynamic_meshes.outlined_verts,
+                    &mut state.dynamic_meshes.outlined_indices,
+                    &frames,
+                    &combats,
+                    &debris,
+                    &dropped_frame_weapons,
+                    &hazards,
+                    skip_frame_id,
+                    time_sec,
                 );
                 state.renderer.upload_dynamic_meshes(
                     &state.dynamic_meshes.outlined_verts,
@@ -623,7 +726,10 @@ impl ApplicationHandler for App {
                         weapon_spec: &weapon_spec,
                         nearby_pickup: nearby_pickup.as_ref(),
                         active_frame: active_frame.as_ref(),
+                        active_combat: active_combat.as_ref(),
                         nearby_frame: nearby_frame.as_ref(),
+                        nearby_frame_weapon: nearby_frame_weapon.as_ref(),
+                        nearby_debris: nearby_debris.as_ref(),
                         hit_marker: state.hit_marker_timer > 0.0,
                         kill_marker: state.kill_marker_timer > 0.0,
                         fps: state.fps_smooth,
@@ -631,6 +737,7 @@ impl ApplicationHandler for App {
                         toast: toast_text.as_deref(),
                         view_proj,
                         grapple_hint,
+                        time_sec,
                     };
                     draw_pilot_hud(ui, &params);
                 });
@@ -642,7 +749,7 @@ impl ApplicationHandler for App {
                 match state.renderer.render_frame(RenderFrameParams {
                     camera,
                     time_sec,
-                    frame_draws: &frame_draws,
+                    frame_draws: &state.frame_draws,
                     cockpit_overlay,
                     egui_output,
                     egui_ctx: &state.egui_ctx,
@@ -727,8 +834,24 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
         eject: state.eject_queued,
         toggle_camera: state.toggle_camera_queued,
         extract_core: state.extract_core_queued,
+        shield_block: state.sim.active_frame().is_some()
+            && (state.rmb_held
+                || state.keys.contains(&KeyCode::ControlLeft)
+                || state.keys.contains(&KeyCode::ControlRight)
+                || state.keys.contains(&KeyCode::KeyC)),
+        graft: state.keys.contains(&KeyCode::KeyH),
+        jettison_arm: state.jettison_queued.then_some(ArmSide::Right),
         look_delta_x: state.pending_look.0,
         look_delta_y: state.pending_look.1,
+    }
+}
+
+fn lerp_arm_pose(a: ArmPoseSnapshot, b: ArmPoseSnapshot, t: f32) -> ArmPoseSnapshot {
+    ArmPoseSnapshot {
+        shoulder: a.shoulder.lerp(b.shoulder, t),
+        elbow: a.elbow.lerp(b.elbow, t),
+        wrist: a.wrist.lerp(b.wrist, t),
+        aim_dir: a.aim_dir.lerp(b.aim_dir, t).normalize_or(b.aim_dir),
     }
 }
 
@@ -822,6 +945,7 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
                 state.renderer.upload_scene(&scene);
                 state.sim.reload_scene(&scene);
                 state.prev_frames = state.sim.frames();
+                state.prev_frame_combats = state.sim.frame_combat_snapshots();
                 succeeded.courtyard_scene = true;
                 reloaded.push("colonial_courtyard.glb");
             }
@@ -848,7 +972,10 @@ struct HudParams<'a> {
     weapon_spec: &'a WeaponSpec,
     nearby_pickup: Option<&'a DroppedWeaponSnapshot>,
     active_frame: Option<&'a FrameSnapshot>,
+    active_combat: Option<&'a FrameCombatSnapshot>,
     nearby_frame: Option<&'a FrameSnapshot>,
+    nearby_frame_weapon: Option<&'a DroppedFrameWeaponSnapshot>,
+    nearby_debris: Option<&'a SeveredLimbDebrisSnapshot>,
     hit_marker: bool,
     kill_marker: bool,
     fps: f32,
@@ -856,6 +983,7 @@ struct HudParams<'a> {
     toast: Option<&'a str>,
     view_proj: Mat4,
     grapple_hint: Option<Vec3>,
+    time_sec: f32,
 }
 
 fn project_world_to_screen(view_proj: Mat4, world: Vec3, rect: egui::Rect) -> Option<egui::Pos2> {
@@ -898,9 +1026,17 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
         TraversalState::Airborne => "AIR",
     };
 
-    // Minimal Pilot crosshair + projected grapple reticle/tether.
+    // Minimal Pilot crosshair + projected grapple reticle/tether (subtle jitter if Head optics degraded).
     let rect = ctx.content_rect();
-    let center = rect.center();
+    let jitter = if params.active_combat.is_some_and(|c| c.optics_comms_degraded) {
+        egui::vec2(
+            (params.time_sec * 37.0).sin() * 3.5,
+            (params.time_sec * 29.0).cos() * 2.5,
+        )
+    } else {
+        egui::Vec2::ZERO
+    };
+    let center = rect.center() + jitter;
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Foreground,
         egui::Id::unique("crosshair"),
@@ -1011,17 +1147,55 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                                 "CD"
                             }
                         ));
-                        let hull_ratio = (1.0 - frame.hull_damage_ratio).clamp(0.0, 1.0);
+                        let core_ratio = (1.0 - frame.hull_damage_ratio).clamp(0.0, 1.0);
                         ui.add(
-                            egui::ProgressBar::new(hull_ratio)
+                            egui::ProgressBar::new(core_ratio)
                                 .desired_width(185.0)
                                 .fill(if frame.critical_eject_warning {
                                     egui::Color32::from_rgb(220, 48, 42)
                                 } else {
                                     egui::Color32::from_rgb(224, 168, 62)
                                 })
-                                .text(format!("HULL {:.0}/{:.0}", frame.hull, frame.max_hull)),
+                                .text(format!("CORE {:.0}/{:.0}", frame.hull, frame.max_hull)),
                         );
+                        if let Some(combat) = params.active_combat {
+                            let fmt_limb = |label: &str, sock: LimbSocket| {
+                                let l = combat.limb(sock);
+                                if l.severed {
+                                    format!("{label} LOST")
+                                } else {
+                                    format!("{label} {:3.0}% [{}]", l.ratio() * 100.0, l.origin_kind.short_tag())
+                                }
+                            };
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}  |  {}",
+                                    fmt_limb("HEAD", LimbSocket::Head),
+                                    if combat.has_offhand_shield {
+                                        if combat.shield_raised { "SHLD UP" } else { "SHLD RDY" }
+                                    } else {
+                                        "SHLD LOST"
+                                    }
+                                ))
+                                .size(11.0),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}  |  {}",
+                                    fmt_limb("L-PLDR", LimbSocket::LeftPauldron),
+                                    fmt_limb("R-PLDR", LimbSocket::RightPauldron)
+                                ))
+                                .size(11.0),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{}  |  {}",
+                                    fmt_limb("L-ARM", LimbSocket::LeftArm),
+                                    fmt_limb("R-ARM", LimbSocket::RightArm)
+                                ))
+                                .size(11.0),
+                            );
+                        }
                     } else {
                         ui.colored_label(
                             egui::Color32::from_rgb(245, 224, 178),
@@ -1073,6 +1247,24 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
             });
     }
 
+    if params.active_combat.is_some_and(|c| c.optics_comms_degraded) {
+        egui::Area::new(egui::Id::unique("optics_degraded_banner"))
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 92.0])
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(92, 54, 16, 215))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(245, 178, 72)))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(12, 4))
+                    .show(ui, |ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(255, 226, 170),
+                            "HEAD LOST — OPTICS / COMMS DEGRADED",
+                        );
+                    });
+            });
+    }
+
     // Bottom-right Weapon & Ammo card.
     egui::Area::new(egui::Id::unique("weapon_hud"))
         .anchor(egui::Align2::RIGHT_BOTTOM, [-14.0, -14.0])
@@ -1083,21 +1275,34 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                 .corner_radius(4.0)
                 .inner_margin(egui::Margin::symmetric(12, 8))
                 .show(ui, |ui| {
-                    if let Some(_frame) = params.active_frame {
+                    if let Some(combat) = params.active_combat {
+                        let wpn_label = combat
+                            .primary_weapon
+                            .map(|w| w.display_name())
+                            .unwrap_or("PRIMARY OFFLINE");
                         ui.colored_label(
-                            egui::Color32::from_rgb(245, 224, 178),
-                            egui::RichText::new("FRAME RAIL-MUSKET").strong(),
+                            if combat.primary_weapon.is_some() {
+                                egui::Color32::from_rgb(245, 224, 178)
+                            } else {
+                                egui::Color32::from_rgb(242, 88, 74)
+                            },
+                            egui::RichText::new(wpn_label).strong(),
                         );
-                        let ready = snap.weapon.fire_cooldown <= 0.0;
+                        let ready = combat.primary_weapon.is_some() && snap.weapon.fire_cooldown <= 0.0;
+                        let status = if combat.primary_weapon.is_none() {
+                            "GRAFT R-ARM"
+                        } else if ready {
+                            "READY"
+                        } else {
+                            "CYCLING"
+                        };
                         ui.colored_label(
                             if ready {
                                 egui::Color32::from_rgb(252, 246, 232)
                             } else {
                                 egui::Color32::from_rgb(232, 170, 74)
                             },
-                            egui::RichText::new(if ready { "READY" } else { "CYCLING" })
-                                .size(20.0)
-                                .strong(),
+                            egui::RichText::new(status).size(20.0).strong(),
                         );
                     } else {
                         ui.colored_label(
@@ -1155,6 +1360,82 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                         );
                     });
             });
+    } else if let Some(combat) = params.active_combat
+        && let Some(graft) = combat.active_graft
+    {
+        egui::Area::new(egui::Id::unique("graft_progress"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(16, 28, 36, 225))
+                    .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(92, 220, 248)))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(185, 244, 255),
+                            format!(
+                                "FIELD GRAFTING {} ARM...",
+                                graft.origin_kind.display_name()
+                            ),
+                        );
+                        ui.add(
+                            egui::ProgressBar::new(graft.progress())
+                                .desired_width(220.0)
+                                .fill(egui::Color32::from_rgb(80, 212, 242)),
+                        );
+                    });
+            });
+    } else if let Some(debris) = params.nearby_debris
+        && let Some(combat) = params.active_combat
+        && let Some(side) = debris.salvageable_arm
+    {
+        let sock = side.socket();
+        let prompt = if combat.limb(sock).is_intact_full() {
+            format!(
+                "FIELD GRAFT BLOCKED — {} ARM INTACT",
+                match side {
+                    ArmSide::Left => "LEFT",
+                    ArmSide::Right => "RIGHT",
+                }
+            )
+        } else {
+            format!(
+                "HOLD [H] FIELD GRAFT {} ARM ({:.0} ARMOR)",
+                debris.origin_kind.display_name(),
+                debris.remaining_armor
+            )
+        };
+        egui::Area::new(egui::Id::unique("debris_prompt"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(22, 28, 34, 220))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(92, 210, 240)))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.colored_label(egui::Color32::from_rgb(212, 242, 255), prompt);
+                    });
+            });
+    } else if let Some(wpn) = params.nearby_frame_weapon
+        && params.active_combat.is_some_and(|c| !c.limb(LimbSocket::RightArm).severed)
+    {
+        egui::Area::new(egui::Id::unique("frame_weapon_prompt"))
+            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
+            .show(&ctx, |ui| {
+                egui::Frame::new()
+                    .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 18, 215))
+                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 190, 104)))
+                    .corner_radius(4.0)
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(252, 232, 180),
+                            format!("[E] PICK UP {}", wpn.kind.display_name()),
+                        );
+                    });
+            });
     } else if let Some(frame) = params.nearby_frame {
         let prompt = match frame.power {
             ChassisPowerState::Inert if snap.has_lantern_core => {
@@ -1193,9 +1474,9 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
         .show(&ctx, |ui| {
             let prompt = if params.active_frame.is_some() {
                 if cfg!(debug_assertions) {
-                    "WASD Walk  ·  Shift Dash  ·  Space Hop  ·  LMB Rail-Musket  ·  V Cam  ·  X Eject  ·  K Hull Dmg (Dbg)  ·  F5 Assets"
+                    "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · K/L Limb Dmg (Dbg)"
                 } else {
-                    "WASD Walk  ·  Shift Dash  ·  Space Hop  ·  LMB Rail-Musket  ·  V Cam  ·  X Eject  ·  F5 Assets"
+                    "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · F5 Assets"
                 }
             } else if params.cursor_captured {
                 "WASD Move  ·  LMB Fire  ·  R Reload  ·  E Swap/Embark  ·  G Extract Core  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  F5 Assets"

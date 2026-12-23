@@ -1,6 +1,8 @@
 struct CockpitUniforms {
-    // x = hull_damage_ratio [0..1], y = time_sec, z = critical (0/1), w = viewport aspect
+    // x = armor_damage_ratio [0..1], y = time_sec, z = critical (0/1), w = viewport aspect
     params: vec4<f32>,
+    // x = optics_comms_degraded (0/1), y = shield_raised (0/1), z = graft_progress [0..1], w = reserved
+    extra: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -129,6 +131,35 @@ fn fs_cockpit(in: VsOut) -> @location(0) vec4<f32> {
     let warn_col = mix(vec3<f32>(0.88, 0.42, 0.10), vec3<f32>(0.92, 0.10, 0.08), critical);
     color = mix(color, warn_col, clamp(warn_strength * 1.4, 0.0, 0.85));
     alpha = max(alpha, clamp(warn_strength, 0.0, 0.72));
+
+    // 6. Optics/comms interference when Head socket is destroyed.
+    let comms_degraded = cockpit.extra.x;
+    if (comms_degraded > 0.5) {
+        let bar = floor(uv.y * 54.0);
+        let static_hit = step(0.84, hash21(vec2<f32>(bar, floor(time_sec * 24.0))));
+        let noise = hash21(vec2<f32>(uv.x * 210.0 + time_sec * 13.0, bar));
+        let band_alpha = static_hit * 0.28;
+        color = mix(color, vec3<f32>(0.95, 0.82, 0.55) * noise, band_alpha);
+        alpha = max(alpha, band_alpha);
+    }
+
+    // 7. Subtle left-rim steel-blue shimmer when off-hand shield is raised.
+    let shield_raised = cockpit.extra.y;
+    if (shield_raised > 0.5) {
+        let shield_rim = smoothstep(0.24, 0.0, uv.x) * (1.0 - abs(uv.y - 0.5) * 1.6);
+        let s_alpha = clamp(shield_rim, 0.0, 1.0) * 0.26;
+        color = mix(color, vec3<f32>(0.42, 0.78, 0.98), s_alpha);
+        alpha = max(alpha, s_alpha);
+    }
+
+    // 8. Lower-edge magnetic arc pulse during ~1.5s Field Grafting clamp.
+    let graft_p = clamp(cockpit.extra.z, 0.0, 1.0);
+    if (graft_p > 0.01) {
+        let arc_pulse = 0.5 + 0.5 * sin(time_sec * 22.0 + uv.x * 16.0);
+        let edge = smoothstep(0.76, 1.0, uv.y) * arc_pulse * 0.34;
+        color = mix(color, vec3<f32>(0.36, 0.88, 1.0), edge);
+        alpha = max(alpha, edge);
+    }
 
     return vec4<f32>(color, clamp(alpha, 0.0, 0.92));
 }

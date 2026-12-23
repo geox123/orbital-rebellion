@@ -166,6 +166,16 @@ def add_frame_spawn(name, location, model_tag, rotation_z=0.0):
     return frame
 
 
+def add_frame_weapon_pickup(name, location, weapon_tag):
+    pickup = bpy.data.objects.new(name, None)
+    pickup.empty_display_type = "PLAIN_AXES"
+    pickup.empty_display_size = 0.55
+    pickup.location = location
+    pickup["frame_weapon_pickup"] = weapon_tag
+    bpy.context.collection.objects.link(pickup)
+    return pickup
+
+
 def build_courtyard():
     clear_scene()
 
@@ -272,6 +282,9 @@ def build_courtyard():
     # Inert 7m Tactical Frame spawns framing the courtyard well at two-story scale.
     add_frame_spawn("FrameSpawn_Minuteman", (-5.5, -2.5, 0.0), "minuteman", 0.0)
     add_frame_spawn("FrameSpawn_RoyalDragoon", (5.5, 9.5, 0.0), "royal_dragoon", math.pi)
+
+    # Dropped heavy Frame weapon pickup on the west courtyard flank.
+    add_frame_weapon_pickup("FrameWeaponPickup_Autocannon", (-9.5, -4.5, 0.35), "crown_heavy_autocannon")
 
     # Corner autumn maple canopies outside/peeking above walls for warm Appalachian framing
     for idx, (tx, ty, tz, rad) in enumerate([

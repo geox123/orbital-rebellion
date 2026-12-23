@@ -2,6 +2,7 @@
 
 pub mod combat;
 pub mod frame;
+pub mod frame_combat;
 pub mod scene;
 pub mod sim;
 pub mod traversal;
@@ -12,12 +13,19 @@ pub use combat::{
     TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
 };
 pub use frame::{
-    CameraMode, ChassisPowerState, FrameCameraSnapshot, FrameEvent, FrameModelKind, FramePrototype,
-    FrameSnapshot, FrameTuning, LanternCoreId,
+    ArmRigGeometry, CameraMode, ChassisPowerState, FrameCameraSnapshot, FrameEvent,
+    FrameModelKind, FramePartKind, FramePrototype, FrameRigParts, FrameSnapshot, FrameTuning,
+    LanternCoreId, RigJointPivots,
+};
+pub use frame_combat::{
+    ActiveGraftSnapshot, ArmPoseSnapshot, ArmSide, DroppedFrameWeaponSnapshot, FrameCombatEvent,
+    FrameCombatSnapshot, FrameRigDimensions, FrameWeaponKind, FrameWeaponSpec, LimbSocket,
+    LimbState, SeveredLimbDebrisSnapshot, SocketSparkSmokeSnapshot, limb_local_bounds,
+    socket_local_offset, solve_two_bone_ik,
 };
 pub use scene::{
-    ColliderSpec, FrameSpawn, GrappleAnchor, GrappleAnchorKind, SceneCollider, SceneMesh,
-    SceneVertex, SectorScene, TargetDummySpawn, WeaponPickupSpawn,
+    ColliderSpec, FrameSpawn, FrameWeaponPickupSpawn, GrappleAnchor, GrappleAnchorKind,
+    SceneCollider, SceneMesh, SceneVertex, SectorScene, TargetDummySpawn, WeaponPickupSpawn,
 };
 pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
 pub use traversal::TraversalState;

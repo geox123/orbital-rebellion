@@ -398,7 +398,7 @@ fn append_tracer_ribbon(
 }
 
 /// Appends an oriented cel-shaded box with averaged corner outline normals for watertight ink hulls.
-fn append_oriented_box(
+pub(crate) fn append_oriented_box(
     verts: &mut Vec<SceneVertex>,
     indices: &mut Vec<u32>,
     center: Vec3,

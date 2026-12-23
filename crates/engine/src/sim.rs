@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use glam::{Quat, Vec3};
 use hecs::{Entity, World};
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -10,8 +12,14 @@ use crate::combat::{
     ray_aabb_toi,
 };
 use crate::frame::{
-    CameraMode, ChassisPowerState, FrameCameraSnapshot, FrameEvent, FrameSnapshot, FrameTuning,
-    LanternCoreId,
+    CameraMode, ChassisPowerState, FrameCameraSnapshot, FrameEvent, FrameModelKind, FramePartKind,
+    FrameSnapshot, FrameTuning, LanternCoreId,
+};
+use crate::frame_combat::{
+    ActiveGraftSnapshot, ArmPoseSnapshot, ArmSide, DroppedFrameWeaponSnapshot, FrameCombatEvent,
+    FrameCombatSnapshot, FrameRigDimensions, FrameWeaponKind, LimbSocket,
+    SeveredLimbDebrisSnapshot, SocketSparkSmokeSnapshot, limb_local_bounds, socket_local_offset,
+    solve_two_bone_ik,
 };
 use crate::traversal::{
     MantleMotion, TraversalState, find_best_grapple_anchor, has_headroom_to_stand, look_direction,
@@ -27,6 +35,7 @@ const SLIDE_COOLDOWN_SEC: f32 = 0.35;
 const WALL_RUN_MIN_CLEARANCE: f32 = 0.20;
 const GRAPPLE_MAX_DURATION_SEC: f32 = 2.2;
 const GROUP_ENVIRONMENT: Group = Group::GROUP_1;
+const GROUP_DEBRIS: Group = Group::GROUP_3;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PilotInput {
@@ -42,6 +51,9 @@ pub struct PilotInput {
     pub eject: bool,
     pub toggle_camera: bool,
     pub extract_core: bool,
+    pub shield_block: bool,
+    pub graft: bool,
+    pub jettison_arm: Option<ArmSide>,
     pub look_delta_x: f32,
     pub look_delta_y: f32,
 }
@@ -88,6 +100,7 @@ struct PilotComponent {
     weapon: WeaponState,
     recoil_pitch_offset: f32,
     fire_held_last_tick: bool,
+    graft_held_last_tick: bool,
     active_frame_id: Option<u32>,
     carried_core: Option<LanternCoreId>,
     camera_mode: CameraMode,
@@ -104,7 +117,15 @@ pub struct HeadlessSimulation {
     tracers: Vec<TracerSnapshot>,
     events: Vec<CombatEvent>,
     frames: Vec<FrameSnapshot>,
+    frame_combats: Vec<FrameCombatSnapshot>,
     frame_events: Vec<FrameEvent>,
+    frame_combat_events: Vec<FrameCombatEvent>,
+    dropped_frame_weapons: Vec<DroppedFrameWeaponSnapshot>,
+    severed_debris: Vec<SeveredLimbDebrisSnapshot>,
+    debris_bodies: HashMap<u32, RigidBodyHandle>,
+    socket_hazards: Vec<SocketSparkSmokeSnapshot>,
+    next_frame_weapon_id: u32,
+    next_debris_id: u32,
     weapons: WeaponCatalog,
     controller: KinematicCharacterController,
     frame_controller: KinematicCharacterController,
@@ -159,6 +180,7 @@ impl HeadlessSimulation {
             weapon: starting_weapon,
             recoil_pitch_offset: 0.0,
             fire_held_last_tick: false,
+            graft_held_last_tick: false,
             active_frame_id: None,
             carried_core: Some(LanternCoreId(1)),
             camera_mode: CameraMode::ThirdPersonChase,
@@ -206,7 +228,15 @@ impl HeadlessSimulation {
             tracers: Vec::new(),
             events: Vec::new(),
             frames: Vec::new(),
+            frame_combats: Vec::new(),
             frame_events: Vec::new(),
+            frame_combat_events: Vec::new(),
+            dropped_frame_weapons: Vec::new(),
+            severed_debris: Vec::new(),
+            debris_bodies: HashMap::new(),
+            socket_hazards: Vec::new(),
+            next_frame_weapon_id: 1,
+            next_debris_id: 1,
             weapons,
             controller,
             frame_controller,
@@ -298,6 +328,17 @@ impl HeadlessSimulation {
         self.frames.clone()
     }
 
+    pub fn frame_combat_snapshot(&self, frame_id: u32) -> Option<FrameCombatSnapshot> {
+        self.frame_combats
+            .iter()
+            .find(|c| c.frame_id == frame_id)
+            .copied()
+    }
+
+    pub fn frame_combat_snapshots(&self) -> Vec<FrameCombatSnapshot> {
+        self.frame_combats.clone()
+    }
+
     pub fn active_frame(&self) -> Option<FrameSnapshot> {
         let id = self
             .ecs
@@ -337,6 +378,63 @@ impl HeadlessSimulation {
         std::mem::take(&mut self.frame_events)
     }
 
+    pub fn drain_frame_combat_events(&mut self) -> Vec<FrameCombatEvent> {
+        std::mem::take(&mut self.frame_combat_events)
+    }
+
+    pub fn dropped_frame_weapons(&self) -> Vec<DroppedFrameWeaponSnapshot> {
+        self.dropped_frame_weapons.clone()
+    }
+
+    pub fn severed_debris(&self) -> Vec<SeveredLimbDebrisSnapshot> {
+        self.severed_debris.clone()
+    }
+
+    pub fn socket_hazards(&self) -> Vec<SocketSparkSmokeSnapshot> {
+        self.socket_hazards.clone()
+    }
+
+    fn nearby_dropped_frame_weapon_index(&self, frame_pos: Vec3) -> Option<usize> {
+        let max_range = self.frame_tuning.frame_pickup_range;
+        self.dropped_frame_weapons
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                let d = Vec3::new(w.position.x - frame_pos.x, 0.0, w.position.z - frame_pos.z)
+                    .length();
+                (d <= max_range).then_some((i, d))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    pub fn nearby_dropped_frame_weapon(&self) -> Option<DroppedFrameWeaponSnapshot> {
+        let frame = self.active_frame()?;
+        let idx = self.nearby_dropped_frame_weapon_index(frame.position)?;
+        Some(self.dropped_frame_weapons[idx])
+    }
+
+    fn nearby_salvageable_debris_index(&self, frame_pos: Vec3) -> Option<usize> {
+        let max_range = self.frame_tuning.field_graft_range;
+        self.severed_debris
+            .iter()
+            .enumerate()
+            .filter_map(|(i, d)| {
+                d.salvageable_arm?;
+                let dist = Vec3::new(d.position.x - frame_pos.x, 0.0, d.position.z - frame_pos.z)
+                    .length();
+                (dist <= max_range).then_some((i, dist))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    pub fn nearby_salvageable_debris(&self) -> Option<SeveredLimbDebrisSnapshot> {
+        let frame = self.active_frame()?;
+        let idx = self.nearby_salvageable_debris_index(frame.position)?;
+        Some(self.severed_debris[idx])
+    }
+
     pub fn set_pilot_has_core(&mut self, core: Option<LanternCoreId>) {
         let mut pilot = self
             .ecs
@@ -352,21 +450,379 @@ impl HeadlessSimulation {
             frame.yaw = yaw;
             frame.dash_remaining = 0.0;
         }
+        if let Some(combat) = self.frame_combats.iter_mut().find(|c| c.frame_id == frame_id) {
+            combat.position = pos;
+            combat.yaw = yaw;
+        }
     }
 
     pub fn damage_frame(&mut self, frame_id: u32, damage: f32) {
-        let crit_ratio = self.frame_tuning.critical_hull_ratio;
-        let Some(frame) = self.frames.iter_mut().find(|f| f.id == frame_id) else {
+        self.damage_frame_limb(frame_id, LimbSocket::Core, damage);
+    }
+
+    /// Applies hitscan/combat damage to a specific Tactical Frame socket, honoring off-hand shield
+    /// mitigation, pauldron damage absorption, limb severance penalties, debris spawning, and Core downing.
+    pub fn damage_frame_limb(&mut self, frame_id: u32, socket: LimbSocket, raw_damage: f32) {
+        let Some(frame_idx) = self.frames.iter().position(|f| f.id == frame_id) else {
             return;
         };
-        let damage = damage.max(0.0);
-        frame.hull = (frame.hull - damage).max(0.0);
-        sync_frame_hull_ratios(frame, crit_ratio);
-        self.frame_events.push(FrameEvent::HullDamaged {
+        let raw_damage = raw_damage.max(0.0);
+        if raw_damage <= 0.0 {
+            return;
+        }
+        let crit_ratio = self.frame_tuning.critical_hull_ratio;
+        let absorb = self.frame_tuning.pauldron_damage_absorption.clamp(0.0, 0.9);
+        let frame_kind = self.frames[frame_idx].kind;
+        let frame_pos = self.frames[frame_idx].position;
+        let tilt_rot = self.frame_combats[frame_idx].tilt_rotation();
+
+        if self.frame_combats[frame_idx].downed {
+            return;
+        }
+
+        // Raised off-hand shield halves frontal damage while LeftArm stays intact.
+        let mitigated_by_shield = self.frame_combats[frame_idx].shield_raised
+            && self.frame_combats[frame_idx].has_offhand_shield
+            && !self.frame_combats[frame_idx].limb(LimbSocket::LeftArm).severed;
+        let mut effective_damage = if mitigated_by_shield {
+            raw_damage * 0.5
+        } else {
+            raw_damage
+        };
+
+        // Hits to an arm divert a share to its matching Pauldron while the Pauldron remains intact.
+        let mut buffered_by_pauldron = false;
+        let mut pauldron_severed: Option<(LimbSocket, FrameModelKind)> = None;
+        let pauldron_socket = match socket {
+            LimbSocket::LeftArm => Some(LimbSocket::LeftPauldron),
+            LimbSocket::RightArm => Some(LimbSocket::RightPauldron),
+            _ => None,
+        };
+        if let Some(p_sock) = pauldron_socket {
+            let p_state = self.frame_combats[frame_idx].limb(p_sock);
+            if !p_state.severed && p_state.durability > 0.0 {
+                let absorbed = effective_damage * absorb;
+                effective_damage -= absorbed;
+                buffered_by_pauldron = true;
+                let p_mut = self.frame_combats[frame_idx].limb_mut(p_sock);
+                p_mut.durability = (p_mut.durability - absorbed).max(0.0);
+                let p_rem = p_mut.durability;
+                let p_origin = p_mut.origin_kind;
+                self.frame_combat_events.push(FrameCombatEvent::LimbDamaged {
+                    frame_id,
+                    socket: p_sock,
+                    damage: absorbed,
+                    remaining: p_rem,
+                    buffered_by_pauldron: false,
+                    mitigated_by_shield,
+                });
+                if p_rem <= 0.0 {
+                    p_mut.severed = true;
+                    pauldron_severed = Some((p_sock, p_origin));
+                }
+            }
+        }
+        if let Some((p_sock, p_origin)) = pauldron_severed {
+            self.sever_socket_visuals(
+                frame_id,
+                frame_kind,
+                frame_pos,
+                tilt_rot,
+                p_sock,
+                p_origin,
+                None,
+                0.0,
+                0.0,
+                None,
+                false,
+            );
+        }
+
+        // Apply remaining damage to the targeted socket.
+        let limb_before = self.frame_combats[frame_idx].limb(socket);
+        if limb_before.severed {
+            return;
+        }
+        let origin_kind = limb_before.origin_kind;
+        let max_armor = limb_before.max_durability;
+        let limb_mut = self.frame_combats[frame_idx].limb_mut(socket);
+        limb_mut.durability = (limb_mut.durability - effective_damage).max(0.0);
+        let remaining = limb_mut.durability;
+        self.frame_combat_events.push(FrameCombatEvent::LimbDamaged {
             frame_id,
-            damage,
-            remaining_hull: frame.hull,
-            critical: frame.critical_eject_warning,
+            socket,
+            damage: effective_damage,
+            remaining,
+            buffered_by_pauldron,
+            mitigated_by_shield,
+        });
+
+        if socket == LimbSocket::Core {
+            let was_critical = self.frames[frame_idx].critical_eject_warning;
+            self.frames[frame_idx].hull = remaining;
+            sync_frame_hull_ratios(&mut self.frames[frame_idx], crit_ratio);
+            let now_critical = self.frames[frame_idx].critical_eject_warning;
+            self.frame_events.push(FrameEvent::HullDamaged {
+                frame_id,
+                damage: effective_damage,
+                remaining_hull: remaining,
+                critical: now_critical,
+            });
+            if now_critical && !was_critical {
+                self.frame_combat_events
+                    .push(FrameCombatEvent::CoreCritical { frame_id });
+            }
+            if remaining <= 0.0 {
+                self.down_frame(frame_idx);
+            }
+            return;
+        }
+
+        if remaining > 0.0 {
+            return;
+        }
+
+        // Socket hit 0 durability: sever and apply real combat penalties.
+        self.frame_combats[frame_idx].limb_mut(socket).severed = true;
+        match socket {
+            LimbSocket::Head => {
+                self.frame_combats[frame_idx].optics_comms_degraded = true;
+                self.frame_combat_events
+                    .push(FrameCombatEvent::OpticsCommsDegraded { frame_id });
+                self.sever_socket_visuals(
+                    frame_id, frame_kind, frame_pos, tilt_rot, socket, origin_kind, None, 0.0,
+                    max_armor, None, false,
+                );
+            }
+            LimbSocket::LeftArm => {
+                let had_shield = self.frame_combats[frame_idx].has_offhand_shield;
+                self.frame_combats[frame_idx].has_offhand_shield = false;
+                self.frame_combats[frame_idx].shield_raised = false;
+                if had_shield {
+                    self.frame_combat_events
+                        .push(FrameCombatEvent::OffhandShieldLost { frame_id });
+                }
+                self.sever_socket_visuals(
+                    frame_id,
+                    frame_kind,
+                    frame_pos,
+                    tilt_rot,
+                    socket,
+                    origin_kind,
+                    Some(ArmSide::Left),
+                    0.0,
+                    max_armor,
+                    None,
+                    had_shield,
+                );
+            }
+            LimbSocket::RightArm => {
+                let dropped_wpn = self.frame_combats[frame_idx].primary_weapon.take();
+                if let Some(weapon) = dropped_wpn {
+                    let drop_pos = frame_pos
+                        + tilt_rot * socket_local_offset(frame_kind, LimbSocket::RightArm)
+                        + Vec3::new(1.1, -3.8, -0.4);
+                    self.spawn_dropped_frame_weapon(weapon, drop_pos.max(Vec3::new(f32::NEG_INFINITY, 0.30, f32::NEG_INFINITY)));
+                    self.frame_combat_events
+                        .push(FrameCombatEvent::PrimaryWeaponDropped { frame_id, weapon });
+                }
+                self.sever_socket_visuals(
+                    frame_id,
+                    frame_kind,
+                    frame_pos,
+                    tilt_rot,
+                    socket,
+                    origin_kind,
+                    Some(ArmSide::Right),
+                    0.0,
+                    max_armor,
+                    None,
+                    false,
+                );
+            }
+            LimbSocket::LeftPauldron | LimbSocket::RightPauldron => {
+                self.sever_socket_visuals(
+                    frame_id, frame_kind, frame_pos, tilt_rot, socket, origin_kind, None, 0.0,
+                    max_armor, None, false,
+                );
+            }
+            LimbSocket::Core => {}
+        }
+    }
+
+    fn down_frame(&mut self, frame_idx: usize) {
+        let frame_id = self.frames[frame_idx].id;
+        let frame_kind = self.frames[frame_idx].kind;
+        let frame_pos = self.frames[frame_idx].position;
+        let frame_yaw = self.frames[frame_idx].yaw;
+        let tilt_rot = self.frame_combats[frame_idx].tilt_rotation();
+
+        self.frame_combats[frame_idx].downed = true;
+        self.frame_combats[frame_idx].shield_raised = false;
+        self.frames[frame_idx].occupied_by_pilot = false;
+        self.frame_combat_events
+            .push(FrameCombatEvent::FrameDowned { frame_id });
+
+        // Auto-eject Pilot if still seated inside the downed Chassis.
+        let mut pilot = *self
+            .ecs
+            .get::<&PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists");
+        if pilot.active_frame_id == Some(frame_id) {
+            let (forward, _) = yaw_basis(frame_yaw);
+            pilot.active_frame_id = None;
+            pilot.feet_pos = frame_pos + Vec3::Y * 5.8 - forward * 0.8;
+            let launch_velocity = Vec3::Y * self.frame_tuning.eject_up_velocity
+                - forward * self.frame_tuning.eject_back_velocity;
+            pilot.velocity = launch_velocity;
+            pilot.grounded = false;
+            pilot.double_jump_available = true;
+            pilot.traversal = TraversalState::Airborne;
+            *self
+                .ecs
+                .get::<&mut PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists") = pilot;
+            self.frame_events.push(FrameEvent::PilotEjected {
+                frame_id,
+                launch_velocity,
+            });
+        }
+
+        // Shed any surviving arms as salvageable debris carrying their remaining armor and mounted gear.
+        let primary_wpn = self.frame_combats[frame_idx].primary_weapon.take();
+        let has_shield = self.frame_combats[frame_idx].has_offhand_shield;
+        self.frame_combats[frame_idx].has_offhand_shield = false;
+
+        for (side, wpn, shield) in [
+            (ArmSide::Left, None, has_shield),
+            (ArmSide::Right, primary_wpn, false),
+        ] {
+            let sock = side.socket();
+            let arm_state = self.frame_combats[frame_idx].limb(sock);
+            if arm_state.severed {
+                continue;
+            }
+            self.frame_combats[frame_idx].limb_mut(sock).severed = true;
+            self.sever_socket_visuals(
+                frame_id,
+                frame_kind,
+                frame_pos,
+                tilt_rot,
+                sock,
+                arm_state.origin_kind,
+                Some(side),
+                arm_state.durability,
+                arm_state.max_durability,
+                wpn,
+                shield,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sever_socket_visuals(
+        &mut self,
+        frame_id: u32,
+        frame_kind: FrameModelKind,
+        frame_pos: Vec3,
+        tilt_rot: Quat,
+        socket: LimbSocket,
+        origin_kind: FrameModelKind,
+        salvageable_arm: Option<ArmSide>,
+        remaining_armor: f32,
+        max_armor: f32,
+        mounted_weapon: Option<FrameWeaponKind>,
+        mounted_shield: bool,
+    ) {
+        self.frame_combat_events.push(FrameCombatEvent::LimbSevered {
+            frame_id,
+            socket,
+            origin_kind,
+        });
+        let local_off = socket_local_offset(frame_kind, socket);
+        let world_pos = frame_pos + tilt_rot * local_off;
+
+        // Avoid duplicate hazard emitters on the same socket.
+        if !self
+            .socket_hazards
+            .iter()
+            .any(|h| h.frame_id == frame_id && h.socket == socket)
+        {
+            self.socket_hazards.push(SocketSparkSmokeSnapshot {
+                frame_id,
+                socket,
+                local_offset: local_off,
+                world_pos,
+                age: 0.0,
+            });
+        }
+
+        let (part, half_ext, side_sign) = match socket {
+            LimbSocket::Head => (FramePartKind::Head, Vec3::new(0.42, 0.48, 0.42), 0.2),
+            LimbSocket::LeftPauldron => (FramePartKind::LeftPauldron, Vec3::new(0.45, 0.35, 0.50), -1.0),
+            LimbSocket::RightPauldron => (FramePartKind::RightPauldron, Vec3::new(0.45, 0.35, 0.50), 1.0),
+            LimbSocket::LeftArm => (FramePartKind::LeftUpperArm, Vec3::new(0.85, 0.38, 0.38), -1.0),
+            LimbSocket::RightArm => (FramePartKind::RightUpperArm, Vec3::new(0.85, 0.38, 0.38), 1.0),
+            LimbSocket::Core => return,
+        };
+
+        let out_dir = tilt_rot * Vec3::new(side_sign, 0.85, -0.35).normalize();
+        let lin_vel = out_dir * 4.2 + Vec3::Y * 1.4;
+        let ang_vel = Vec3::new(4.8 * side_sign, 3.6, -5.2 * side_sign);
+        let spawn_pos = world_pos + tilt_rot * Vec3::new(side_sign * 0.45, 0.15, 0.0);
+
+        let rb = RigidBodyBuilder::dynamic()
+            .pose(Pose::from_parts(
+                Vector::new(spawn_pos.x, spawn_pos.y, spawn_pos.z),
+                Rotation::from_xyzw(tilt_rot.x, tilt_rot.y, tilt_rot.z, tilt_rot.w),
+            ))
+            .linvel(Vector::new(lin_vel.x, lin_vel.y, lin_vel.z))
+            .angvel(Vector::new(ang_vel.x, ang_vel.y, ang_vel.z))
+            .linear_damping(0.45)
+            .angular_damping(0.35)
+            .build();
+        let rb_handle = self.physics.bodies.insert(rb);
+        let collider = ColliderBuilder::cuboid(half_ext.x, half_ext.y, half_ext.z)
+            .restitution(0.28)
+            .friction(0.75)
+            .collision_groups(InteractionGroups::new(
+                GROUP_DEBRIS,
+                GROUP_ENVIRONMENT,
+                InteractionTestMode::And,
+            ))
+            .build();
+        self.physics
+            .colliders
+            .insert_with_parent(collider, rb_handle, &mut self.physics.bodies);
+
+        let id = self.next_debris_id;
+        self.next_debris_id += 1;
+        self.debris_bodies.insert(id, rb_handle);
+        self.severed_debris.push(SeveredLimbDebrisSnapshot {
+            id,
+            source_frame_id: frame_id,
+            origin_kind,
+            part,
+            socket,
+            position: spawn_pos,
+            rotation: tilt_rot,
+            linear_velocity: lin_vel,
+            angular_velocity: ang_vel,
+            salvageable_arm,
+            remaining_armor,
+            max_armor: max_armor.max(1.0),
+            mounted_weapon,
+            mounted_shield,
+        });
+    }
+
+    fn spawn_dropped_frame_weapon(&mut self, kind: FrameWeaponKind, position: Vec3) {
+        let id = self.next_frame_weapon_id;
+        self.next_frame_weapon_id += 1;
+        self.dropped_frame_weapons.push(DroppedFrameWeaponSnapshot {
+            id,
+            kind,
+            position,
         });
     }
 
@@ -380,7 +836,14 @@ impl HeadlessSimulation {
         mode: CameraMode,
     ) -> Option<FrameCameraSnapshot> {
         let frame = self.frames.iter().find(|f| f.id == frame_id)?;
-        self.compute_frame_camera_at(frame.position, yaw, pitch, mode)
+        let mut cam = self.compute_frame_camera_at(frame.position, yaw, pitch, mode)?;
+        if let Some(combat) = self.frame_combats.iter().find(|c| c.frame_id == frame_id)
+            && !combat.limb(LimbSocket::RightArm).severed
+        {
+            cam.weapon_muzzle = combat.right_arm_pose.wrist;
+            cam.weapon_aim_dir = (cam.aim_point - cam.weapon_muzzle).normalize_or(cam.look_dir);
+        }
+        Some(cam)
     }
 
     /// Computes the Frame camera using an explicit (e.g., render-interpolated) Frame base position.
@@ -517,6 +980,36 @@ impl HeadlessSimulation {
                 occupied_by_pilot: false,
             })
             .collect();
+        self.frame_combats = self
+            .frames
+            .iter()
+            .map(|f| FrameCombatSnapshot::new(f.id, f.kind, f.position, f.yaw, &self.frame_tuning))
+            .collect();
+        for (_id, handle) in self.debris_bodies.drain() {
+            self.physics.bodies.remove(
+                handle,
+                &mut self.physics.islands,
+                &mut self.physics.colliders,
+                &mut self.physics.impulse_joints,
+                &mut self.physics.multibody_joints,
+                &mut self.physics.soft_bodies,
+                true,
+            );
+        }
+        self.severed_debris.clear();
+        self.socket_hazards.clear();
+        self.dropped_frame_weapons = scene
+            .frame_weapon_pickups
+            .iter()
+            .enumerate()
+            .map(|(i, p)| DroppedFrameWeaponSnapshot {
+                id: i as u32 + 1,
+                kind: p.kind,
+                position: p.position,
+            })
+            .collect();
+        self.next_frame_weapon_id = self.dropped_frame_weapons.len() as u32 + 1;
+        self.next_debris_id = 1;
         self.tracers.clear();
     }
 
@@ -1113,6 +1606,9 @@ impl HeadlessSimulation {
     }
 
     fn try_boot_or_embark_frame(&mut self, pilot: &mut PilotComponent, frame_idx: usize) -> bool {
+        if self.frame_combats[frame_idx].downed {
+            return false;
+        }
         let frame = &mut self.frames[frame_idx];
         match frame.power {
             ChassisPowerState::Inert => {
@@ -1161,6 +1657,7 @@ impl HeadlessSimulation {
         dt: f32,
     ) {
         self.step_fx_timers(dt);
+        self.step_debris_and_hazards(dt);
         pilot.weapon.fire_cooldown = (pilot.weapon.fire_cooldown - dt).max(0.0);
         pilot.weapon.recoil_kick *= (-18.0 * dt).exp();
         pilot.recoil_pitch_offset *= (-10.0 * dt).exp();
@@ -1258,27 +1755,84 @@ impl HeadlessSimulation {
         }
 
         self.frames[frame_idx] = frame;
+        self.frame_combats[frame_idx].position = frame.position;
+        self.frame_combats[frame_idx].yaw = frame.yaw;
+        self.frame_combats[frame_idx].shield_raised = input.shield_block
+            && self.frame_combats[frame_idx].has_offhand_shield
+            && !self.frame_combats[frame_idx].limb(LimbSocket::LeftArm).severed;
+
+        // Solve ground tilt and analytic two-bone IK toward the crosshair convergence point.
+        let aim_point = self
+            .compute_frame_camera_at(frame.position, pilot.yaw, pilot.pitch, pilot.camera_mode)
+            .map(|c| c.aim_point)
+            .unwrap_or_else(|| {
+                frame.position + Vec3::Y * 5.0 + look_direction(pilot.yaw, pilot.pitch) * 60.0
+            });
+        self.step_frame_ik(frame_idx, aim_point, dt);
+
         pilot.feet_pos = frame.position + Vec3::Y * 3.8;
         pilot.velocity = frame.velocity;
         pilot.grounded = frame.grounded;
         pilot.roll = 0.0;
         pilot.sprinting = frame.dash_remaining > 0.0;
 
-        if input.fire && !pilot.fire_held_last_tick && pilot.weapon.fire_cooldown <= 0.0 {
-            let spec = self.weapons.spec(WeaponKind::PilotRailMusket).clone();
-            pilot.weapon.fire_cooldown = spec.fire_interval;
-            if let Some(cam) =
-                self.compute_frame_camera(frame_id, pilot.yaw, pilot.pitch, pilot.camera_mode)
-            {
-                let (dist, hit_idx) = self.raycast_world_and_dummies(
-                    cam.weapon_muzzle,
-                    cam.weapon_aim_dir,
-                    spec.max_range,
-                );
-                let hit_target = self.apply_dummy_hit(hit_idx, spec.damage);
-                let end = cam.weapon_muzzle + cam.weapon_aim_dir * dist;
+        // Healthy Frame arms pick up dropped handheld weapons directly without replacing the limb.
+        if input.interact
+            && !self.frame_combats[frame_idx].limb(LimbSocket::RightArm).severed
+            && let Some(wpn_idx) = self.nearby_dropped_frame_weapon_index(frame.position)
+        {
+            let picked = self.dropped_frame_weapons.remove(wpn_idx);
+            let dropped = self.frame_combats[frame_idx]
+                .primary_weapon
+                .replace(picked.kind);
+            if let Some(prev) = dropped {
+                self.spawn_dropped_frame_weapon(prev, picked.position);
+            }
+            self.frame_combat_events
+                .push(FrameCombatEvent::FrameWeaponPickedUp {
+                    frame_id,
+                    picked_up: picked.kind,
+                    dropped,
+                });
+        }
+
+        // Manual jettison of an intact arm is blocked.
+        if let Some(side) = input.jettison_arm
+            && !self.frame_combats[frame_idx].limb(side.socket()).severed
+        {
+            self.frame_combat_events
+                .push(FrameCombatEvent::ArmJettisonBlocked { frame_id, side });
+        }
+
+        // Field Grafting: ~1.5s magnetic clamp strictly onto a damaged or destroyed shoulder socket.
+        self.step_field_graft(frame_idx, frame.position, input.graft, pilot.graft_held_last_tick, dt);
+        pilot.graft_held_last_tick = input.graft;
+
+        let right_severed = self.frame_combats[frame_idx].limb(LimbSocket::RightArm).severed;
+        let primary_wpn = self.frame_combats[frame_idx].primary_weapon;
+        let fire_spec = primary_wpn.map(FrameWeaponKind::spec);
+        let trigger_ok = match fire_spec {
+            Some(spec) if spec.automatic => input.fire,
+            Some(_) => input.fire && !pilot.fire_held_last_tick,
+            None => input.fire && !pilot.fire_held_last_tick,
+        };
+        if trigger_ok && pilot.weapon.fire_cooldown <= 0.0 {
+            if right_severed || fire_spec.is_none() {
+                self.frame_combat_events
+                    .push(FrameCombatEvent::PrimaryWeaponOffline { frame_id });
+            } else if let Some(spec) = fire_spec {
+                pilot.weapon.fire_cooldown = spec.fire_interval;
+                let muzzle = self.frame_combats[frame_idx].right_arm_pose.wrist;
+                let aim_dir = self
+                    .compute_frame_camera(frame_id, pilot.yaw, pilot.pitch, pilot.camera_mode)
+                    .map(|c| c.weapon_aim_dir)
+                    .unwrap_or(self.frame_combats[frame_idx].right_arm_pose.aim_dir);
+                let (dist, hit) =
+                    self.raycast_combat_targets(muzzle, aim_dir, spec.max_range, Some(frame_id));
+                let hit_target = self.apply_combat_hit(hit, spec.damage);
+                let end = muzzle + aim_dir * dist;
                 self.tracers.push(TracerSnapshot {
-                    start: cam.weapon_muzzle,
+                    start: muzzle,
                     end,
                     age: 0.0,
                     lifetime: TRACER_LIFETIME_SEC,
@@ -1287,7 +1841,7 @@ impl HeadlessSimulation {
                 });
                 self.events.push(CombatEvent::WeaponFired {
                     weapon: WeaponKind::PilotRailMusket,
-                    origin: cam.weapon_muzzle,
+                    origin: muzzle,
                     end,
                     hit_target,
                 });
@@ -1323,7 +1877,238 @@ impl HeadlessSimulation {
                 frame.velocity.y = 0.0;
             }
             self.frames[i] = frame;
+            self.frame_combats[i].position = frame.position;
+            self.frame_combats[i].yaw = frame.yaw;
         }
+    }
+
+    fn step_frame_ik(&mut self, frame_idx: usize, aim_point: Vec3, dt: f32) {
+        let frame = self.frames[frame_idx];
+        let ft = self.frame_tuning.clone();
+        let dispatcher = DefaultQueryDispatcher;
+        let queries = self.environment_query_pipeline(&dispatcher);
+        let sampled_n =
+            sample_ground_normal(&queries, frame.position, ft.capsule_radius).unwrap_or(Vec3::Y);
+
+        let combat = &mut self.frame_combats[frame_idx];
+        let ground_alpha = 1.0 - (-10.0 * dt).exp();
+        combat.ground_normal = combat
+            .ground_normal
+            .lerp(sampled_n, ground_alpha)
+            .normalize_or(Vec3::Y);
+
+        let tilt_rot = combat.tilt_rotation();
+        let dims = FrameRigDimensions::for_kind(combat.kind);
+        let (forward, right) = yaw_basis(combat.yaw);
+        let up = combat.ground_normal;
+
+        // Right (aiming) arm two-bone IK tracking crosshair convergence point.
+        let r_shoulder = combat.position + tilt_rot * dims.right_shoulder;
+        let desired_aim = (aim_point - r_shoulder).normalize_or(forward);
+        let track_alpha = 1.0 - (-ft.ik_track_rate * dt).exp();
+        combat.smoothed_aim_dir = combat
+            .smoothed_aim_dir
+            .lerp(desired_aim, track_alpha)
+            .normalize_or(desired_aim);
+        let r_l1 = dims.upper_arm_len(ArmSide::Right);
+        let r_l2 = dims.forearm_len(ArmSide::Right);
+        let r_reach = ((r_l1 + r_l2) * 0.92).min((aim_point - r_shoulder).length().max(0.6));
+        let r_target = r_shoulder + combat.smoothed_aim_dir * r_reach;
+        let r_pole = (right * 0.35 - up * 0.85).normalize_or(Vec3::NEG_Y);
+        let (r_elbow, r_wrist) = solve_two_bone_ik(r_shoulder, r_target, r_pole, r_l1, r_l2);
+        combat.right_arm_pose = ArmPoseSnapshot {
+            shoulder: r_shoulder,
+            elbow: r_elbow,
+            wrist: r_wrist,
+            aim_dir: combat.smoothed_aim_dir,
+        };
+
+        // Left (off-hand / shield) arm ready pose.
+        let l_shoulder = combat.position + tilt_rot * dims.left_shoulder;
+        let l_l1 = dims.upper_arm_len(ArmSide::Left);
+        let l_l2 = dims.forearm_len(ArmSide::Left);
+        let l_target = if combat.shield_raised && combat.has_offhand_shield {
+            l_shoulder + forward * ((l_l1 + l_l2) * 0.65) + right * 0.55 + up * 0.15
+        } else {
+            l_shoulder + forward * ((l_l1 + l_l2) * 0.62) - right * 0.18 - up * 0.32
+        };
+        let l_pole = (-right * 0.55 - up * 0.80).normalize_or(Vec3::NEG_Y);
+        let (l_elbow, l_wrist) = solve_two_bone_ik(l_shoulder, l_target, l_pole, l_l1, l_l2);
+        combat.left_arm_pose = ArmPoseSnapshot {
+            shoulder: l_shoulder,
+            elbow: l_elbow,
+            wrist: l_wrist,
+            aim_dir: forward,
+        };
+    }
+
+    fn step_field_graft(
+        &mut self,
+        frame_idx: usize,
+        frame_pos: Vec3,
+        graft_held: bool,
+        graft_held_last_tick: bool,
+        dt: f32,
+    ) {
+        let frame_id = self.frames[frame_idx].id;
+        if !graft_held {
+            self.frame_combats[frame_idx].active_graft = None;
+            return;
+        }
+        let max_range = self.frame_tuning.field_graft_range;
+        let duration = self.frame_tuning.field_graft_duration;
+
+        if let Some(mut active) = self.frame_combats[frame_idx].active_graft {
+            let debris_pos = self
+                .severed_debris
+                .iter()
+                .find(|d| d.id == active.debris_id)
+                .map(|d| d.position);
+            let still_in_range = debris_pos.is_some_and(|p| {
+                Vec3::new(p.x - frame_pos.x, 0.0, p.z - frame_pos.z).length() <= max_range + 0.8
+            });
+            if !still_in_range {
+                self.frame_combats[frame_idx].active_graft = None;
+                return;
+            }
+            active.elapsed += dt;
+            if active.elapsed >= active.duration {
+                self.complete_field_graft(frame_idx, active);
+            } else {
+                self.frame_combats[frame_idx].active_graft = Some(active);
+            }
+            return;
+        }
+
+        // Prefer the nearest salvageable arm debris whose socket is damaged or severed.
+        let mut best_damaged: Option<(usize, f32)> = None;
+        let mut best_any: Option<(usize, f32)> = None;
+        for (i, d) in self.severed_debris.iter().enumerate() {
+            let Some(side) = d.salvageable_arm else {
+                continue;
+            };
+            let dist = Vec3::new(d.position.x - frame_pos.x, 0.0, d.position.z - frame_pos.z)
+                .length();
+            if dist > max_range {
+                continue;
+            }
+            if best_any.is_none_or(|(_, bd)| dist < bd) {
+                best_any = Some((i, dist));
+            }
+            if self.frame_combats[frame_idx]
+                .limb(side.socket())
+                .is_damaged_or_severed()
+                && best_damaged.is_none_or(|(_, bd)| dist < bd)
+            {
+                best_damaged = Some((i, dist));
+            }
+        }
+
+        let Some((debris_idx, _)) = best_damaged.or(best_any) else {
+            return;
+        };
+        let debris = self.severed_debris[debris_idx];
+        let Some(side) = debris.salvageable_arm else {
+            return;
+        };
+        if self.frame_combats[frame_idx].limb(side.socket()).is_intact_full() {
+            if !graft_held_last_tick {
+                self.frame_combat_events
+                    .push(FrameCombatEvent::FieldGraftBlockedIntactArm { frame_id, side });
+            }
+            return;
+        }
+
+        self.frame_combats[frame_idx].active_graft = Some(ActiveGraftSnapshot {
+            debris_id: debris.id,
+            side,
+            elapsed: dt,
+            duration,
+            origin_kind: debris.origin_kind,
+        });
+        self.frame_combat_events
+            .push(FrameCombatEvent::FieldGraftStarted {
+                frame_id,
+                debris_id: debris.id,
+                side,
+            });
+    }
+
+    fn complete_field_graft(&mut self, frame_idx: usize, active: ActiveGraftSnapshot) {
+        let frame_id = self.frames[frame_idx].id;
+        let frame_pos = self.frames[frame_idx].position;
+        self.frame_combats[frame_idx].active_graft = None;
+
+        let Some(pos) = self
+            .severed_debris
+            .iter()
+            .position(|d| d.id == active.debris_id)
+        else {
+            return;
+        };
+        let debris = self.severed_debris.remove(pos);
+        if let Some(handle) = self.debris_bodies.remove(&debris.id) {
+            self.physics.bodies.remove(
+                handle,
+                &mut self.physics.islands,
+                &mut self.physics.colliders,
+                &mut self.physics.impulse_joints,
+                &mut self.physics.multibody_joints,
+                &mut self.physics.soft_bodies,
+                true,
+            );
+        }
+
+        let target_socket = active.side.socket();
+        let restored_armor = debris.remaining_armor.clamp(1.0, debris.max_armor.max(1.0));
+        {
+            let combat = &mut self.frame_combats[frame_idx];
+            let limb = combat.limb_mut(target_socket);
+            limb.severed = false;
+            limb.origin_kind = debris.origin_kind;
+            limb.max_durability = debris.max_armor.max(1.0);
+            limb.durability = restored_armor;
+        }
+
+        let (adopted_weapon, adopted_shield) = match active.side {
+            ArmSide::Right => {
+                if let Some(new_wpn) = debris.mounted_weapon {
+                    if let Some(prev_wpn) = self.frame_combats[frame_idx]
+                        .primary_weapon
+                        .replace(new_wpn)
+                        && prev_wpn != new_wpn
+                    {
+                        self.spawn_dropped_frame_weapon(
+                            prev_wpn,
+                            frame_pos + Vec3::new(1.4, 0.35, 0.0),
+                        );
+                    }
+                    (Some(new_wpn), false)
+                } else {
+                    (self.frame_combats[frame_idx].primary_weapon, false)
+                }
+            }
+            ArmSide::Left => {
+                self.frame_combats[frame_idx].has_offhand_shield = debris.mounted_shield;
+                if !debris.mounted_shield {
+                    self.frame_combats[frame_idx].shield_raised = false;
+                }
+                (None, debris.mounted_shield)
+            }
+        };
+
+        self.socket_hazards
+            .retain(|h| !(h.frame_id == frame_id && h.socket == target_socket));
+
+        self.frame_combat_events
+            .push(FrameCombatEvent::FieldGraftCompleted {
+                frame_id,
+                side: active.side,
+                origin_kind: debris.origin_kind,
+                restored_armor,
+                weapon: adopted_weapon,
+                shield: adopted_shield,
+            });
     }
 
     fn step_fx_timers(&mut self, dt: f32) {
@@ -1336,6 +2121,86 @@ impl HeadlessSimulation {
             if dummy.destroyed {
                 dummy.destroyed_age += dt;
             }
+        }
+    }
+
+    fn step_debris_and_hazards(&mut self, dt: f32) {
+        if !self.debris_bodies.is_empty() {
+            self.physics.integration_parameters.dt = dt;
+            self.physics.step();
+            for debris in &mut self.severed_debris {
+                if let Some(&handle) = self.debris_bodies.get(&debris.id)
+                    && let Some(rb) = self.physics.bodies.get(handle)
+                {
+                    let t = rb.translation();
+                    let r = rb.rotation();
+                    let lv = rb.linvel();
+                    let av = rb.angvel();
+                    debris.position = Vec3::new(t.x, t.y, t.z);
+                    debris.rotation = Quat::from_xyzw(r.x, r.y, r.z, r.w).normalize();
+                    debris.linear_velocity = Vec3::new(lv.x, lv.y, lv.z);
+                    debris.angular_velocity = Vec3::new(av.x, av.y, av.z);
+                }
+            }
+        }
+        for hazard in &mut self.socket_hazards {
+            hazard.age += dt;
+            if let Some(combat) = self
+                .frame_combats
+                .iter()
+                .find(|c| c.frame_id == hazard.frame_id)
+            {
+                hazard.world_pos = combat.position + combat.tilt_rotation() * hazard.local_offset;
+            }
+        }
+    }
+
+    fn raycast_combat_targets(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_range: f32,
+        exclude_frame_id: Option<u32>,
+    ) -> (f32, Option<CombatHitTarget>) {
+        let (world_or_dummy_dist, dummy_idx) =
+            self.raycast_world_and_dummies(origin, dir, max_range);
+        let mut best_dist = world_or_dummy_dist;
+        let mut best_hit = dummy_idx.map(CombatHitTarget::Dummy);
+
+        // Also test per-limb local OBBs on all non-downed Tactical Frames except the shooter.
+        for combat in &self.frame_combats {
+            if combat.downed || exclude_frame_id == Some(combat.frame_id) {
+                continue;
+            }
+            let inv_rot = combat.tilt_rotation().inverse();
+            let local_o = inv_rot * (origin - combat.position);
+            let local_d = (inv_rot * dir).normalize_or(Vec3::NEG_Z);
+            for socket in LimbSocket::ALL {
+                if combat.limb(socket).severed {
+                    continue;
+                }
+                let (center, half) = limb_local_bounds(combat.kind, socket);
+                if let Some(toi) = ray_aabb_toi(local_o, local_d, center - half, center + half, best_dist)
+                {
+                    best_dist = toi;
+                    best_hit = Some(CombatHitTarget::FrameLimb {
+                        frame_id: combat.frame_id,
+                        socket,
+                    });
+                }
+            }
+        }
+        (best_dist, best_hit)
+    }
+
+    fn apply_combat_hit(&mut self, hit: Option<CombatHitTarget>, damage: f32) -> bool {
+        match hit {
+            Some(CombatHitTarget::Dummy(idx)) => self.apply_dummy_hit(Some(idx), damage),
+            Some(CombatHitTarget::FrameLimb { frame_id, socket }) => {
+                self.damage_frame_limb(frame_id, socket, damage);
+                true
+            }
+            None => false,
         }
     }
 
@@ -1408,6 +2273,7 @@ impl HeadlessSimulation {
 
     fn step_weapon(&mut self, pilot: &mut PilotComponent, input: PilotInput, dt: f32) {
         self.step_fx_timers(dt);
+        self.step_debris_and_hazards(dt);
 
         pilot.weapon.fire_cooldown = (pilot.weapon.fire_cooldown - dt).max(0.0);
         pilot.weapon.recoil_kick *= (-18.0 * dt).exp();
@@ -1502,8 +2368,8 @@ impl HeadlessSimulation {
             let up = right.cross(dir).normalize_or(Vec3::Y);
             let muzzle = eye + dir * 0.60 + right * 0.20 + up * -0.15;
 
-            let (dist, hit_idx) = self.raycast_world_and_dummies(eye, dir, spec.max_range);
-            let hit_target = self.apply_dummy_hit(hit_idx, spec.damage);
+            let (dist, hit) = self.raycast_combat_targets(eye, dir, spec.max_range, None);
+            let hit_target = self.apply_combat_hit(hit, spec.damage);
 
             let end = eye + dir * dist;
             self.tracers.push(TracerSnapshot {
@@ -1602,4 +2468,10 @@ fn sync_frame_hull_ratios(frame: &mut FrameSnapshot, critical_hull_ratio: f32) {
     let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
     frame.hull_damage_ratio = (1.0 - ratio).clamp(0.0, 1.0);
     frame.critical_eject_warning = frame.hull <= frame.max_hull * critical_hull_ratio;
+}
+
+#[derive(Clone, Copy)]
+enum CombatHitTarget {
+    Dummy(usize),
+    FrameLimb { frame_id: u32, socket: LimbSocket },
 }

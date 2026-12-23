@@ -8,6 +8,7 @@ use serde_json::Value;
 use crate::EngineError;
 use crate::combat::WeaponKind;
 use crate::frame::FrameModelKind;
+use crate::frame_combat::FrameWeaponKind;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -85,12 +86,20 @@ pub struct FrameSpawn {
 }
 
 #[derive(Clone, Debug)]
+pub struct FrameWeaponPickupSpawn {
+    pub name: String,
+    pub kind: FrameWeaponKind,
+    pub position: Vec3,
+}
+
+#[derive(Clone, Debug)]
 pub struct SectorScene {
     pub meshes: Vec<SceneMesh>,
     pub colliders: Vec<SceneCollider>,
     pub grapple_anchors: Vec<GrappleAnchor>,
     pub target_dummies: Vec<TargetDummySpawn>,
     pub weapon_pickups: Vec<WeaponPickupSpawn>,
+    pub frame_weapon_pickups: Vec<FrameWeaponPickupSpawn>,
     pub frame_spawns: Vec<FrameSpawn>,
     pub pilot_spawn: Vec3,
     pub pilot_spawn_yaw: f32,
@@ -109,6 +118,7 @@ impl SectorScene {
             grapple_anchors: Vec::new(),
             target_dummies: Vec::new(),
             weapon_pickups: Vec::new(),
+            frame_weapon_pickups: Vec::new(),
             frame_spawns: Vec::new(),
             pilot_spawn: Vec3::new(0.0, 0.05, 12.0),
             pilot_spawn_yaw: 0.0,
@@ -238,6 +248,25 @@ fn visit_node(
                 kind,
                 position: translation,
             });
+        }
+    }
+
+    if let Some(frame_wpn_tag) = extras
+        .as_ref()
+        .and_then(|v| v.get("frame_weapon_pickup"))
+        .and_then(Value::as_str)
+    {
+        if let Some(kind) = FrameWeaponKind::from_tag(frame_wpn_tag) {
+            let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+            out.frame_weapon_pickups.push(FrameWeaponPickupSpawn {
+                name: node_name.clone(),
+                kind,
+                position: translation,
+            });
+        } else {
+            eprintln!(
+                "[scene] unknown frame_weapon_pickup tag {frame_wpn_tag:?} on node {node_name:?}"
+            );
         }
     }
 

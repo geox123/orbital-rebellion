@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
@@ -22,6 +23,13 @@ impl FrameModelKind {
         }
     }
 
+    pub fn short_tag(self) -> &'static str {
+        match self {
+            Self::Minuteman => "MIN",
+            Self::RoyalDragoon => "DRG",
+        }
+    }
+
     pub fn from_tag(tag: &str) -> Option<Self> {
         match tag {
             "minuteman" => Some(Self::Minuteman),
@@ -35,6 +43,132 @@ impl FrameModelKind {
             Self::Minuteman => "assets/models/minuteman_7m_rigged.glb",
             Self::RoyalDragoon => "assets/models/royal_dragoon_7m_rigged.glb",
         }
+    }
+}
+
+/// Rigid anatomical sub-mesh group partitioned from a rigged 7m Tactical Frame `.glb`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
+pub enum FramePartKind {
+    TorsoAndLegs = 0,
+    Head = 1,
+    LeftPauldron = 2,
+    LeftUpperArm = 3,
+    LeftForearm = 4,
+    RightPauldron = 5,
+    RightUpperArm = 6,
+    RightForearm = 7,
+}
+
+impl FramePartKind {
+    pub const ALL: [Self; 8] = [
+        Self::TorsoAndLegs,
+        Self::Head,
+        Self::LeftPauldron,
+        Self::LeftUpperArm,
+        Self::LeftForearm,
+        Self::RightPauldron,
+        Self::RightUpperArm,
+        Self::RightForearm,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TorsoAndLegs => "torso_and_legs",
+            Self::Head => "head",
+            Self::LeftPauldron => "left_pauldron",
+            Self::LeftUpperArm => "left_upper_arm",
+            Self::LeftForearm => "left_forearm",
+            Self::RightPauldron => "right_pauldron",
+            Self::RightUpperArm => "right_upper_arm",
+            Self::RightForearm => "right_forearm",
+        }
+    }
+
+    fn from_joint_name(name: &str) -> Self {
+        match name {
+            "mixamorig:Head" | "mixamorig:HeadTop_End" | "headfront" | "mixamorig:Neck" => {
+                Self::Head
+            }
+            "mixamorig:LeftShoulder" => Self::LeftPauldron,
+            "mixamorig:LeftArm" => Self::LeftUpperArm,
+            "mixamorig:LeftForeArm" => Self::LeftForearm,
+            n if n.starts_with("mixamorig:LeftHand") => Self::LeftForearm,
+            "mixamorig:RightShoulder" => Self::RightPauldron,
+            "mixamorig:RightArm" => Self::RightUpperArm,
+            "mixamorig:RightForeArm" => Self::RightForearm,
+            n if n.starts_with("mixamorig:RightHand") => Self::RightForearm,
+            _ => Self::TorsoAndLegs,
+        }
+    }
+}
+
+/// Bind-pose joint pivots in Frame-local space (`yaw = 0 -> -Z`).
+#[derive(Clone, Copy, Debug)]
+pub struct RigJointPivots {
+    pub neck: Vec3,
+    pub head: Vec3,
+    pub left_pauldron: Vec3,
+    pub left_shoulder: Vec3,
+    pub left_elbow: Vec3,
+    pub left_wrist: Vec3,
+    pub right_pauldron: Vec3,
+    pub right_shoulder: Vec3,
+    pub right_elbow: Vec3,
+    pub right_wrist: Vec3,
+}
+
+impl RigJointPivots {
+    pub fn pivot_for(self, part: FramePartKind) -> Vec3 {
+        match part {
+            FramePartKind::TorsoAndLegs => Vec3::ZERO,
+            FramePartKind::Head => self.neck,
+            FramePartKind::LeftPauldron => self.left_pauldron,
+            FramePartKind::LeftUpperArm => self.left_shoulder,
+            FramePartKind::LeftForearm => self.left_elbow,
+            FramePartKind::RightPauldron => self.right_pauldron,
+            FramePartKind::RightUpperArm => self.right_shoulder,
+            FramePartKind::RightForearm => self.right_elbow,
+        }
+    }
+}
+
+/// Two-bone arm segment geometry derived from the prototype rig's bind pose.
+#[derive(Clone, Copy, Debug)]
+pub struct ArmRigGeometry {
+    pub shoulder_offset: Vec3,
+    pub upper_len: f32,
+    pub upper_bind_dir: Vec3,
+    pub fore_len: f32,
+    pub fore_bind_dir: Vec3,
+}
+
+impl ArmRigGeometry {
+    fn from_joints(shoulder: Vec3, elbow: Vec3, wrist: Vec3, fallback_dir: Vec3) -> Self {
+        let upper = elbow - shoulder;
+        let fore = wrist - elbow;
+        Self {
+            shoulder_offset: shoulder,
+            upper_len: upper.length().max(0.1),
+            upper_bind_dir: upper.normalize_or(fallback_dir),
+            fore_len: fore.length().max(0.1),
+            fore_bind_dir: fore.normalize_or(fallback_dir),
+        }
+    }
+}
+
+/// Partitioned rigid sub-meshes stored in each part's bind-pivot local space.
+#[derive(Clone, Debug)]
+pub struct FrameRigParts {
+    meshes: [SceneMesh; 8],
+    pub pivots: RigJointPivots,
+    pub left_arm_rig: ArmRigGeometry,
+    pub right_arm_rig: ArmRigGeometry,
+}
+
+impl FrameRigParts {
+    pub fn mesh(&self, kind: FramePartKind) -> &SceneMesh {
+        &self.meshes[kind as usize]
     }
 }
 
@@ -57,7 +191,7 @@ pub enum CameraMode {
     FirstPersonCockpit,
 }
 
-/// Tunable movement, collision, eject, and camera parameters for a 7m Tactical Frame.
+/// Tunable movement, collision, eject, combat, and camera parameters for a 7m Tactical Frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameTuning {
     pub walk_speed: f32,
@@ -78,6 +212,14 @@ pub struct FrameTuning {
     pub chase_offset_right: f32,
     pub chase_offset_up: f32,
     pub chase_distance: f32,
+    pub head_durability: f32,
+    pub arm_durability: f32,
+    pub pauldron_durability: f32,
+    pub pauldron_damage_absorption: f32,
+    pub ik_track_rate: f32,
+    pub field_graft_duration: f32,
+    pub field_graft_range: f32,
+    pub frame_pickup_range: f32,
 }
 
 impl FrameTuning {
@@ -106,12 +248,13 @@ impl Default for FrameTuning {
     }
 }
 
-/// Loaded prototype mesh, skeleton joint names, and bounds for a 7m Tactical Frame `.glb`.
+/// Loaded prototype mesh, partitioned limb sub-meshes, skeleton joint names, and bounds for a 7m Tactical Frame `.glb`.
 /// Vertices are oriented to face local `-Z` to match the simulation yaw convention (`yaw = 0 -> -Z`).
 #[derive(Clone, Debug)]
 pub struct FramePrototype {
     pub kind: FrameModelKind,
     pub mesh: SceneMesh,
+    pub parts: FrameRigParts,
     pub joint_names: Vec<String>,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
@@ -127,33 +270,79 @@ impl FramePrototype {
         let (document, buffers, images) =
             gltf::import(path).map_err(|err| EngineError::Gltf(err.to_string()))?;
 
-        let mut joint_names = Vec::new();
-        if let Some(skin) = document.skins().next() {
-            for joint in skin.joints() {
-                joint_names.push(joint.name().unwrap_or("unnamed_joint").to_string());
-            }
-        }
-
         // Source prototype GLBs face +Z; rotate 180° around Y so local forward matches engine -Z.
         let forward_fix = Mat4::from_rotation_y(std::f32::consts::PI);
 
+        // Pass 1: record world translations for all glTF nodes (after 180° Y forward fix).
+        let mut node_positions: HashMap<usize, Vec3> = HashMap::new();
+        for scene in document.scenes() {
+            for node in scene.nodes() {
+                collect_node_positions(&node, forward_fix, &mut node_positions);
+            }
+        }
+
+        let mut joint_names = Vec::new();
+        let mut joint_parts = Vec::new();
+        let mut named_pivots: HashMap<String, Vec3> = HashMap::new();
+        if let Some(skin) = document.skins().next() {
+            for joint in skin.joints() {
+                let name = joint.name().unwrap_or("unnamed_joint").to_string();
+                let pos = node_positions
+                    .get(&joint.index())
+                    .copied()
+                    .unwrap_or(Vec3::ZERO);
+                named_pivots.insert(name.clone(), pos);
+                joint_parts.push(FramePartKind::from_joint_name(&name));
+                joint_names.push(name);
+            }
+        }
+
+        let find_pivot = |name: &str| named_pivots.get(name).copied().unwrap_or(Vec3::ZERO);
+        let pivots = RigJointPivots {
+            neck: find_pivot("mixamorig:Neck"),
+            head: find_pivot("mixamorig:Head"),
+            left_pauldron: find_pivot("mixamorig:LeftShoulder"),
+            left_shoulder: find_pivot("mixamorig:LeftArm"),
+            left_elbow: find_pivot("mixamorig:LeftForeArm"),
+            left_wrist: find_pivot("mixamorig:LeftHand"),
+            right_pauldron: find_pivot("mixamorig:RightShoulder"),
+            right_shoulder: find_pivot("mixamorig:RightArm"),
+            right_elbow: find_pivot("mixamorig:RightForeArm"),
+            right_wrist: find_pivot("mixamorig:RightHand"),
+        };
+        let left_arm_rig = ArmRigGeometry::from_joints(
+            pivots.left_shoulder,
+            pivots.left_elbow,
+            pivots.left_wrist,
+            Vec3::NEG_X,
+        );
+        let right_arm_rig = ArmRigGeometry::from_joints(
+            pivots.right_shoulder,
+            pivots.right_elbow,
+            pivots.right_wrist,
+            Vec3::X,
+        );
+
+        // Pass 2: collect combined mesh and vertex part classifications.
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
+        let mut vertex_parts = Vec::new();
         let mut bounds_min = Vec3::splat(f32::INFINITY);
         let mut bounds_max = Vec3::splat(f32::NEG_INFINITY);
 
         for scene in document.scenes() {
             for node in scene.nodes() {
-                collect_frame_meshes(
-                    &node,
-                    forward_fix,
-                    &buffers,
-                    &images,
-                    &mut vertices,
-                    &mut indices,
-                    &mut bounds_min,
-                    &mut bounds_max,
-                );
+                let mut acc = MeshCollectAcc {
+                    buffers: &buffers,
+                    images: &images,
+                    joint_parts: &joint_parts,
+                    vertices: &mut vertices,
+                    indices: &mut indices,
+                    vertex_parts: &mut vertex_parts,
+                    bounds_min: &mut bounds_min,
+                    bounds_max: &mut bounds_max,
+                };
+                collect_frame_meshes(&node, forward_fix, &mut acc);
             }
         }
 
@@ -166,12 +355,20 @@ impl FramePrototype {
 
         compute_smooth_outline_normals(&mut vertices);
 
+        let meshes = partition_rig_meshes(kind, &vertices, &indices, &vertex_parts, pivots)?;
+
         Ok(Self {
             kind,
             mesh: SceneMesh {
                 name: kind.display_name().to_string(),
                 vertices,
                 indices,
+            },
+            parts: FrameRigParts {
+                meshes,
+                pivots,
+                left_arm_rig,
+                right_arm_rig,
             },
             joint_names,
             bounds_min,
@@ -253,17 +450,135 @@ pub enum FrameEvent {
     },
 }
 
-#[allow(clippy::too_many_arguments)]
-fn collect_frame_meshes(
+struct MeshCollectAcc<'a> {
+    buffers: &'a [gltf::buffer::Data],
+    images: &'a [gltf::image::Data],
+    joint_parts: &'a [FramePartKind],
+    vertices: &'a mut Vec<SceneVertex>,
+    indices: &'a mut Vec<u32>,
+    vertex_parts: &'a mut Vec<FramePartKind>,
+    bounds_min: &'a mut Vec3,
+    bounds_max: &'a mut Vec3,
+}
+
+fn collect_node_positions(
     node: &gltf::Node<'_>,
     parent_world: Mat4,
-    buffers: &[gltf::buffer::Data],
-    images: &[gltf::image::Data],
-    out_vertices: &mut Vec<SceneVertex>,
-    out_indices: &mut Vec<u32>,
-    bounds_min: &mut Vec3,
-    bounds_max: &mut Vec3,
+    out: &mut HashMap<usize, Vec3>,
 ) {
+    let local = Mat4::from_cols_array_2d(&node.transform().matrix());
+    let world = parent_world * local;
+    let (_scale, _rot, translation) = world.to_scale_rotation_translation();
+    out.insert(node.index(), translation);
+    for child in node.children() {
+        collect_node_positions(&child, world, out);
+    }
+}
+
+fn classify_vertex_part(joints: [u16; 4], weights: [f32; 4], joint_parts: &[FramePartKind]) -> FramePartKind {
+    let mut scores = [0.0_f32; 8];
+    for k in 0..4 {
+        let w = weights[k];
+        if w <= 0.0 {
+            continue;
+        }
+        let part = joint_parts
+            .get(joints[k] as usize)
+            .copied()
+            .unwrap_or(FramePartKind::TorsoAndLegs);
+        scores[part as usize] += w;
+    }
+    let mut best_part = FramePartKind::TorsoAndLegs;
+    let mut best_score = scores[0];
+    for part in FramePartKind::ALL.into_iter().skip(1) {
+        let s = scores[part as usize];
+        if s > best_score {
+            best_score = s;
+            best_part = part;
+        }
+    }
+    best_part
+}
+
+fn partition_rig_meshes(
+    kind: FrameModelKind,
+    vertices: &[SceneVertex],
+    indices: &[u32],
+    vertex_parts: &[FramePartKind],
+    pivots: RigJointPivots,
+) -> Result<[SceneMesh; 8], EngineError> {
+    let mut part_verts: [Vec<SceneVertex>; 8] = std::array::from_fn(|_| Vec::new());
+    let mut part_indices: [Vec<u32>; 8] = std::array::from_fn(|_| Vec::new());
+    let mut remap: [HashMap<u32, u32>; 8] = std::array::from_fn(|_| HashMap::new());
+
+    for tri in indices.chunks_exact(3) {
+        let (i0, i1, i2) = (tri[0], tri[1], tri[2]);
+        let g0 = vertex_parts
+            .get(i0 as usize)
+            .copied()
+            .unwrap_or(FramePartKind::TorsoAndLegs);
+        let g1 = vertex_parts
+            .get(i1 as usize)
+            .copied()
+            .unwrap_or(FramePartKind::TorsoAndLegs);
+        let g2 = vertex_parts
+            .get(i2 as usize)
+            .copied()
+            .unwrap_or(FramePartKind::TorsoAndLegs);
+        let chosen = if g0 == g1 || g0 == g2 {
+            g0
+        } else if g1 == g2 {
+            g1
+        } else {
+            g0
+        };
+        let p_idx = chosen as usize;
+        let pivot = pivots.pivot_for(chosen);
+        for orig_idx in [i0, i1, i2] {
+            let local_idx = if let Some(&existing) = remap[p_idx].get(&orig_idx) {
+                existing
+            } else {
+                let mut v = vertices[orig_idx as usize];
+                v.position[0] -= pivot.x;
+                v.position[1] -= pivot.y;
+                v.position[2] -= pivot.z;
+                let next = part_verts[p_idx].len() as u32;
+                part_verts[p_idx].push(v);
+                remap[p_idx].insert(orig_idx, next);
+                next
+            };
+            part_indices[p_idx].push(local_idx);
+        }
+    }
+
+    for part in FramePartKind::ALL {
+        let p_idx = part as usize;
+        if part_verts[p_idx].is_empty() || part_indices[p_idx].is_empty() {
+            return Err(EngineError::Gltf(format!(
+                "frame prototype {:?} produced empty sub-mesh for part {}",
+                kind,
+                part.label()
+            )));
+        }
+        compute_smooth_outline_normals(&mut part_verts[p_idx]);
+    }
+
+    let mut meshes_vec = Vec::with_capacity(8);
+    let mut verts_iter = part_verts.into_iter();
+    let mut idx_iter = part_indices.into_iter();
+    for part in FramePartKind::ALL {
+        meshes_vec.push(SceneMesh {
+            name: format!("{}_{}", kind.short_tag(), part.label()),
+            vertices: verts_iter.next().unwrap(),
+            indices: idx_iter.next().unwrap(),
+        });
+    }
+    meshes_vec
+        .try_into()
+        .map_err(|_| EngineError::Gltf("expected 8 frame sub-meshes".to_string()))
+}
+
+fn collect_frame_meshes(node: &gltf::Node<'_>, parent_world: Mat4, acc: &mut MeshCollectAcc<'_>) {
     let local = Mat4::from_cols_array_2d(&node.transform().matrix());
     let world = parent_world * local;
     let normal_mat = Mat3::from_mat4(world).inverse().transpose();
@@ -273,7 +588,7 @@ fn collect_frame_meshes(
             if primitive.mode() != gltf::mesh::Mode::Triangles {
                 continue;
             }
-            let reader = primitive.reader(|buffer| Some(&buffers[buffer.index()]));
+            let reader = primitive.reader(|buffer| Some(&acc.buffers[buffer.index()]));
             let Some(positions_iter) = reader.read_positions() else {
                 continue;
             };
@@ -284,6 +599,12 @@ fn collect_frame_meshes(
             let raw_uvs: Option<Vec<[f32; 2]>> = reader
                 .read_tex_coords(0)
                 .map(|coords| coords.into_f32().collect());
+            let raw_joints: Option<Vec<[u16; 4]>> = reader
+                .read_joints(0)
+                .map(|joints| joints.into_u16().collect());
+            let raw_weights: Option<Vec<[f32; 4]>> = reader
+                .read_weights(0)
+                .map(|weights| weights.into_f32().collect());
             let prim_indices: Vec<u32> = match reader.read_indices() {
                 Some(read_idx) => read_idx.into_u32().collect(),
                 None => (0..local_positions.len() as u32).collect(),
@@ -293,13 +614,13 @@ fn collect_frame_meshes(
             let factor = pbr.base_color_factor();
             let base_image = pbr
                 .base_color_texture()
-                .and_then(|info| images.get(info.texture().source().index()));
+                .and_then(|info| acc.images.get(info.texture().source().index()));
 
-            let base_vertex = out_vertices.len() as u32;
+            let base_vertex = acc.vertices.len() as u32;
             for (idx, &lp) in local_positions.iter().enumerate() {
                 let wp = world.transform_point3(lp);
-                *bounds_min = bounds_min.min(wp);
-                *bounds_max = bounds_max.max(wp);
+                *acc.bounds_min = acc.bounds_min.min(wp);
+                *acc.bounds_max = acc.bounds_max.max(wp);
                 let wn = raw_normals
                     .as_ref()
                     .and_then(|ns| ns.get(idx))
@@ -315,30 +636,29 @@ fn collect_frame_meshes(
                     tex_color[2] * factor[2],
                     tex_color[3] * factor[3],
                 ];
-                out_vertices.push(SceneVertex {
+                let part = match (
+                    raw_joints.as_ref().and_then(|js| js.get(idx)),
+                    raw_weights.as_ref().and_then(|ws| ws.get(idx)),
+                ) {
+                    (Some(&j), Some(&w)) => classify_vertex_part(j, w, acc.joint_parts),
+                    _ => FramePartKind::TorsoAndLegs,
+                };
+                acc.vertices.push(SceneVertex {
                     position: wp.to_array(),
                     normal: wn.to_array(),
                     color,
                     outline_normal: wn.to_array(),
                 });
+                acc.vertex_parts.push(part);
             }
             for index in prim_indices {
-                out_indices.push(base_vertex + index);
+                acc.indices.push(base_vertex + index);
             }
         }
     }
 
     for child in node.children() {
-        collect_frame_meshes(
-            &child,
-            world,
-            buffers,
-            images,
-            out_vertices,
-            out_indices,
-            bounds_min,
-            bounds_max,
-        );
+        collect_frame_meshes(&child, world, acc);
     }
 }
 
