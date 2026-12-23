@@ -1,6 +1,7 @@
 use glam::Vec3;
-use orbital_rebellion_engine::{DeploymentSector, StoryStage};
+use orbital_rebellion_engine::{DeploymentSector, RoomCode, StoryStage};
 
+use crate::net_steam::{STEAM_OFFLINE_MESSAGE, SteamFriendEntry};
 use crate::renderer::CameraView;
 
 /// Top-level application screen state separating the live 3D launcher, lobby, play, and pause flows.
@@ -19,6 +20,40 @@ pub struct StorySaveSummary {
     pub bond_level: u8,
 }
 
+/// Interactive state backing the Multiplayer Skirmish modal.
+#[derive(Clone, Debug)]
+pub struct MultiplayerModalState {
+    pub room_code_input: String,
+    pub local_port_input: String,
+    pub room_code_error: Option<String>,
+    pub local_port_error: Option<String>,
+    pub steam_online: bool,
+    pub steam_name: String,
+    pub steam_offline_reason: Option<String>,
+    pub friends: Vec<SteamFriendEntry>,
+    pub active_room_code: Option<String>,
+    pub is_hosting: bool,
+    pub last_friends_refresh_sec: f32,
+}
+
+impl Default for MultiplayerModalState {
+    fn default() -> Self {
+        Self {
+            room_code_input: String::new(),
+            local_port_input: "27015".to_string(),
+            room_code_error: None,
+            local_port_error: None,
+            steam_online: false,
+            steam_name: "Pilot".to_string(),
+            steam_offline_reason: None,
+            friends: Vec::new(),
+            active_room_code: None,
+            is_hosting: false,
+            last_friends_refresh_sec: -10.0,
+        }
+    }
+}
+
 /// User action emitted by the live 3D Title Screen overlay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TitleAction {
@@ -32,9 +67,17 @@ pub enum TitleAction {
 }
 
 /// User action emitted by the Multiplayer Skirmish modal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MultiplayerModalAction {
     None,
+    HostSteamRoom,
+    RetrySteam,
+    RefreshFriends,
+    JoinRoomCode(RoomCode),
+    InviteFriend(u64),
+    HostLocalUdp(u16),
+    JoinLocalUdp(u16),
+    CopyRoomCode(String),
     Back,
 }
 
@@ -44,6 +87,7 @@ pub enum PauseAction {
     None,
     Resume,
     CopyRoomCode(String),
+    InviteFriends,
     ReturnToTitle,
     Quit,
 }
@@ -53,6 +97,9 @@ const BRASS_BRIGHT: egui::Color32 = egui::Color32::from_rgb(250, 222, 138);
 const PARCHMENT: egui::Color32 = egui::Color32::from_rgb(238, 228, 204);
 const MUTED: egui::Color32 = egui::Color32::from_rgb(174, 174, 168);
 const SKY_CYAN: egui::Color32 = egui::Color32::from_rgb(132, 212, 244);
+const OK_GREEN: egui::Color32 = egui::Color32::from_rgb(132, 226, 152);
+const WARN_AMBER: egui::Color32 = egui::Color32::from_rgb(245, 192, 96);
+const ERR_CORAL: egui::Color32 = egui::Color32::from_rgb(248, 128, 114);
 
 fn panel_bg() -> egui::Color32 {
     egui::Color32::from_rgba_unmultiplied(14, 18, 28, 224)
@@ -189,8 +236,12 @@ pub fn draw_title_menu(ctx: &egui::Context, story_save: Option<StorySaveSummary>
     action
 }
 
-/// Draws the Multiplayer Skirmish modal placeholder while Steam / Room Code controls are in progress.
-pub fn draw_multiplayer_modal(ctx: &egui::Context) -> MultiplayerModalAction {
+/// Draws the Multiplayer Skirmish modal with Steam status, Friends list, Room Code join,
+/// and compact `127.0.0.1` local loopback controls.
+pub fn draw_multiplayer_modal(
+    ctx: &egui::Context,
+    modal: &mut MultiplayerModalState,
+) -> MultiplayerModalAction {
     let mut action = MultiplayerModalAction::None;
     draw_dim_scrim(ctx, "mp_modal_scrim");
 
@@ -203,35 +254,35 @@ pub fn draw_multiplayer_modal(ctx: &egui::Context) -> MultiplayerModalAction {
                 .fill(modal_bg())
                 .stroke(egui::Stroke::new(1.5, SKY_CYAN))
                 .corner_radius(6.0)
-                .inner_margin(egui::Margin::symmetric(30, 24))
+                .inner_margin(egui::Margin::symmetric(26, 22))
                 .show(ui, |ui| {
-                    ui.set_width(380.0);
-                    ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new("MULTIPLAYER SKIRMISH")
-                                .size(22.0)
-                                .strong()
-                                .color(SKY_CYAN),
-                        );
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "Steam Friends and Room Code controls are coming next.",
-                            )
-                            .color(PARCHMENT),
-                        );
-                        ui.add_space(6.0);
-                        ui.small(
-                            egui::RichText::new(
-                                "Direct CLI launches (--net-host / --net-join / --net-steam-*) remain available.",
-                            )
-                            .color(MUTED),
-                        );
-                        ui.add_space(16.0);
-                        if menu_button(ui, "BACK").clicked() {
-                            action = MultiplayerModalAction::Back;
-                        }
-                    });
+                    ui.set_width(470.0);
+                    draw_mp_header(ui, modal, &mut action);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+
+                    draw_mp_host_section(ui, modal, &mut action);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    draw_mp_friends_section(ui, modal, &mut action);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    draw_mp_room_code_section(ui, modal, &mut action);
+                    ui.add_space(10.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+
+                    draw_mp_local_loopback_section(ui, modal, &mut action);
+                    ui.add_space(12.0);
+
+                    if menu_button_secondary(ui, "BACK").clicked() {
+                        action = MultiplayerModalAction::Back;
+                    }
                 });
         });
     ctx.move_to_top(area.response.layer_id);
@@ -239,8 +290,277 @@ pub fn draw_multiplayer_modal(ctx: &egui::Context) -> MultiplayerModalAction {
     action
 }
 
+fn draw_mp_header(
+    ui: &mut egui::Ui,
+    modal: &MultiplayerModalState,
+    action: &mut MultiplayerModalAction,
+) {
+    ui.vertical_centered(|ui| {
+        ui.label(
+            egui::RichText::new("MULTIPLAYER SKIRMISH")
+                .size(22.0)
+                .strong()
+                .color(SKY_CYAN),
+        );
+    });
+    ui.add_space(6.0);
+
+    let (banner_col, banner_bg, banner_text) = if modal.steam_online {
+        (
+            OK_GREEN,
+            egui::Color32::from_rgba_unmultiplied(18, 40, 28, 210),
+            format!("STEAM ONLINE — {}", modal.steam_name),
+        )
+    } else {
+        (
+            WARN_AMBER,
+            egui::Color32::from_rgba_unmultiplied(46, 34, 18, 215),
+            modal
+                .steam_offline_reason
+                .clone()
+                .unwrap_or_else(|| STEAM_OFFLINE_MESSAGE.to_string()),
+        )
+    };
+    egui::Frame::new()
+        .fill(banner_bg)
+        .stroke(egui::Stroke::new(1.0, banner_col))
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(banner_col, egui::RichText::new(banner_text).size(12.0));
+                if !modal.steam_online {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("RETRY STEAM").clicked() {
+                            *action = MultiplayerModalAction::RetrySteam;
+                        }
+                    });
+                }
+            });
+        });
+}
+
+fn draw_mp_host_section(
+    ui: &mut egui::Ui,
+    modal: &MultiplayerModalState,
+    action: &mut MultiplayerModalAction,
+) {
+    let host_btn = ui.add_enabled(
+        modal.steam_online,
+        egui::Button::new(
+            egui::RichText::new("HOST STEAM ROOM")
+                .size(14.0)
+                .strong()
+                .color(if modal.steam_online {
+                    BRASS_BRIGHT
+                } else {
+                    MUTED
+                }),
+        )
+        .fill(egui::Color32::from_rgba_unmultiplied(36, 44, 64, 235))
+        .stroke(egui::Stroke::new(
+            1.0,
+            if modal.steam_online { BRASS } else { MUTED },
+        ))
+        .min_size(egui::vec2(ui.available_width(), 34.0)),
+    );
+    if !modal.steam_online {
+        host_btn.on_disabled_hover_text(STEAM_OFFLINE_MESSAGE);
+        ui.small(
+            egui::RichText::new("Host Steam Room requires the Steam desktop client.")
+                .color(MUTED),
+        );
+    } else if host_btn.clicked() {
+        *action = MultiplayerModalAction::HostSteamRoom;
+    }
+
+    if let Some(code) = &modal.active_room_code {
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new("ACTIVE ROOM CODE:").size(11.0).color(MUTED));
+            ui.colored_label(SKY_CYAN, egui::RichText::new(code).monospace().strong());
+            if ui.small_button("COPY").clicked() {
+                *action = MultiplayerModalAction::CopyRoomCode(code.clone());
+            }
+        });
+    }
+}
+
+fn draw_mp_friends_section(
+    ui: &mut egui::Ui,
+    modal: &MultiplayerModalState,
+    action: &mut MultiplayerModalAction,
+) {
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new("STEAM FRIENDS")
+                .size(11.0)
+                .strong()
+                .color(BRASS),
+        );
+        if modal.steam_online {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("REFRESH").clicked() {
+                    *action = MultiplayerModalAction::RefreshFriends;
+                }
+            });
+        }
+    });
+    ui.add_space(4.0);
+
+    if !modal.steam_online {
+        ui.small(
+            egui::RichText::new("Start Steam to see online Friends and send invites.").color(MUTED),
+        );
+        return;
+    }
+    if modal.friends.is_empty() {
+        ui.small(egui::RichText::new("No Steam friends found.").color(MUTED));
+        return;
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("mp_steam_friends_scroll")
+        .max_height(132.0)
+        .show(ui, |ui| {
+            for friend in &modal.friends {
+                ui.horizontal(|ui| {
+                    let (status_label, status_col) = if friend.join_connect.is_some() {
+                        ("JOINABLE", OK_GREEN)
+                    } else if friend.in_game {
+                        ("IN GAME", SKY_CYAN)
+                    } else if friend.online {
+                        ("ONLINE", PARCHMENT)
+                    } else {
+                        ("OFFLINE", MUTED)
+                    };
+                    ui.label(egui::RichText::new(&friend.name).color(PARCHMENT));
+                    ui.small(egui::RichText::new(status_label).color(status_col));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if modal.is_hosting
+                            && modal.active_room_code.is_some()
+                            && ui.small_button("INVITE").clicked()
+                        {
+                            *action = MultiplayerModalAction::InviteFriend(friend.steam_id);
+                        }
+                        if let Some(connect) = &friend.join_connect
+                            && ui.small_button("JOIN").clicked()
+                            && let Ok(code) = RoomCode::parse(connect)
+                        {
+                            *action = MultiplayerModalAction::JoinRoomCode(code);
+                        }
+                    });
+                });
+            }
+        });
+}
+
+fn draw_mp_room_code_section(
+    ui: &mut egui::Ui,
+    modal: &mut MultiplayerModalState,
+    action: &mut MultiplayerModalAction,
+) {
+    ui.label(
+        egui::RichText::new("JOIN BY ROOM CODE")
+            .size(11.0)
+            .strong()
+            .color(BRASS),
+    );
+    ui.add_space(4.0);
+
+    let mut submit = false;
+    ui.horizontal(|ui| {
+        let edit = ui.add(
+            egui::TextEdit::singleline(&mut modal.room_code_input)
+                .desired_width(330.0)
+                .hint_text("ORB-XXXX-XXXX-XXXX-XXXX or LOC-127.0.0.1:27015"),
+        );
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            submit = true;
+        }
+        if ui.button("JOIN ROOM").clicked() {
+            submit = true;
+        }
+    });
+    if submit
+        && let Some(code) = submit_room_code(modal)
+    {
+        *action = MultiplayerModalAction::JoinRoomCode(code);
+    }
+    if let Some(err) = &modal.room_code_error {
+        ui.colored_label(ERR_CORAL, egui::RichText::new(err).size(11.5));
+    }
+}
+
+fn submit_room_code(modal: &mut MultiplayerModalState) -> Option<RoomCode> {
+    match RoomCode::parse(&modal.room_code_input) {
+        Ok(code) => {
+            modal.room_code_error = None;
+            Some(code)
+        }
+        Err(err) => {
+            modal.room_code_error = Some(err.to_string());
+            None
+        }
+    }
+}
+
+fn draw_mp_local_loopback_section(
+    ui: &mut egui::Ui,
+    modal: &mut MultiplayerModalState,
+    action: &mut MultiplayerModalAction,
+) {
+    ui.label(
+        egui::RichText::new("LOCAL LOOPBACK (127.0.0.1)")
+            .size(11.0)
+            .strong()
+            .color(MUTED),
+    );
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("PORT").size(12.0).color(PARCHMENT));
+        ui.add(egui::TextEdit::singleline(&mut modal.local_port_input).desired_width(72.0));
+        if ui.button("HOST LOCAL").clicked() {
+            match parse_port(&modal.local_port_input, true) {
+                Ok(port) => {
+                    modal.local_port_error = None;
+                    *action = MultiplayerModalAction::HostLocalUdp(port);
+                }
+                Err(msg) => modal.local_port_error = Some(msg),
+            }
+        }
+        if ui.button("JOIN LOCAL").clicked() {
+            match parse_port(&modal.local_port_input, false) {
+                Ok(port) => {
+                    modal.local_port_error = None;
+                    *action = MultiplayerModalAction::JoinLocalUdp(port);
+                }
+                Err(msg) => modal.local_port_error = Some(msg),
+            }
+        }
+    });
+    if let Some(err) = &modal.local_port_error {
+        ui.colored_label(ERR_CORAL, egui::RichText::new(err).size(11.5));
+    }
+}
+
+fn parse_port(raw: &str, allow_zero: bool) -> Result<u16, String> {
+    let port = raw
+        .trim()
+        .parse::<u16>()
+        .map_err(|_| "Enter a valid UDP port (1–65535)".to_string())?;
+    if !allow_zero && port == 0 {
+        return Err("Join port must be between 1 and 65535".to_string());
+    }
+    Ok(port)
+}
+
 /// Draws the centered `[Esc]` Pause Menu. `Copy Room Code` appears only when `room_code` is `Some`.
-pub fn draw_pause_menu(ctx: &egui::Context, room_code: Option<&str>) -> PauseAction {
+pub fn draw_pause_menu(
+    ctx: &egui::Context,
+    room_code: Option<&str>,
+    can_invite_friends: bool,
+) -> PauseAction {
     let mut action = PauseAction::None;
     draw_dim_scrim(ctx, "pause_menu_scrim");
 
@@ -282,6 +602,12 @@ pub fn draw_pause_menu(ctx: &egui::Context, room_code: Option<&str>) -> PauseAct
                         ui.add_space(6.0);
                         if menu_button(ui, "COPY ROOM CODE").clicked() {
                             action = PauseAction::CopyRoomCode(code.to_string());
+                        }
+                    }
+                    if can_invite_friends {
+                        ui.add_space(6.0);
+                        if menu_button(ui, "INVITE FRIENDS").clicked() {
+                            action = PauseAction::InviteFriends;
                         }
                     }
                     ui.add_space(6.0);
@@ -415,7 +741,7 @@ mod tests {
                         underlying_clicked = true;
                     }
                 });
-            pause_action = draw_pause_menu(ctx, None);
+            pause_action = draw_pause_menu(ctx, None, false);
         });
         assert!(
             !underlying_clicked,
@@ -426,8 +752,50 @@ mod tests {
         // Clicking the pause panel after clicking the scrim must still trigger RESUME.
         let panel_resume_pos = egui::pos2(640.0, 345.0);
         click_at(&ctx, panel_resume_pos, |ctx| {
-            pause_action = draw_pause_menu(ctx, None);
+            pause_action = draw_pause_menu(ctx, None, false);
         });
         assert_eq!(pause_action, PauseAction::Resume);
+    }
+
+    #[test]
+    fn multiplayer_modal_validates_invalid_room_code_inline() {
+        let ctx = egui::Context::default();
+        let mut modal = MultiplayerModalState {
+            room_code_input: "NOT-A-VALID-CODE".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(submit_room_code(&mut modal), None);
+        assert!(
+            modal
+                .room_code_error
+                .as_deref()
+                .is_some_and(|e| e.contains("unrecognized Room Code format"))
+        );
+
+        let valid = RoomCode::SteamP2P(76561198000000001).encode();
+        modal.room_code_input = valid;
+        assert_eq!(
+            submit_room_code(&mut modal),
+            Some(RoomCode::SteamP2P(76561198000000001))
+        );
+        assert_eq!(modal.room_code_error, None);
+
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let _ = draw_multiplayer_modal(ui.ctx(), &mut modal);
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            parse_port("0", false),
+            Err("Join port must be between 1 and 65535".to_string())
+        );
+        assert_eq!(parse_port("27015", false), Ok(27015));
+        assert_eq!(parse_port("0", true), Ok(0));
     }
 }

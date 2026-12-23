@@ -23,10 +23,10 @@ use combat_visuals::{
 use frame_visuals::build_frame_visuals;
 use glam::{Mat4, Vec3, Vec4};
 use menu_ui::{
-    AppScreen, MultiplayerModalAction, PauseAction, StorySaveSummary, TitleAction,
-    barn_hangar_orbit_camera,
+    AppScreen, MultiplayerModalAction, MultiplayerModalState, PauseAction, StorySaveSummary,
+    TitleAction, barn_hangar_orbit_camera,
 };
-use net_steam::{SteamRelayClient, SteamRelayHost};
+use net_steam::{SharedSteamSession, SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, BarnHangarProfile, CameraMode, ChassisPowerState,
     ClientConnectionState, ClientNetSession, ClientSessionCore, CombatEvent, DeploymentSector,
@@ -35,9 +35,9 @@ use orbital_rebellion_engine::{
     FramePrototype, FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation,
     HostNetSession, HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent,
     KnoxPosture, KnoxSnapshot, LimbSocket, MAX_HUMAN_PLAYERS, NetInputFrame, PilotInput,
-    PilotSnapshot, PilotTuning, PlayerId, SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig,
-    SkirmishEvent, StoryCampaignState, StoryEvent, TacticalCommand, TraversalState, WeaponCatalog,
-    WeaponSpec,
+    PilotSnapshot, PilotTuning, PlayerId, RoomCode, SectorScene, SeveredLimbDebrisSnapshot,
+    SkirmishConfig, SkirmishEvent, StoryCampaignState, StoryEvent, TacticalCommand, TraversalState,
+    WeaponCatalog, WeaponSpec,
 };
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
@@ -181,11 +181,13 @@ fn initial_room_code(
 ) -> Option<String> {
     let rt = net_runtime?;
     match rt {
-        GameNetRuntime::UdpHost(h) => Some(h.local_addr().to_string()),
-        GameNetRuntime::SteamHost(h) => Some(h.host_steam_id().to_string()),
+        GameNetRuntime::UdpHost(h) => Some(RoomCode::udp(h.local_addr()).encode()),
+        GameNetRuntime::SteamHost(h) => Some(RoomCode::SteamP2P(h.host_steam_id()).encode()),
         GameNetRuntime::UdpClient(_) | GameNetRuntime::SteamClient(_) => match net_mode? {
-            NetLaunchMode::UdpJoin(addr) => Some(addr.clone()),
-            NetLaunchMode::SteamJoin(id) => Some(id.to_string()),
+            NetLaunchMode::UdpJoin(addr) => Some(
+                RoomCode::parse(addr).map_or_else(|_| format!("LOC-{addr}"), |c| c.encode()),
+            ),
+            NetLaunchMode::SteamJoin(id) => Some(RoomCode::SteamP2P(*id).encode()),
             NetLaunchMode::UdpHost(_) | NetLaunchMode::SteamHost => None,
         },
     }
@@ -320,6 +322,7 @@ fn steam_app_id() -> u32 {
 
 fn init_net_runtime(
     mode: &NetLaunchMode,
+    steam_session: &mut SharedSteamSession,
     scene: &SectorScene,
     sim: &HeadlessSimulation,
     nav_maps: Option<DualScaleNavMaps>,
@@ -343,7 +346,8 @@ fn init_net_runtime(
         NetLaunchMode::UdpHost(port) => {
             match HostNetSession::bind_loopback(*port, scene, make_host_sim(), SkirmishConfig::default()) {
                 Ok(host) => {
-                    let msg = format!("ONLINE HOST READY — {}", host.local_addr());
+                    let code = RoomCode::udp(host.local_addr()).encode();
+                    let msg = format!("ONLINE HOST READY — {code}");
                     (Some(GameNetRuntime::UdpHost(Box::new(host))), Some(msg))
                 }
                 Err(err) => (None, Some(format!("NET HOST FAILED: {err}"))),
@@ -358,36 +362,152 @@ fn init_net_runtime(
                 match ClientNetSession::connect_loopback(addr, cid) {
                     Ok(client) => (
                         Some(GameNetRuntime::UdpClient(Box::new(client))),
-                        Some(format!("CONNECTING TO {addr}...")),
+                        Some(format!("CONNECTING TO {}...", RoomCode::udp(addr).encode())),
                     ),
                     Err(err) => (None, Some(format!("NET JOIN FAILED: {err}"))),
                 }
             }
             Err(err) => (None, Some(format!("INVALID HOST ADDRESS '{addr_str}': {err}"))),
         },
-        NetLaunchMode::SteamHost => match SteamRelayHost::start(
-            steam_app_id(),
-            MAX_HUMAN_PLAYERS - 1,
-            scene,
-            make_host_sim(),
-            SkirmishConfig::default(),
-        ) {
-            Ok(host) => {
-                let msg = format!("STEAM P2P HOST — ID {}", host.host_steam_id());
-                (Some(GameNetRuntime::SteamHost(Box::new(host))), Some(msg))
-            }
+        NetLaunchMode::SteamHost => match steam_session.ensure_initialized() {
+            Ok(steam) => match SteamRelayHost::start(
+                steam,
+                MAX_HUMAN_PLAYERS - 1,
+                scene,
+                make_host_sim(),
+                SkirmishConfig::default(),
+            ) {
+                Ok(host) => {
+                    let code = RoomCode::SteamP2P(host.host_steam_id()).encode();
+                    steam_session.set_host_rich_presence(&code);
+                    let msg = format!("STEAM P2P HOST — {code}");
+                    (Some(GameNetRuntime::SteamHost(Box::new(host))), Some(msg))
+                }
+                Err(err) => (None, Some(err)),
+            },
             Err(err) => (None, Some(err)),
         },
-        NetLaunchMode::SteamJoin(steam_id) => {
-            match SteamRelayClient::join(steam_app_id(), *steam_id) {
-                Ok(client) => (
-                    Some(GameNetRuntime::SteamClient(Box::new(client))),
-                    Some(format!("JOINING STEAM HOST {steam_id}...")),
-                ),
+        NetLaunchMode::SteamJoin(steam_id) => match steam_session.ensure_initialized() {
+            Ok(steam) => match SteamRelayClient::join(steam, *steam_id) {
+                Ok(client) => {
+                    let code = RoomCode::SteamP2P(*steam_id).encode();
+                    (
+                        Some(GameNetRuntime::SteamClient(Box::new(client))),
+                        Some(format!("JOINING STEAM ROOM {code}...")),
+                    )
+                }
                 Err(err) => (None, Some(err)),
-            }
+            },
+            Err(err) => (None, Some(err)),
+        },
+    }
+}
+
+fn parse_connect_target(raw: &str) -> Result<NetLaunchMode, String> {
+    let trimmed = raw.trim();
+    if let Ok(code) = RoomCode::parse(trimmed) {
+        return Ok(match code {
+            RoomCode::SteamP2P(id) => NetLaunchMode::SteamJoin(id),
+            RoomCode::Udp(addr) => NetLaunchMode::UdpJoin(addr),
+        });
+    }
+    if let Ok(steam_id) = trimmed.parse::<u64>()
+        && steam_id > 0
+    {
+        return Ok(NetLaunchMode::SteamJoin(steam_id));
+    }
+    Err(RoomCode::parse(trimmed)
+        .expect_err("already failed RoomCode::parse")
+        .to_string())
+}
+
+fn refresh_mp_modal_steam_state(state: &mut AppState) {
+    state.mp_modal.steam_online = state.steam_session.is_online();
+    state.mp_modal.steam_name = state.steam_session.local_display_name();
+    state.mp_modal.steam_offline_reason = state
+        .steam_session
+        .offline_reason()
+        .map(str::to_string);
+    state.mp_modal.friends = state.steam_session.friends_snapshot();
+    state.mp_modal.active_room_code = state.room_code.clone();
+    state.mp_modal.is_hosting = state
+        .net_runtime
+        .as_ref()
+        .is_some_and(|rt| rt.host_core().is_some());
+    state.mp_modal.last_friends_refresh_sec = state.start_time.elapsed().as_secs_f32();
+}
+
+fn launch_multiplayer_session(
+    state: &mut AppState,
+    paths: &AssetPaths,
+    mode: &NetLaunchMode,
+) -> Result<String, String> {
+    // Pre-check Steam availability before unloading the current scene so offline hosts stay put.
+    if matches!(mode, NetLaunchMode::SteamHost | NetLaunchMode::SteamJoin(_)) {
+        state.steam_session.ensure_initialized()?;
+    }
+
+    let (scene_path, nav_paths) = paths.sector_paths(ActiveSector::ConcordValley);
+    let scene = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
+    let nav_maps = nav_paths.and_then(|(p_nav, f_nav)| DualScaleNavMaps::load_files(p_nav, f_nav).ok());
+    let knox_barks = KnoxBarkCatalog::load_ron(&paths.knox_barks)
+        .unwrap_or_else(|_| KnoxBarkCatalog::embedded_default());
+
+    let (new_rt, msg) = init_net_runtime(
+        mode,
+        &mut state.steam_session,
+        &scene,
+        &state.sim,
+        nav_maps.clone(),
+        knox_barks.clone(),
+    );
+    let Some(rt) = new_rt else {
+        return Err(msg.unwrap_or_else(|| "Failed to start multiplayer session".to_string()));
+    };
+
+    if let Some(mut old_rt) = state.net_runtime.take() {
+        old_rt.shutdown_host("Host started a new session");
+        if !matches!(mode, NetLaunchMode::SteamHost) {
+            state.steam_session.clear_rich_presence();
         }
     }
+
+    let mut sim = HeadlessSimulation::with_all_catalogs(
+        &scene,
+        state.sim.tuning().clone(),
+        state.sim.weapons().clone(),
+        state.sim.frame_tuning().clone(),
+        state.sim.frame_variants().clone(),
+    );
+    sim.update_knox_barks(knox_barks);
+    if let Some(nav) = nav_maps {
+        sim.set_nav_maps(nav);
+    }
+    apply_active_loadout(&mut sim, &state.hangar_profile);
+    configure_sector_mode(&mut sim, ActiveSector::ConcordValley, &scene);
+    state.renderer.upload_scene(&scene);
+
+    let code = initial_room_code(Some(&rt), Some(mode));
+    state.room_code = code;
+    state.net_runtime = Some(rt);
+    state.prev_snap = sim.snapshot();
+    state.prev_frames = sim.frames();
+    state.prev_frame_combats = sim.frame_combat_snapshots();
+    state.last_cam_key = (state.prev_snap.active_frame_id, state.prev_snap.camera_mode);
+    state.cam_blend = None;
+    state.active_bark = None;
+    state.finale_subtitle = None;
+    state.sim = sim;
+    state.current_sector = ActiveSector::ConcordValley;
+    state.story_campaign = None;
+    state.game_mode = GameMode::MultiplayerSkirmish;
+    state.tactical_map_open = false;
+    state.hangar_ui_open = false;
+    state.foundry_return_to_title = false;
+    state.mp_return_to_pause = false;
+    state.screen = AppScreen::Playing;
+    refresh_mp_modal_steam_state(state);
+    Ok(msg.unwrap_or_else(|| "MULTIPLAYER SESSION STARTED".to_string()))
 }
 
 struct AppState {
@@ -439,6 +559,9 @@ struct AppState {
     last_pip_render: Instant,
     net_runtime: Option<GameNetRuntime>,
     net_order_zone_queued: Option<orbital_rebellion_engine::CapturePointId>,
+    steam_session: SharedSteamSession,
+    mp_modal: MultiplayerModalState,
+    mp_return_to_pause: bool,
     hangar_profile: BarnHangarProfile,
     hangar_ui_open: bool,
     foundry_return_to_title: bool,
@@ -459,6 +582,7 @@ struct App {
     net_mode: Option<NetLaunchMode>,
     game_mode: GameMode,
     initial_screen: AppScreen,
+    startup_toast: Option<String>,
     state: Option<AppState>,
     init_error: Option<String>,
 }
@@ -471,6 +595,7 @@ impl App {
         net_mode: Option<NetLaunchMode>,
         game_mode: GameMode,
         initial_screen: AppScreen,
+        startup_toast: Option<String>,
     ) -> Self {
         Self {
             paths,
@@ -479,6 +604,7 @@ impl App {
             net_mode,
             game_mode,
             initial_screen,
+            startup_toast,
             state: None,
             init_error: None,
         }
@@ -669,12 +795,22 @@ impl ApplicationHandler for App {
             courtyard_scene: self.paths.courtyard_scene.clone(),
         });
 
-        let (net_runtime, startup_toast_msg) = match &self.net_mode {
-            Some(mode) => init_net_runtime(mode, &scene, &sim, nav_maps_for_net, knox_barks_for_net),
+        let mut steam_session = SharedSteamSession::new(steam_app_id());
+        let (net_runtime, net_toast_msg) = match &self.net_mode {
+            Some(mode) => init_net_runtime(
+                mode,
+                &mut steam_session,
+                &scene,
+                &sim,
+                nav_maps_for_net,
+                knox_barks_for_net,
+            ),
             None => (None, None),
         };
         let room_code = initial_room_code(net_runtime.as_ref(), self.net_mode.as_ref());
-        let startup_toast = startup_toast_msg.map(|m| (m, Instant::now()));
+        let startup_toast = net_toast_msg
+            .or_else(|| self.startup_toast.take())
+            .map(|m| (m, Instant::now()));
 
         self.state = Some(AppState {
             window,
@@ -721,6 +857,9 @@ impl ApplicationHandler for App {
             last_pip_render: Instant::now() - Duration::from_secs(1),
             net_runtime,
             net_order_zone_queued: None,
+            steam_session,
+            mp_modal: MultiplayerModalState::default(),
+            mp_return_to_pause: false,
             hangar_profile,
             hangar_ui_open: self.initial_screen == AppScreen::Playing
                 && self.sector == ActiveSector::BarnHangar,
@@ -748,6 +887,7 @@ impl ApplicationHandler for App {
                 if let Some(rt) = &mut state.net_runtime {
                     rt.shutdown_host("host closed window");
                 }
+                state.steam_session.clear_rich_presence();
                 event_loop.exit();
             }
             WindowEvent::Resized(size) => state.renderer.resize(size.width, size.height),
@@ -832,7 +972,12 @@ impl ApplicationHandler for App {
                                         state.screen = AppScreen::Playing;
                                     }
                                     AppScreen::MultiplayerModal => {
-                                        state.screen = AppScreen::TitleMenu;
+                                        if state.mp_return_to_pause {
+                                            state.mp_return_to_pause = false;
+                                            state.screen = AppScreen::Paused;
+                                        } else {
+                                            state.screen = AppScreen::TitleMenu;
+                                        }
                                     }
                                     AppScreen::TitleMenu => {}
                                 }
@@ -997,6 +1142,25 @@ impl ApplicationHandler for App {
                     if let Some(rt) = &mut state.net_runtime {
                         rt.step(net_input, FIXED_DT);
                         state.net_order_zone_queued = None;
+                    }
+                    if let Some(join_connect) = state.steam_session.run_callbacks() {
+                        match parse_connect_target(&join_connect) {
+                            Ok(mode) => match launch_multiplayer_session(state, &self.paths, &mode) {
+                                Ok(msg) => {
+                                    state.toast = Some((msg, Instant::now()));
+                                    state.accumulator = 0.0;
+                                    break;
+                                }
+                                Err(err) => {
+                                    state.toast =
+                                        Some((format!("INVITE JOIN FAILED: {err}"), Instant::now()))
+                                }
+                            },
+                            Err(err) => {
+                                state.toast =
+                                    Some((format!("INVALID INVITE CODE: {err}"), Instant::now()));
+                            }
+                        }
                     }
                     let story_failed = state.story_campaign.as_ref().is_some_and(|c| {
                         matches!(
@@ -1224,6 +1388,14 @@ impl ApplicationHandler for App {
                     state.accumulator -= FIXED_DT;
                 }
 
+                let time_sec = state.start_time.elapsed().as_secs_f32();
+                if state.screen == AppScreen::MultiplayerModal
+                    && state.steam_session.is_online()
+                    && (time_sec - state.mp_modal.last_friends_refresh_sec) >= 5.0
+                {
+                    refresh_mp_modal_steam_state(state);
+                }
+
                 let active_sim = state
                     .net_runtime
                     .as_ref()
@@ -1301,9 +1473,8 @@ impl ApplicationHandler for App {
                     }
                 };
 
-                let in_menu_backdrop =
-                    matches!(state.screen, AppScreen::TitleMenu | AppScreen::MultiplayerModal);
-                let time_sec = state.start_time.elapsed().as_secs_f32();
+                let in_menu_backdrop = matches!(state.screen, AppScreen::TitleMenu)
+                    || (state.screen == AppScreen::MultiplayerModal && !state.mp_return_to_pause);
                 let (camera, blend_t) = if in_menu_backdrop
                     && state.current_sector == ActiveSector::BarnHangar
                 {
@@ -1563,7 +1734,8 @@ impl ApplicationHandler for App {
                             );
                         }
                         AppScreen::MultiplayerModal => {
-                            mp_modal_action = menu_ui::draw_multiplayer_modal(ui.ctx());
+                            mp_modal_action =
+                                menu_ui::draw_multiplayer_modal(ui.ctx(), &mut state.mp_modal);
                         }
                         AppScreen::Playing | AppScreen::Paused => {
                     let params = HudParams {
@@ -1749,9 +1921,12 @@ impl ApplicationHandler for App {
                             });
                     }
                     if state.screen == AppScreen::Paused {
+                        let can_invite = state.room_code.is_some()
+                            && matches!(state.net_runtime.as_ref(), Some(GameNetRuntime::SteamHost(_)));
                         pause_action = menu_ui::draw_pause_menu(
                             ui.ctx(),
                             state.room_code.as_deref(),
+                            can_invite,
                         );
                     }
                         }
@@ -1833,6 +2008,11 @@ impl ApplicationHandler for App {
                         }
                     }
                     TitleAction::OpenMultiplayerModal => {
+                        let _ = state.steam_session.ensure_initialized();
+                        state.mp_return_to_pause = false;
+                        state.mp_modal.room_code_error = None;
+                        state.mp_modal.local_port_error = None;
+                        refresh_mp_modal_steam_state(state);
                         state.screen = AppScreen::MultiplayerModal;
                     }
                     TitleAction::OpenBarnHangarFoundry => {
@@ -1887,12 +2067,97 @@ impl ApplicationHandler for App {
                         if let Some(rt) = &mut state.net_runtime {
                             rt.shutdown_host("host quit game");
                         }
+                        state.steam_session.clear_rich_presence();
                         event_loop.exit();
                         return;
                     }
                 }
-                if mp_modal_action == MultiplayerModalAction::Back {
-                    state.screen = AppScreen::TitleMenu;
+                match mp_modal_action {
+                    MultiplayerModalAction::None => {}
+                    MultiplayerModalAction::HostSteamRoom => {
+                        match launch_multiplayer_session(
+                            state,
+                            &self.paths,
+                            &NetLaunchMode::SteamHost,
+                        ) {
+                            Ok(msg) => state.toast = Some((msg, Instant::now())),
+                            Err(err) => state.toast = Some((err, Instant::now())),
+                        }
+                    }
+                    MultiplayerModalAction::RetrySteam => {
+                        let _ = state.steam_session.retry_init();
+                        refresh_mp_modal_steam_state(state);
+                    }
+                    MultiplayerModalAction::RefreshFriends => {
+                        refresh_mp_modal_steam_state(state);
+                    }
+                    MultiplayerModalAction::JoinRoomCode(code) => {
+                        let mode = match code {
+                            RoomCode::SteamP2P(id) => NetLaunchMode::SteamJoin(id),
+                            RoomCode::Udp(addr) => NetLaunchMode::UdpJoin(addr),
+                        };
+                        match launch_multiplayer_session(state, &self.paths, &mode) {
+                            Ok(msg) => state.toast = Some((msg, Instant::now())),
+                            Err(err) => {
+                                state.mp_modal.room_code_error = Some(err.clone());
+                                state.toast = Some((err, Instant::now()));
+                            }
+                        }
+                    }
+                    MultiplayerModalAction::InviteFriend(steam_id) => {
+                        if let Some(code) = state.room_code.clone() {
+                            match state.steam_session.invite_friend(steam_id, &code) {
+                                Ok(()) => {
+                                    state.toast = Some(("STEAM INVITE SENT".to_string(), Instant::now()));
+                                }
+                                Err(err) => {
+                                    state.toast = Some((err, Instant::now()));
+                                }
+                            }
+                        } else {
+                            state.toast =
+                                Some(("HOST A STEAM ROOM FIRST TO INVITE".to_string(), Instant::now()));
+                        }
+                    }
+                    MultiplayerModalAction::HostLocalUdp(port) => {
+                        match launch_multiplayer_session(
+                            state,
+                            &self.paths,
+                            &NetLaunchMode::UdpHost(port),
+                        ) {
+                            Ok(msg) => state.toast = Some((msg, Instant::now())),
+                            Err(err) => {
+                                state.mp_modal.local_port_error = Some(err.clone());
+                                state.toast = Some((err, Instant::now()));
+                            }
+                        }
+                    }
+                    MultiplayerModalAction::JoinLocalUdp(port) => {
+                        let addr = format!("127.0.0.1:{port}");
+                        match launch_multiplayer_session(
+                            state,
+                            &self.paths,
+                            &NetLaunchMode::UdpJoin(addr),
+                        ) {
+                            Ok(msg) => state.toast = Some((msg, Instant::now())),
+                            Err(err) => {
+                                state.mp_modal.local_port_error = Some(err.clone());
+                                state.toast = Some((err, Instant::now()));
+                            }
+                        }
+                    }
+                    MultiplayerModalAction::CopyRoomCode(code) => {
+                        state.egui_ctx.copy_text(code);
+                        state.toast = Some(("ROOM CODE COPIED".to_string(), Instant::now()));
+                    }
+                    MultiplayerModalAction::Back => {
+                        if state.mp_return_to_pause {
+                            state.mp_return_to_pause = false;
+                            state.screen = AppScreen::Paused;
+                        } else {
+                            state.screen = AppScreen::TitleMenu;
+                        }
+                    }
                 }
                 match pause_action {
                     PauseAction::None => {}
@@ -1903,10 +2168,17 @@ impl ApplicationHandler for App {
                         state.egui_ctx.copy_text(code);
                         state.toast = Some(("ROOM CODE COPIED".to_string(), Instant::now()));
                     }
+                    PauseAction::InviteFriends => {
+                        let _ = state.steam_session.ensure_initialized();
+                        state.mp_return_to_pause = true;
+                        refresh_mp_modal_steam_state(state);
+                        state.screen = AppScreen::MultiplayerModal;
+                    }
                     PauseAction::ReturnToTitle => {
                         if let Some(rt) = &mut state.net_runtime {
                             rt.shutdown_host("host returned to title");
                         }
+                        state.steam_session.clear_rich_presence();
                         state.net_runtime = None;
                         state.room_code = None;
                         state.story_campaign = None;
@@ -1932,6 +2204,7 @@ impl ApplicationHandler for App {
                         if let Some(rt) = &mut state.net_runtime {
                             rt.shutdown_host("host quit game");
                         }
+                        state.steam_session.clear_rich_presence();
                         event_loop.exit();
                         return;
                     }
@@ -2013,6 +2286,7 @@ impl ApplicationHandler for App {
                     }
                 }
                 if return_to_local_clicked {
+                    state.steam_session.clear_rich_presence();
                     state.net_runtime = None;
                     state.room_code = None;
                 }
@@ -3015,6 +3289,7 @@ fn load_sector_into_state_with_profile(
     if let Some(mut rt) = state.net_runtime.take() {
         rt.shutdown_host("Host switched Sector");
     }
+    state.steam_session.clear_rich_presence();
     state.room_code = None;
     state.prev_snap = sim.snapshot();
     state.prev_frames = sim.frames();
@@ -3034,6 +3309,7 @@ fn parse_cli_args() -> (
     Option<NetLaunchMode>,
     GameMode,
     AppScreen,
+    Option<String>,
 ) {
     parse_cli_args_from(env::args().skip(1))
 }
@@ -3044,6 +3320,7 @@ fn parse_cli_args_from<I>(args: I) -> (
     Option<NetLaunchMode>,
     GameMode,
     AppScreen,
+    Option<String>,
 )
 where
     I: IntoIterator<Item = String>,
@@ -3053,8 +3330,21 @@ where
     let mut net_mode = None;
     let mut game_mode = GameMode::MultiplayerSkirmish;
     let mut has_gameplay_override = false;
+    let mut startup_toast = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
+        if let Some(val) = arg.strip_prefix("+connect=") {
+            match parse_connect_target(val) {
+                Ok(mode) => {
+                    has_gameplay_override = true;
+                    net_mode = Some(mode);
+                }
+                Err(err) => {
+                    startup_toast = Some(format!("INVALID +connect: {err}"));
+                }
+            }
+            continue;
+        }
         match arg.as_str() {
             "--mode" => {
                 has_gameplay_override = true;
@@ -3106,6 +3396,21 @@ where
                     net_mode = Some(NetLaunchMode::SteamJoin(steam_id));
                 }
             }
+            "+connect" => {
+                if let Some(val) = args.next() {
+                    match parse_connect_target(&val) {
+                        Ok(mode) => {
+                            has_gameplay_override = true;
+                            net_mode = Some(mode);
+                        }
+                        Err(err) => {
+                            startup_toast = Some(format!("INVALID +connect: {err}"));
+                        }
+                    }
+                } else {
+                    startup_toast = Some("MISSING ADDRESS AFTER +connect".to_string());
+                }
+            }
             _ => {}
         }
     }
@@ -3131,6 +3436,7 @@ where
         net_mode,
         game_mode,
         initial_screen,
+        startup_toast,
     )
 }
 
@@ -3143,7 +3449,8 @@ enum NetLaunchMode {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let (sector, smoke_test_frames, net_mode, game_mode, initial_screen) = parse_cli_args();
+    let (sector, smoke_test_frames, net_mode, game_mode, initial_screen, startup_toast) =
+        parse_cli_args();
     let paths = AssetPaths::resolve();
     let event_loop = EventLoop::new()?;
     event_loop.set_control_flow(ControlFlow::Poll);
@@ -3155,6 +3462,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         net_mode,
         game_mode,
         initial_screen,
+        startup_toast,
     );
     event_loop.run_app(&mut app)?;
 
@@ -3215,48 +3523,103 @@ mod tests {
     fn parse_cli_args_defaults_to_title_menu_on_barn_hangar_and_preserves_overrides() {
         let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
 
-        let (sec, smoke, net, mode, screen) = parse_cli_args_from(args(&[]));
+        let (sec, smoke, net, mode, screen, toast) = parse_cli_args_from(args(&[]));
         assert_eq!(sec, ActiveSector::BarnHangar);
         assert_eq!(smoke, None);
         assert_eq!(net, None);
         assert_eq!(mode, GameMode::MultiplayerSkirmish);
         assert_eq!(screen, AppScreen::TitleMenu);
+        assert_eq!(toast, None);
 
-        let (sec, smoke, _, _, screen) = parse_cli_args_from(args(&["--smoke-test-frames", "5"]));
+        let (sec, smoke, _, _, screen, _) = parse_cli_args_from(args(&["--smoke-test-frames", "5"]));
         assert_eq!(sec, ActiveSector::BarnHangar);
         assert_eq!(smoke, Some(5));
         assert_eq!(screen, AppScreen::TitleMenu);
 
-        let (sec, _, _, mode, screen) = parse_cli_args_from(args(&["--sector", "courtyard"]));
+        let (sec, _, _, mode, screen, _) = parse_cli_args_from(args(&["--sector", "courtyard"]));
         assert_eq!(sec, ActiveSector::Courtyard);
         assert_eq!(mode, GameMode::MultiplayerSkirmish);
         assert_eq!(screen, AppScreen::Playing);
 
-        let (sec, _, _, mode, screen) =
+        let (sec, _, _, mode, screen, _) =
             parse_cli_args_from(args(&["--mode", "story", "--sector", "star_fort"]));
         assert_eq!(sec, ActiveSector::CoastalStarFort);
         assert_eq!(mode, GameMode::SoloStory);
         assert_eq!(screen, AppScreen::Playing);
 
-        let (sec, _, net, _, screen) = parse_cli_args_from(args(&["--net-host", "27015"]));
+        let (sec, _, net, _, screen, _) = parse_cli_args_from(args(&["--net-host", "27015"]));
         assert_eq!(sec, ActiveSector::ConcordValley);
         assert_eq!(net, Some(NetLaunchMode::UdpHost(27015)));
         assert_eq!(screen, AppScreen::Playing);
 
-        let (sec, _, net, _, screen) = parse_cli_args_from(args(&["--net-host", "not_a_port"]));
+        let (sec, _, net, _, screen, _) = parse_cli_args_from(args(&["--net-host", "not_a_port"]));
         assert_eq!(sec, ActiveSector::BarnHangar);
         assert_eq!(net, None);
         assert_eq!(screen, AppScreen::TitleMenu);
 
-        let (sec, _, net, _, screen) = parse_cli_args_from(args(&["--net-steam-join", "bad_id"]));
+        let (sec, _, net, _, screen, _) = parse_cli_args_from(args(&["--net-steam-join", "bad_id"]));
         assert_eq!(sec, ActiveSector::BarnHangar);
         assert_eq!(net, None);
         assert_eq!(screen, AppScreen::TitleMenu);
 
-        let (sec, _, net, _, screen) = parse_cli_args_from(args(&["--net-join"]));
+        let (sec, _, net, _, screen, _) = parse_cli_args_from(args(&["--net-join"]));
         assert_eq!(sec, ActiveSector::BarnHangar);
         assert_eq!(net, None);
         assert_eq!(screen, AppScreen::TitleMenu);
+    }
+
+    #[test]
+    fn parse_cli_args_supports_steam_connect_room_codes_and_rejects_malformed() {
+        let args = |items: &[&str]| items.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+        let host_id = 76561198042424242u64;
+        let orb = RoomCode::SteamP2P(host_id).encode();
+
+        let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&["+connect", &orb]));
+        assert_eq!(sec, ActiveSector::ConcordValley);
+        assert_eq!(net, Some(NetLaunchMode::SteamJoin(host_id)));
+        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(toast, None);
+
+        let eq_arg = format!("+connect={orb}");
+        let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&[&eq_arg]));
+        assert_eq!(sec, ActiveSector::ConcordValley);
+        assert_eq!(net, Some(NetLaunchMode::SteamJoin(host_id)));
+        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(toast, None);
+
+        let (sec, _, net, _, screen, toast) =
+            parse_cli_args_from(args(&["+connect", "LOC-127.0.0.1:27015"]));
+        assert_eq!(sec, ActiveSector::ConcordValley);
+        assert_eq!(net, Some(NetLaunchMode::UdpJoin("127.0.0.1:27015".to_string())));
+        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(toast, None);
+
+        let (sec, _, net, _, screen, toast) =
+            parse_cli_args_from(args(&["+connect", "127.0.0.1:27016"]));
+        assert_eq!(sec, ActiveSector::ConcordValley);
+        assert_eq!(net, Some(NetLaunchMode::UdpJoin("127.0.0.1:27016".to_string())));
+        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(toast, None);
+
+        let id_str = host_id.to_string();
+        let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&["+connect", &id_str]));
+        assert_eq!(sec, ActiveSector::ConcordValley);
+        assert_eq!(net, Some(NetLaunchMode::SteamJoin(host_id)));
+        assert_eq!(screen, AppScreen::Playing);
+        assert_eq!(toast, None);
+
+        let (sec, _, net, _, screen, toast) =
+            parse_cli_args_from(args(&["+connect", "ORB-BAD-CODE"]));
+        assert_eq!(sec, ActiveSector::BarnHangar);
+        assert_eq!(net, None);
+        assert_eq!(screen, AppScreen::TitleMenu);
+        assert!(toast.is_some_and(|t| t.contains("INVALID +connect")));
+
+        let (sec, _, net, _, screen, toast) = parse_cli_args_from(args(&["+connect"]));
+        assert_eq!(sec, ActiveSector::BarnHangar);
+        assert_eq!(net, None);
+        assert_eq!(screen, AppScreen::TitleMenu);
+        assert!(toast.is_some_and(|t| t.contains("MISSING ADDRESS")));
     }
 
     #[test]

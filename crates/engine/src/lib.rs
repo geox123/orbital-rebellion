@@ -8,6 +8,7 @@ pub mod hangar;
 pub mod knox;
 pub mod nav;
 pub mod net;
+pub mod room_code;
 pub mod scene;
 pub mod sim;
 pub mod skirmish;
@@ -57,6 +58,7 @@ pub use net::{
     ReliableNetEvent, SNAPSHOT_INTERVAL_SEC, SyncedCoreEvent, SyncedGraftRecord,
     SyncedZoneCapture, ZoneNetState,
 };
+pub use room_code::{RoomCode, RoomCodeError};
 pub use scene::{
     CapturePointId, CaptureZoneSpawn, ColliderSpec, FoliageSpawn, FrameSpawn,
     FrameWeaponPickupSpawn, GrappleAnchor, GrappleAnchorKind, SceneCollider, SceneMesh,
