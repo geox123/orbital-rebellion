@@ -46,6 +46,7 @@ pub struct PilotSnapshot {
     pub tick: u64,
 }
 
+#[derive(Clone, Copy)]
 struct PilotComponent {
     feet_pos: Vec3,
     velocity: Vec3,
@@ -193,6 +194,15 @@ impl HeadlessSimulation {
         pilot.grapple_timer = 0.0;
     }
 
+    fn query_pipeline<'a>(&'a self, dispatcher: &'a DefaultQueryDispatcher) -> QueryPipeline<'a> {
+        self.physics.broad_phase.as_query_pipeline(
+            dispatcher,
+            &self.physics.bodies,
+            &self.physics.colliders,
+            QueryFilter::only_fixed(),
+        )
+    }
+
     pub fn best_grapple_candidate(&self) -> Option<GrappleAnchor> {
         let pilot = self
             .ecs
@@ -201,65 +211,27 @@ impl HeadlessSimulation {
         let eye = pilot.feet_pos + Vec3::Y * pilot.eye_offset_y;
         let look = look_direction(pilot.yaw, pilot.pitch);
         let dispatcher = DefaultQueryDispatcher;
-        let queries = self.physics.broad_phase.as_query_pipeline(
-            &dispatcher,
-            &self.physics.bodies,
-            &self.physics.colliders,
-            QueryFilter::only_fixed(),
-        );
+        let queries = self.query_pipeline(&dispatcher);
         find_best_grapple_anchor(&queries, &self.grapple_anchors, eye, look, &self.tuning)
     }
 
     pub fn step(&mut self, input: PilotInput, dt: f32) {
         let dt = dt.max(1e-5);
         let tuning = self.tuning.clone();
-        let (
-            mut feet_pos,
-            mut velocity,
-            mut yaw,
-            mut pitch,
-            mut roll,
-            mut eye_offset_y,
-            was_grounded,
-            mut traversal,
-            mut slide_cooldown,
-            mut double_jump_available,
-            mut wall_run_timer,
-            mut last_kicked_wall_normal,
-            mut mantle,
-            mut grapple_timer,
-        ) = {
-            let pilot = self
-                .ecs
-                .get::<&PilotComponent>(self.pilot_entity)
-                .expect("pilot entity exists");
-            (
-                pilot.feet_pos,
-                pilot.velocity,
-                pilot.yaw,
-                pilot.pitch,
-                pilot.roll,
-                pilot.eye_offset_y,
-                pilot.grounded,
-                pilot.traversal,
-                pilot.slide_cooldown,
-                pilot.double_jump_available,
-                pilot.wall_run_timer,
-                pilot.last_kicked_wall_normal,
-                pilot.mantle,
-                pilot.grapple_timer,
-            )
-        };
-
-        slide_cooldown = (slide_cooldown - dt).max(0.0);
+        let mut pilot = *self
+            .ecs
+            .get::<&PilotComponent>(self.pilot_entity)
+            .expect("pilot entity exists");
+        let was_grounded = pilot.grounded;
+        pilot.slide_cooldown = (pilot.slide_cooldown - dt).max(0.0);
 
         // First-person look: positive mouse X turns right (decreases CCW yaw around +Y).
-        yaw -= input.look_delta_x * tuning.mouse_sensitivity;
-        pitch = (pitch - input.look_delta_y * tuning.mouse_sensitivity)
+        pilot.yaw -= input.look_delta_x * tuning.mouse_sensitivity;
+        pilot.pitch = (pilot.pitch - input.look_delta_y * tuning.mouse_sensitivity)
             .clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
 
         // Compute horizontal wish direction relative to Pilot yaw (yaw = 0 faces -Z).
-        let (sin_y, cos_y) = yaw.sin_cos();
+        let (sin_y, cos_y) = pilot.yaw.sin_cos();
         let forward = Vec3::new(-sin_y, 0.0, -cos_y);
         let right = Vec3::new(cos_y, 0.0, -sin_y);
         let mut wish = forward * input.move_forward + right * input.move_right;
@@ -270,47 +242,33 @@ impl HeadlessSimulation {
         let sprinting = input.sprint && input.move_forward > 0.1;
 
         let dispatcher = DefaultQueryDispatcher;
-        let queries = self.physics.broad_phase.as_query_pipeline(
-            &dispatcher,
-            &self.physics.bodies,
-            &self.physics.colliders,
-            QueryFilter::only_fixed(),
-        );
+        let queries = self.query_pipeline(&dispatcher);
 
         // Active ledge mantle bypasses KCC edge snagging and eases smoothly onto the ledge surface.
-        if let Some(mut active_mantle) = mantle {
+        if let Some(mut active_mantle) = pilot.mantle {
             active_mantle.elapsed += dt;
-            feet_pos = active_mantle.sample();
-            velocity = Vec3::ZERO;
-            let done = active_mantle.is_done();
-            let (grounded, next_traversal, next_mantle) = if done {
-                double_jump_available = true;
-                (true, TraversalState::Grounded, None)
-            } else {
-                (false, TraversalState::Mantling, Some(active_mantle))
-            };
-            let eye_blend = 1.0 - (-16.0 * dt).exp();
-            eye_offset_y += (tuning.eye_height - eye_offset_y) * eye_blend;
-            roll += (0.0 - roll) * (1.0 - (-12.0 * dt).exp());
-
-            let mut pilot = self
-                .ecs
-                .get::<&mut PilotComponent>(self.pilot_entity)
-                .expect("pilot entity exists");
-            pilot.feet_pos = feet_pos;
-            pilot.velocity = velocity;
-            pilot.yaw = yaw;
-            pilot.pitch = pitch;
-            pilot.roll = roll;
-            pilot.eye_offset_y = eye_offset_y;
-            pilot.grounded = grounded;
+            pilot.feet_pos = active_mantle.sample();
+            pilot.velocity = Vec3::ZERO;
             pilot.sprinting = false;
-            pilot.traversal = next_traversal;
-            pilot.slide_cooldown = slide_cooldown;
-            pilot.double_jump_available = double_jump_available;
             pilot.wall_run_timer = 0.0;
             pilot.last_kicked_wall_normal = None;
-            pilot.mantle = next_mantle;
+            pilot.grapple_timer = 0.0;
+            if active_mantle.is_done() {
+                pilot.double_jump_available = true;
+                pilot.grounded = true;
+                pilot.traversal = TraversalState::Grounded;
+                pilot.mantle = None;
+            } else {
+                pilot.grounded = false;
+                pilot.traversal = TraversalState::Mantling;
+                pilot.mantle = Some(active_mantle);
+            }
+            pilot.eye_offset_y += (tuning.eye_height - pilot.eye_offset_y) * (1.0 - (-16.0 * dt).exp());
+            pilot.roll += (0.0 - pilot.roll) * (1.0 - (-12.0 * dt).exp());
+            *self
+                .ecs
+                .get::<&mut PilotComponent>(self.pilot_entity)
+                .expect("pilot entity exists") = pilot;
             self.tick += 1;
             return;
         }
@@ -318,59 +276,61 @@ impl HeadlessSimulation {
         // Try firing or releasing grapple tether.
         let mut grappling_this_tick = false;
         let mut jumped_this_tick = false;
-        if let TraversalState::Grappling { target, kind } = traversal {
-            grapple_timer += dt;
-            let to_target = target + Vec3::Y * 0.25 - feet_pos;
+        const GRAPPLE_AIM_LIFT: Vec3 = Vec3::new(0.0, 0.25, 0.0);
+        if let TraversalState::Grappling { target, kind } = pilot.traversal {
+            pilot.grapple_timer += dt;
+            let to_target = target + GRAPPLE_AIM_LIFT - pilot.feet_pos;
             let dist = to_target.length();
             if input.grapple || input.jump {
-                traversal = TraversalState::Airborne;
-                grapple_timer = 0.0;
+                pilot.traversal = TraversalState::Airborne;
+                pilot.grapple_timer = 0.0;
                 if input.jump {
-                    velocity.y = velocity.y.max(tuning.jump_velocity * 0.8);
+                    pilot.velocity.y = pilot.velocity.y.max(tuning.jump_velocity * 0.8);
                     jumped_this_tick = true;
                 }
             } else if dist <= tuning.grapple_arrival_distance
-                || grapple_timer >= GRAPPLE_MAX_DURATION_SEC
+                || pilot.grapple_timer >= GRAPPLE_MAX_DURATION_SEC
             {
-                traversal = TraversalState::Airborne;
-                grapple_timer = 0.0;
-                velocity.y = velocity.y.max(4.5);
-                velocity.x *= 0.45;
-                velocity.z *= 0.45;
+                pilot.traversal = TraversalState::Airborne;
+                pilot.grapple_timer = 0.0;
+                // Cap upward velocity at detach so steep upward grapples crest smoothly onto perches.
+                pilot.velocity.y = pilot.velocity.y.clamp(2.8, 5.2);
+                pilot.velocity.x *= 0.45;
+                pilot.velocity.z *= 0.45;
             } else {
                 let dir = to_target / dist.max(1e-4);
-                velocity = dir * tuning.grapple_pull_speed;
-                traversal = TraversalState::Grappling { target, kind };
+                pilot.velocity = dir * tuning.grapple_pull_speed;
+                pilot.traversal = TraversalState::Grappling { target, kind };
                 grappling_this_tick = true;
             }
         } else if input.grapple {
-            let eye = feet_pos + Vec3::Y * eye_offset_y;
-            let look = look_direction(yaw, pitch);
+            let eye = pilot.feet_pos + Vec3::Y * pilot.eye_offset_y;
+            let look = look_direction(pilot.yaw, pilot.pitch);
             if let Some(anchor) =
                 find_best_grapple_anchor(&queries, &self.grapple_anchors, eye, look, &tuning)
             {
-                traversal = TraversalState::Grappling {
+                pilot.traversal = TraversalState::Grappling {
                     target: anchor.position,
                     kind: anchor.kind,
                 };
-                grapple_timer = 0.0;
-                double_jump_available = true;
-                mantle = None;
-                let dir = (anchor.position + Vec3::Y * 0.25 - feet_pos).normalize_or(look);
-                velocity = dir * tuning.grapple_pull_speed;
+                pilot.grapple_timer = 0.0;
+                pilot.double_jump_available = true;
+                pilot.mantle = None;
+                let dir = (anchor.position + GRAPPLE_AIM_LIFT - pilot.feet_pos).normalize_or(look);
+                pilot.velocity = dir * tuning.grapple_pull_speed;
                 grappling_this_tick = true;
             }
         }
 
-        let horiz_vel = Vec3::new(velocity.x, 0.0, velocity.z);
+        let horiz_vel = Vec3::new(pilot.velocity.x, 0.0, pilot.velocity.z);
         let horiz_speed = horiz_vel.length();
 
         // Enter slide when grounded, holding crouch at sprint-ish speed, and off cooldown.
         if !grappling_this_tick
-            && traversal != TraversalState::Sliding
+            && pilot.traversal != TraversalState::Sliding
             && was_grounded
             && input.crouch
-            && slide_cooldown <= 0.0
+            && pilot.slide_cooldown <= 0.0
             && horiz_speed >= tuning.walk_speed * 0.9
         {
             let slide_dir = if horiz_speed > 1e-4 {
@@ -379,66 +339,66 @@ impl HeadlessSimulation {
                 forward
             };
             let boost = horiz_speed.max(tuning.slide_initial_speed);
-            velocity.x = slide_dir.x * boost;
-            velocity.z = slide_dir.z * boost;
-            traversal = TraversalState::Sliding;
-            slide_cooldown = SLIDE_COOLDOWN_SEC;
+            pilot.velocity.x = slide_dir.x * boost;
+            pilot.velocity.z = slide_dir.z * boost;
+            pilot.traversal = TraversalState::Sliding;
+            pilot.slide_cooldown = SLIDE_COOLDOWN_SEC;
         }
 
         let mut wall_running_this_tick = false;
         if grappling_this_tick {
             // Grapple velocity is already assigned above; bypass ground/air/wall-run logic.
-        } else if let TraversalState::WallRunning { wall_normal } = traversal {
-            wall_run_timer += dt;
+        } else if let TraversalState::WallRunning { wall_normal } = pilot.traversal {
+            pilot.wall_run_timer += dt;
             let still_near = probe_wall_run(
                 &queries,
-                feet_pos,
-                yaw,
+                pilot.feet_pos,
+                pilot.yaw,
                 &tuning,
-                last_kicked_wall_normal,
+                pilot.last_kicked_wall_normal,
             );
             if input.jump {
-                velocity = wall_kick_velocity(wall_normal, forward, &tuning);
-                last_kicked_wall_normal = Some(wall_normal);
-                traversal = TraversalState::Airborne;
-                wall_run_timer = 0.0;
-                double_jump_available = true;
+                pilot.velocity = wall_kick_velocity(wall_normal, forward, &tuning);
+                pilot.last_kicked_wall_normal = Some(wall_normal);
+                pilot.traversal = TraversalState::Airborne;
+                pilot.wall_run_timer = 0.0;
+                pilot.double_jump_available = true;
                 jumped_this_tick = true;
             } else if let Some(n) = still_near
                 && n.dot(wall_normal) > 0.5
                 && !was_grounded
-                && wall_run_timer < tuning.wall_run_max_duration
+                && pilot.wall_run_timer < tuning.wall_run_max_duration
                 && input.move_forward > 0.05
             {
                 let tangent = wall_run_tangent(n, forward);
                 let horiz = tangent * tuning.wall_run_speed;
-                velocity.x = horiz.x;
-                velocity.z = horiz.z;
-                velocity.y = (velocity.y - tuning.wall_run_gravity * dt).max(-1.2);
-                traversal = TraversalState::WallRunning { wall_normal: n };
+                pilot.velocity.x = horiz.x;
+                pilot.velocity.z = horiz.z;
+                pilot.velocity.y = (pilot.velocity.y - tuning.wall_run_gravity * dt).max(-1.2);
+                pilot.traversal = TraversalState::WallRunning { wall_normal: n };
                 wall_running_this_tick = true;
             } else {
-                traversal = TraversalState::Airborne;
-                wall_run_timer = 0.0;
+                pilot.traversal = TraversalState::Airborne;
+                pilot.wall_run_timer = 0.0;
             }
-        } else if traversal == TraversalState::Sliding {
-            if input.jump && has_headroom_to_stand(&queries, feet_pos, &tuning) {
-                velocity.y = tuning.jump_velocity;
-                traversal = TraversalState::Airborne;
+        } else if pilot.traversal == TraversalState::Sliding {
+            if input.jump && has_headroom_to_stand(&queries, pilot.feet_pos, &tuning) {
+                pilot.velocity.y = tuning.jump_velocity;
+                pilot.traversal = TraversalState::Airborne;
                 jumped_this_tick = true;
             } else {
                 let ground_normal =
-                    sample_ground_normal(&queries, feet_pos, tuning.capsule_radius);
+                    sample_ground_normal(&queries, pilot.feet_pos, tuning.capsule_radius);
                 let keep_sliding = step_slide_velocity(
-                    &mut velocity,
+                    &mut pilot.velocity,
                     ground_normal,
                     wish,
                     input.crouch,
                     &tuning,
                     dt,
                 );
-                if !keep_sliding && has_headroom_to_stand(&queries, feet_pos, &tuning) {
-                    traversal = if was_grounded {
+                if !keep_sliding && has_headroom_to_stand(&queries, pilot.feet_pos, &tuning) {
+                    pilot.traversal = if was_grounded {
                         TraversalState::Grounded
                     } else {
                         TraversalState::Airborne
@@ -451,11 +411,11 @@ impl HeadlessSimulation {
             } else {
                 tuning.walk_speed
             };
-            velocity.x = wish.x * speed;
-            velocity.z = wish.z * speed;
+            pilot.velocity.x = wish.x * speed;
+            pilot.velocity.z = wish.z * speed;
             if input.jump {
-                velocity.y = tuning.jump_velocity;
-                traversal = TraversalState::Airborne;
+                pilot.velocity.y = tuning.jump_velocity;
+                pilot.traversal = TraversalState::Airborne;
                 jumped_this_tick = true;
             }
         } else {
@@ -467,88 +427,92 @@ impl HeadlessSimulation {
                 } else {
                     tuning.walk_speed
                 };
-                let proj = Vec3::new(velocity.x, 0.0, velocity.z).dot(wish);
+                let proj = Vec3::new(pilot.velocity.x, 0.0, pilot.velocity.z).dot(wish);
                 let add_speed = (max_air_speed - proj).max(0.0);
                 if add_speed > 0.0 {
                     let accel = (AIR_ACCEL * dt).min(add_speed);
-                    velocity.x += wish.x * accel;
-                    velocity.z += wish.z * accel;
+                    pilot.velocity.x += wish.x * accel;
+                    pilot.velocity.z += wish.z * accel;
                 }
             }
-            if input.jump && double_jump_available {
-                velocity.y = tuning.double_jump_velocity;
-                double_jump_available = false;
+            if input.jump && pilot.double_jump_available {
+                pilot.velocity.y = tuning.double_jump_velocity;
+                pilot.double_jump_available = false;
                 jumped_this_tick = true;
             }
             let floor_below = queries.cast_ray(
                 &Ray::new(
-                    Vector::new(feet_pos.x, feet_pos.y + 0.15, feet_pos.z),
+                    Vector::new(pilot.feet_pos.x, pilot.feet_pos.y + 0.15, pilot.feet_pos.z),
                     Vector::new(0.0, -1.0, 0.0),
                 ),
                 WALL_RUN_MIN_CLEARANCE + 0.15,
                 true,
             );
-            if floor_below.is_none()
+            if !jumped_this_tick
+                && floor_below.is_none()
                 && input.move_forward > 0.1
                 && horiz_speed >= tuning.walk_speed * 0.65
-                && let Some(wall_normal) =
-                    probe_wall_run(&queries, feet_pos, yaw, &tuning, last_kicked_wall_normal)
+                && let Some(wall_normal) = probe_wall_run(
+                    &queries,
+                    pilot.feet_pos,
+                    pilot.yaw,
+                    &tuning,
+                    pilot.last_kicked_wall_normal,
+                )
             {
                 let tangent = wall_run_tangent(wall_normal, forward);
                 let horiz = tangent * tuning.wall_run_speed;
-                velocity.x = horiz.x;
-                velocity.z = horiz.z;
-                velocity.y = (velocity.y * 0.35).clamp(0.5, 1.8);
-                traversal = TraversalState::WallRunning { wall_normal };
-                wall_run_timer = 0.0;
-                double_jump_available = true;
+                pilot.velocity.x = horiz.x;
+                pilot.velocity.z = horiz.z;
+                pilot.velocity.y = (pilot.velocity.y * 0.35).clamp(0.5, 1.8);
+                pilot.traversal = TraversalState::WallRunning { wall_normal };
+                pilot.wall_run_timer = 0.0;
+                pilot.double_jump_available = true;
                 wall_running_this_tick = true;
-                if last_kicked_wall_normal.is_some_and(|prev| prev.dot(wall_normal) < 0.25) {
-                    last_kicked_wall_normal = None;
+                if pilot
+                    .last_kicked_wall_normal
+                    .is_some_and(|prev| prev.dot(wall_normal) < 0.25)
+                {
+                    pilot.last_kicked_wall_normal = None;
                 }
             } else if !was_grounded
                 && input.move_forward > 0.1
                 && let Some(new_mantle) =
-                    probe_ledge_mantle(&queries, feet_pos, forward, horiz_vel, &tuning)
+                    probe_ledge_mantle(&queries, pilot.feet_pos, forward, horiz_vel, &tuning)
             {
-                mantle = Some(new_mantle);
-                traversal = TraversalState::Mantling;
-                velocity = Vec3::ZERO;
-                let mut pilot = self
-                    .ecs
-                    .get::<&mut PilotComponent>(self.pilot_entity)
-                    .expect("pilot entity exists");
-                pilot.feet_pos = feet_pos;
-                pilot.velocity = velocity;
-                pilot.yaw = yaw;
-                pilot.pitch = pitch;
-                pilot.roll = roll;
-                pilot.eye_offset_y = eye_offset_y;
+                pilot.mantle = Some(new_mantle);
+                pilot.traversal = TraversalState::Mantling;
+                pilot.velocity = Vec3::ZERO;
                 pilot.grounded = false;
                 pilot.sprinting = false;
-                pilot.traversal = traversal;
-                pilot.slide_cooldown = slide_cooldown;
-                pilot.double_jump_available = double_jump_available;
                 pilot.wall_run_timer = 0.0;
                 pilot.last_kicked_wall_normal = None;
-                pilot.mantle = mantle;
+                pilot.grapple_timer = 0.0;
+                *self
+                    .ecs
+                    .get::<&mut PilotComponent>(self.pilot_entity)
+                    .expect("pilot entity exists") = pilot;
                 self.tick += 1;
                 return;
             }
         }
 
         if !jumped_this_tick && !wall_running_this_tick && !grappling_this_tick {
-            velocity.y -= tuning.gravity * dt;
+            pilot.velocity.y -= tuning.gravity * dt;
         }
 
-        let active_half_height = if traversal == TraversalState::Sliding {
+        let active_half_height = if pilot.traversal == TraversalState::Sliding {
             tuning.slide_capsule_half_height
         } else {
             tuning.capsule_half_height
         };
-        let desired = Vector::new(velocity.x * dt, velocity.y * dt, velocity.z * dt);
+        let desired = Vector::new(
+            pilot.velocity.x * dt,
+            pilot.velocity.y * dt,
+            pilot.velocity.z * dt,
+        );
         let half_center_offset = active_half_height + tuning.capsule_radius;
-        let capsule_center = feet_pos + Vec3::Y * half_center_offset;
+        let capsule_center = pilot.feet_pos + Vec3::Y * half_center_offset;
         let capsule = Capsule::new_y(active_half_height, tuning.capsule_radius);
         let start_pose = Pose::from_translation(Vector::new(
             capsule_center.x,
@@ -561,43 +525,42 @@ impl HeadlessSimulation {
             .move_shape(dt, &queries, &capsule, &start_pose, desired, |_| {});
 
         let applied = Vec3::new(moved.translation.x, moved.translation.y, moved.translation.z);
-        feet_pos += applied;
-        let grounded = moved.grounded && !grappling_this_tick;
+        pilot.feet_pos += applied;
+        pilot.grounded = moved.grounded && !grappling_this_tick;
 
         if grappling_this_tick {
             // Detach with a slight upward crest if geometry blocks reel motion after startup.
-            if grapple_timer > 0.15 && applied.length() < dt * 0.5 {
-                traversal = TraversalState::Airborne;
-                grapple_timer = 0.0;
-                velocity = Vec3::Y * 4.5;
+            if pilot.grapple_timer > 0.15 && applied.length() < dt * 0.5 {
+                pilot.traversal = TraversalState::Airborne;
+                pilot.grapple_timer = 0.0;
+                pilot.velocity = Vec3::Y * 4.0;
             }
-        } else if grounded && !jumped_this_tick {
-            double_jump_available = true;
-            wall_run_timer = 0.0;
-            last_kicked_wall_normal = None;
-            if velocity.y < 0.0 {
-                velocity.y = 0.0;
+        } else if pilot.grounded && !jumped_this_tick {
+            pilot.double_jump_available = true;
+            pilot.wall_run_timer = 0.0;
+            pilot.last_kicked_wall_normal = None;
+            if pilot.velocity.y < 0.0 {
+                pilot.velocity.y = 0.0;
             }
-            if traversal != TraversalState::Sliding {
-                traversal = TraversalState::Grounded;
+            if pilot.traversal != TraversalState::Sliding {
+                pilot.traversal = TraversalState::Grounded;
             }
         } else if !wall_running_this_tick {
-            if velocity.y > 0.0 && applied.y < desired.y * 0.25 {
-                velocity.y = 0.0;
+            if pilot.velocity.y > 0.0 && applied.y < desired.y * 0.25 {
+                pilot.velocity.y = 0.0;
             }
-            if traversal != TraversalState::Sliding {
-                traversal = TraversalState::Airborne;
+            if pilot.traversal != TraversalState::Sliding {
+                pilot.traversal = TraversalState::Airborne;
             }
         }
 
-        let target_eye = if traversal == TraversalState::Sliding {
+        let target_eye = if pilot.traversal == TraversalState::Sliding {
             tuning.slide_eye_height
         } else {
             tuning.eye_height
         };
-        let eye_blend = 1.0 - (-16.0 * dt).exp();
-        eye_offset_y += (target_eye - eye_offset_y) * eye_blend;
-        let target_roll = match traversal {
+        pilot.eye_offset_y += (target_eye - pilot.eye_offset_y) * (1.0 - (-16.0 * dt).exp());
+        let target_roll = match pilot.traversal {
             TraversalState::WallRunning { wall_normal } => {
                 let side = right.dot(wall_normal);
                 if side.abs() > 0.05 {
@@ -608,28 +571,13 @@ impl HeadlessSimulation {
             }
             _ => 0.0,
         };
-        roll += (target_roll - roll) * (1.0 - (-12.0 * dt).exp());
+        pilot.roll += (target_roll - pilot.roll) * (1.0 - (-12.0 * dt).exp());
+        pilot.sprinting = sprinting && has_move && pilot.traversal == TraversalState::Grounded;
 
-        let mut pilot = self
+        *self
             .ecs
             .get::<&mut PilotComponent>(self.pilot_entity)
-            .expect("pilot entity exists");
-        pilot.feet_pos = feet_pos;
-        pilot.velocity = velocity;
-        pilot.yaw = yaw;
-        pilot.pitch = pitch;
-        pilot.roll = roll;
-        pilot.eye_offset_y = eye_offset_y;
-        pilot.grounded = grounded;
-        pilot.sprinting = sprinting && has_move && traversal == TraversalState::Grounded;
-        pilot.traversal = traversal;
-        pilot.slide_cooldown = slide_cooldown;
-        pilot.double_jump_available = double_jump_available;
-        pilot.wall_run_timer = wall_run_timer;
-        pilot.last_kicked_wall_normal = last_kicked_wall_normal;
-        pilot.mantle = mantle;
-        pilot.grapple_timer = grapple_timer;
-
+            .expect("pilot entity exists") = pilot;
         self.tick += 1;
     }
 

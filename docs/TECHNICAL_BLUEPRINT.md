@@ -181,7 +181,8 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 ### G. Blender 5.2 as Visual Level Editor & Terrain Pipeline
 
 - Export colonial town blocks, foundry courtyards, barns, and *Concord Valley* slices from **Blender 5.2** as `.glb` files using **glTF custom properties (`extras`)** on Blender Empties and meshes:
-  - `{"collider": "trimesh"}` / `{"collider": "convex"}` / `{"collider": "none"}`
+  - `{"collider": "trimesh"}` / `{"collider": "convex"}` / `{"collider": "cuboid"}` / `{"collider": "none"}`
+  - `{"grapple_anchor": "rooftop" | "balcony" | "chimney" | "frame_hatch"}`
   - `{"spawner": "royal_dragoon", "team": "crown"}`
   - `{"capture_zone": "B_FOUNDRY", "radius": 18.0}`
   - `{"knox_socket": "chest_core"}` / `{"limb_socket": "left_arm"}`

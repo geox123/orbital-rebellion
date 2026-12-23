@@ -108,10 +108,10 @@ fn sliding_preserves_sprint_momentum_on_flat_and_sloped_ramp() {
         );
     }
     let slope_end = slope_sim.snapshot();
-    let slope_end_speed = slope_end.velocity.length();
+    let slope_end_speed = Vec3::new(slope_end.velocity.x, 0.0, slope_end.velocity.z).length();
     assert!(
         slope_end_speed > flat_end_speed,
-        "expected downhill slide end speed ({slope_end_speed:.2}) > flat slide end speed ({flat_end_speed:.2})"
+        "expected downhill slide horizontal speed ({slope_end_speed:.2}) > flat slide horizontal speed ({flat_end_speed:.2})"
     );
 }
 
@@ -359,12 +359,14 @@ fn grapple_latches_valid_anchors_and_reels_pilot_to_perches_and_frame_hatch() {
         "expected Grappling to FoundryChimney, got {:?}",
         latched_roof.traversal
     );
-    let mut roof_max_y = latched_roof.position.y;
+    let mut roof_peak = latched_roof.position;
     let mut detached = false;
     for _ in 0..120 {
         sim.step(PilotInput::default(), FIXED_DT);
         let snap = sim.snapshot();
-        roof_max_y = roof_max_y.max(snap.position.y);
+        if snap.position.y >= roof_peak.y {
+            roof_peak = snap.position;
+        }
         if snap.grapple_target.is_none() {
             detached = true;
             break;
@@ -372,8 +374,55 @@ fn grapple_latches_valid_anchors_and_reels_pilot_to_perches_and_frame_hatch() {
     }
     assert!(detached, "expected grapple to detach cleanly at FoundryChimney");
     assert!(
-        roof_max_y >= 8.0,
-        "expected Pilot reeled to FoundryChimney height (>= 8.0m), got max_y={roof_max_y:.2}"
+        roof_peak.y >= 8.0 && (roof_peak - chimney).length() < 2.2,
+        "expected Pilot reeled to FoundryChimney (~{chimney:?}), got {roof_peak:?}"
+    );
+
+    // 2b. Verify Balcony and Rooftop anchor kinds also latch and reel cleanly.
+    let balcony = scene
+        .grapple_anchors
+        .iter()
+        .find(|a| a.kind == GrappleAnchorKind::Balcony)
+        .unwrap()
+        .position;
+    let start_balc = Vec3::new(8.0, 0.05, -6.21);
+    let (yaw, pitch) = aim_yaw_pitch(start_balc + Vec3::Y * 1.65, balcony);
+    sim.set_pilot_pose(start_balc, yaw, pitch);
+    settle(&mut sim, 10);
+    sim.step(
+        PilotInput {
+            grapple: true,
+            ..PilotInput::default()
+        },
+        FIXED_DT,
+    );
+    assert!(
+        matches!(
+            sim.snapshot().traversal,
+            TraversalState::Grappling {
+                kind: GrappleAnchorKind::Balcony,
+                ..
+            }
+        ),
+        "expected Grappling to Anchor_OakBalcony, got {:?}",
+        sim.snapshot().traversal
+    );
+    let rooftop = scene
+        .grapple_anchors
+        .iter()
+        .find(|a| a.kind == GrappleAnchorKind::Rooftop)
+        .unwrap()
+        .position;
+    let start_roof = Vec3::new(-6.0, 0.05, -16.5);
+    let (yaw, pitch) = aim_yaw_pitch(start_roof + Vec3::Y * 1.65, rooftop);
+    sim.set_pilot_pose(start_roof, yaw, pitch);
+    settle(&mut sim, 10);
+    assert!(
+        matches!(
+            sim.best_grapple_candidate().map(|a| a.kind),
+            Some(GrappleAnchorKind::Rooftop)
+        ),
+        "expected Anchor_FoundryRooftop targetable from clear north courtyard sightline"
     );
 
     // 3. Grapple onto inert 7m Tactical Frame boarding hatch deck.

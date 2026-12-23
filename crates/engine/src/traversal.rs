@@ -183,12 +183,12 @@ impl MantleMotion {
     pub fn sample(&self) -> Vec3 {
         let t = (self.elapsed / self.duration.max(1e-4)).clamp(0.0, 1.0);
         // Vertical climbs fast early (sqrt) while horizontal tucks forward late (t^2) to clear lips cleanly.
-        let vy = t.sqrt();
-        let vh = t * t;
+        let t_vert = t.sqrt();
+        let t_horiz = t * t;
         Vec3::new(
-            self.start.x + (self.target.x - self.start.x) * vh,
-            self.start.y + (self.target.y - self.start.y) * vy,
-            self.start.z + (self.target.z - self.start.z) * vh,
+            self.start.x + (self.target.x - self.start.x) * t_horiz,
+            self.start.y + (self.target.y - self.start.y) * t_vert,
+            self.start.z + (self.target.z - self.start.z) * t_horiz,
         )
     }
 
@@ -212,9 +212,10 @@ pub fn probe_ledge_mantle(
         forward
     };
     let reach = tuning.capsule_radius + tuning.mantle_reach;
-    let probe_ball = Ball::new(0.18);
+    let ball_radius = 0.18;
+    let probe_ball = Ball::new(ball_radius);
 
-    // Dual chest/head sweep catches both solid waist-high walls and thin overhanging balcony slabs.
+    // Triple chest/head/upper sweep catches both solid waist-high walls and thin overhanging balcony slabs.
     let probe_heights = [
         feet_pos.y + 0.90,
         feet_pos.y + (tuning.capsule_half_height * 2.0 + tuning.capsule_radius * 1.4),
@@ -241,14 +242,15 @@ pub fn probe_ledge_mantle(
     let hit_wall = wall_hit?;
 
     // Cast straight down from just past the ledge face to discover the walkable top surface.
-    let step_past = (hit_wall.time_of_impact + tuning.capsule_radius + 0.25).min(reach + 0.35);
+    let wall_face_dist = hit_wall.time_of_impact + ball_radius;
+    let step_past = (wall_face_dist + 0.25).min(reach + 0.35);
     let sample_xz = feet_pos + forward * step_past;
     let top_ray_y = feet_pos.y + tuning.mantle_max_height + 0.35;
     let down_ray = Ray::new(
         Vector::new(sample_xz.x, top_ray_y, sample_xz.z),
         Vector::new(0.0, -1.0, 0.0),
     );
-    let max_drop = tuning.mantle_max_height + 0.35 - 0.35;
+    let max_drop = tuning.mantle_max_height;
     let (_handle, top_hit) = queries.cast_ray_and_get_normal(&down_ray, max_drop, true)?;
     let top_normal = Vec3::new(top_hit.normal.x, top_hit.normal.y, top_hit.normal.z);
     if top_normal.y < 0.7 {
@@ -294,7 +296,7 @@ pub fn look_direction(yaw: f32, pitch: f32) -> Vec3 {
     Vec3::new(-sin_y * cos_p, sin_p, -cos_y * cos_p).normalize_or(Vec3::NEG_Z)
 }
 
-/// Finds the best unobstructed grapple anchor inside the player's aim cone and range.
+/// Finds the best unobstructed grapple anchor inside the Pilot's aim cone and range.
 pub fn find_best_grapple_anchor(
     queries: &QueryPipeline<'_>,
     anchors: &[GrappleAnchor],
@@ -321,7 +323,7 @@ pub fn find_best_grapple_anchor(
             Vector::new(eye.x, eye.y, eye.z),
             Vector::new(dir.x, dir.y, dir.z),
         );
-        if queries.cast_ray(&ray, ray_len, false).is_some() {
+        if queries.cast_ray(&ray, ray_len, true).is_some() {
             continue;
         }
         if best.is_none_or(|(best_align, _)| align > best_align) {

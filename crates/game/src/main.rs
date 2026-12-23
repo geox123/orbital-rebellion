@@ -293,15 +293,15 @@ impl ApplicationHandler for App {
 
                 let raw_input = state.egui_state.take_egui_input(&state.window);
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
-                    draw_pilot_hud(
-                        ui,
-                        curr,
-                        state.fps_smooth,
-                        state.cursor_captured,
-                        toast_text.as_deref(),
+                    let params = HudParams {
+                        snap: curr,
+                        fps: state.fps_smooth,
+                        cursor_captured: state.cursor_captured,
+                        toast: toast_text.as_deref(),
                         view_proj,
                         grapple_hint,
-                    );
+                    };
+                    draw_pilot_hud(ui, &params);
                 });
                 state
                     .egui_state
@@ -492,23 +492,7 @@ fn project_world_to_screen(view_proj: Mat4, world: Vec3, rect: egui::Rect) -> Op
     Some(egui::pos2(sx, sy))
 }
 
-fn draw_pilot_hud(
-    ui: &mut egui::Ui,
-    snap: PilotSnapshot,
-    fps: f32,
-    cursor_captured: bool,
-    toast: Option<&str>,
-    view_proj: Mat4,
-    grapple_hint: Option<Vec3>,
-) {
-    let params = HudParams {
-        snap,
-        fps,
-        cursor_captured,
-        toast,
-        view_proj,
-        grapple_hint,
-    };
+fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
     let ctx = ui.ctx().clone();
     let snap = params.snap;
     let speed = (snap.velocity.x * snap.velocity.x + snap.velocity.z * snap.velocity.z).sqrt();
