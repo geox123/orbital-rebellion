@@ -1,0 +1,1002 @@
+use std::collections::{HashMap, VecDeque};
+use std::net::{SocketAddr, UdpSocket};
+use std::ops::{Deref, DerefMut};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use glam::Vec3;
+use renet::{
+    ClientId, ConnectionConfig, DefaultChannel, RenetClient, RenetServer, ServerEvent,
+};
+use renet_netcode::{
+    ClientAuthentication, NetcodeClientTransport, NetcodeServerTransport, ServerAuthentication,
+    ServerConfig,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::frame::{ChassisPowerState, Faction, FrameModelKind, LanternCoreId};
+use crate::frame_combat::{ArmSide, FrameCombatEvent, LimbSocket};
+use crate::knox::KnoxPosture;
+use crate::scene::{CapturePointId, SectorScene};
+use crate::sim::HeadlessSimulation;
+use crate::skirmish::{MatchOutcome, SkirmishConfig, SkirmishEvent, TacticalCommand};
+
+pub const PROTOCOL_ID: u64 = 0x4F52_4252_4542_0001;
+pub const MAX_HUMAN_PLAYERS: usize = 4;
+pub const SNAPSHOT_INTERVAL_TICKS: u64 = 3; // 20 Hz snapshots from 60 Hz simulation
+const FRAME_INTERACT_RANGE: f32 = 7.5;
+
+/// Unique identifier for a connected human Pilot (`1` = Host, `2..=4` = Clients).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PlayerId(pub u64);
+
+/// Serializable player input frame sent at `60 Hz` over unreliable UDP / relay channel.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct NetInputFrame {
+    pub move_forward: f32,
+    pub move_right: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sprint: bool,
+    pub jump: bool,
+    pub wall_run: bool,
+    pub grapple: bool,
+    pub frame_dash: bool,
+    pub interact_frame: bool,
+    pub eject: bool,
+    pub extract_core: bool,
+    pub posture_order: Option<KnoxPosture>,
+    pub order_zone: Option<CapturePointId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClientInputPacket {
+    pub seq: u32,
+    pub input: NetInputFrame,
+}
+
+/// Independent personal Lantern Core ownership record per human Pilot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NetCoreOwnership {
+    CarriedByPilot,
+    PilotedFrame(u32),
+    AutonomousFrame(u32),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct PlayerNetState {
+    pub player_id: PlayerId,
+    pub ack_seq: u32,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub yaw: f32,
+    pub core_id: LanternCoreId,
+    pub core_state: NetCoreOwnership,
+    pub posture: KnoxPosture,
+    pub active_frame_id: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct FrameNetState {
+    pub id: u32,
+    pub kind: FrameModelKind,
+    pub position: [f32; 3],
+    pub yaw: f32,
+    pub power_core: Option<LanternCoreId>,
+    pub core_armor: f32,
+    pub max_core_armor: f32,
+    pub downed: bool,
+    pub severed_mask: u8,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ZoneNetState {
+    pub id: CapturePointId,
+    pub control: f32,
+    pub owner: Option<Faction>,
+}
+
+/// Authoritative `20 Hz` world snapshot broadcast by the Host.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthoritativeSnapshotPacket {
+    pub tick: u64,
+    pub militia_tickets: f32,
+    pub crown_tickets: f32,
+    pub outcome: MatchOutcome,
+    pub players: Vec<PlayerNetState>,
+    pub frames: Vec<FrameNetState>,
+    pub zones: Vec<ZoneNetState>,
+    pub alive_infantry_count: u16,
+}
+
+/// Reliable ordered domain events synchronized across all connected peers.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ReliableNetEvent {
+    PlayerAssigned {
+        player_id: PlayerId,
+        core_id: LanternCoreId,
+        spawn_pos: [f32; 3],
+    },
+    LimbSeveredSync {
+        frame_id: u32,
+        socket_index: u8,
+        origin_kind: FrameModelKind,
+        seed: u32,
+        impulse: [f32; 3],
+    },
+    FieldGraftCompletedSync {
+        frame_id: u32,
+        side_is_right: bool,
+        origin_kind: FrameModelKind,
+    },
+    CoreTransferredSync {
+        player_id: PlayerId,
+        core_id: LanternCoreId,
+        target_frame_id: Option<u32>,
+        auto_recalled: bool,
+    },
+    ZoneCapturedSync {
+        zone: CapturePointId,
+        owner: Option<Faction>,
+    },
+    MatchEndedSync {
+        winner: Faction,
+    },
+    HostClosing {
+        reason: String,
+    },
+}
+
+/// Cosmetic detached debris spawned deterministically on clients from `LimbSeveredSync`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CosmeticDebrisRecord {
+    pub frame_id: u32,
+    pub socket_index: u8,
+    pub origin_kind: FrameModelKind,
+    pub seed: u32,
+    pub impulse: Vec3,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClientConnectionState {
+    Connecting,
+    Connected {
+        player_id: PlayerId,
+        core_id: LanternCoreId,
+    },
+    ReturnedToMenu {
+        reason: String,
+    },
+}
+
+/// Per-player server-side actor tracking position, velocity, and independent Lantern Core ownership.
+struct HostedPlayer {
+    player_id: PlayerId,
+    position: Vec3,
+    velocity: Vec3,
+    yaw: f32,
+    ack_seq: u32,
+    core_id: LanternCoreId,
+    core_state: NetCoreOwnership,
+    posture: KnoxPosture,
+    active_frame_id: Option<u32>,
+}
+
+fn integrate_movement(pos: &mut Vec3, vel: &mut Vec3, input: &NetInputFrame, dt: f32) {
+    let (sin_y, cos_y) = input.yaw.sin_cos();
+    let fwd = Vec3::new(-sin_y, 0.0, -cos_y);
+    let right = Vec3::new(cos_y, 0.0, -sin_y);
+    let mut wish = fwd * input.move_forward + right * input.move_right;
+    if wish.length_squared() > 1e-6 {
+        wish = wish.normalize();
+    }
+    let speed = if input.frame_dash {
+        20.0
+    } else if input.sprint {
+        9.2
+    } else {
+        6.2
+    };
+    vel.x = wish.x * speed;
+    vel.z = wish.z * speed;
+    if input.wall_run || input.grapple {
+        vel.y = 3.2;
+    } else if input.jump && pos.y <= 0.25 {
+        vel.y = 7.8;
+    } else if pos.y > 0.2 {
+        vel.y -= 20.0 * dt;
+    } else {
+        vel.y = 0.0;
+    }
+    *pos += *vel * dt;
+    if pos.y < 0.2 {
+        pos.y = 0.2;
+        vel.y = 0.0;
+    }
+}
+
+fn now_epoch() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+}
+
+/// Transport-independent host protocol core shared by UDP loopback and Steam P2P relay.
+pub struct HostSessionCore {
+    pub server: RenetServer,
+    pub sim: HeadlessSimulation,
+    players: Vec<HostedPlayer>,
+    client_to_player: HashMap<ClientId, PlayerId>,
+    next_player_id: u64,
+    tick: u64,
+    debris_seed_counter: u32,
+}
+
+impl HostSessionCore {
+    pub fn new(scene: &SectorScene, mut sim: HeadlessSimulation, config: SkirmishConfig) -> Self {
+        sim.enable_skirmish(scene, config);
+        let host_player = HostedPlayer {
+            player_id: PlayerId(1),
+            position: scene.pilot_spawn,
+            velocity: Vec3::ZERO,
+            yaw: scene.pilot_spawn_yaw,
+            ack_seq: 0,
+            core_id: LanternCoreId(1),
+            core_state: NetCoreOwnership::CarriedByPilot,
+            posture: KnoxPosture::Follow,
+            active_frame_id: None,
+        };
+        Self {
+            server: RenetServer::new(ConnectionConfig::default()),
+            sim,
+            players: vec![host_player],
+            client_to_player: HashMap::new(),
+            next_player_id: 2,
+            tick: 0,
+            debris_seed_counter: 1,
+        }
+    }
+
+    pub fn connected_player_count(&self) -> usize {
+        self.players.len()
+    }
+
+    pub fn player_state(&self, player_id: PlayerId) -> Option<PlayerNetState> {
+        self.players
+            .iter()
+            .find(|p| p.player_id == player_id)
+            .map(hosted_to_net)
+    }
+
+    pub fn all_players(&self) -> Vec<PlayerNetState> {
+        self.players.iter().map(hosted_to_net).collect()
+    }
+
+    /// Assigns `frame_id` to `player_id`'s personal Lantern Core (autonomous or piloted).
+    pub fn assign_player_frame(
+        &mut self,
+        player_id: PlayerId,
+        frame_id: u32,
+        piloted: bool,
+    ) -> Result<(), String> {
+        let Some(player) = self.players.iter_mut().find(|p| p.player_id == player_id) else {
+            return Err(format!("unknown player {player_id:?}"));
+        };
+        let core_id = player.core_id;
+        player.active_frame_id = piloted.then_some(frame_id);
+        player.core_state = if piloted {
+            NetCoreOwnership::PilotedFrame(frame_id)
+        } else {
+            NetCoreOwnership::AutonomousFrame(frame_id)
+        };
+        self.sim
+            .set_frame_power(frame_id, ChassisPowerState::Powered { core: core_id });
+        self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
+            player_id,
+            core_id,
+            target_frame_id: Some(frame_id),
+            auto_recalled: false,
+        });
+        Ok(())
+    }
+
+    /// Destroys a Frame on the Host, triggering reliable cosmetic debris + personal Core auto-recall.
+    pub fn destroy_frame_and_sync(&mut self, frame_id: u32) {
+        let Some(frame) = self.sim.frames().into_iter().find(|f| f.id == frame_id) else {
+            return;
+        };
+        self.sim.damage_frame_limb(frame_id, LimbSocket::Core, 9999.0);
+        self.debris_seed_counter = self.debris_seed_counter.wrapping_add(1);
+        self.broadcast_reliable(&ReliableNetEvent::LimbSeveredSync {
+            frame_id,
+            socket_index: LimbSocket::Core as u8,
+            origin_kind: frame.kind,
+            seed: self.debris_seed_counter,
+            impulse: [2.5, 5.2, -1.8],
+        });
+        self.auto_recall_unmanned_core(frame_id);
+    }
+
+    fn auto_recall_unmanned_core(&mut self, frame_id: u32) {
+        let mut recalled: Vec<(PlayerId, LanternCoreId)> = Vec::new();
+        for p in &mut self.players {
+            if matches!(p.core_state, NetCoreOwnership::AutonomousFrame(fid) if fid == frame_id) {
+                p.core_state = NetCoreOwnership::CarriedByPilot;
+                p.active_frame_id = None;
+                recalled.push((p.player_id, p.core_id));
+            }
+        }
+        for (player_id, core_id) in recalled {
+            self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
+                player_id,
+                core_id,
+                target_frame_id: None,
+                auto_recalled: true,
+            });
+        }
+    }
+
+    /// Syncs a completed Field Graft across all connected clients.
+    pub fn broadcast_graft(&mut self, frame_id: u32, side: ArmSide, origin_kind: FrameModelKind) {
+        self.broadcast_reliable(&ReliableNetEvent::FieldGraftCompletedSync {
+            frame_id,
+            side_is_right: side == ArmSide::Right,
+            origin_kind,
+        });
+    }
+
+    pub fn broadcast_reliable(&mut self, event: &ReliableNetEvent) {
+        if let Ok(bytes) = serde_json::to_vec(event) {
+            self.server
+                .broadcast_message(DefaultChannel::ReliableOrdered, bytes);
+        }
+    }
+
+    fn apply_player_actions(&mut self, player_id: PlayerId, input: &NetInputFrame) {
+        if let Some(zone) = input.order_zone {
+            self.sim
+                .issue_tactical_command(TacticalCommand::OrderSquadObjective(zone));
+        }
+
+        let Some(p_idx) = self.players.iter().position(|p| p.player_id == player_id) else {
+            return;
+        };
+        let p_pos = self.players[p_idx].position;
+        let p_core = self.players[p_idx].core_id;
+        let p_state = self.players[p_idx].core_state;
+
+        if input.eject
+            && let NetCoreOwnership::PilotedFrame(fid) = p_state
+        {
+            self.players[p_idx].core_state = NetCoreOwnership::AutonomousFrame(fid);
+            self.players[p_idx].active_frame_id = None;
+            self.players[p_idx].velocity.y = 11.0;
+            self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
+                player_id,
+                core_id: p_core,
+                target_frame_id: Some(fid),
+                auto_recalled: false,
+            });
+        } else if input.extract_core
+            && let NetCoreOwnership::AutonomousFrame(fid) = p_state
+            && let Some(frame) = self.sim.frames().into_iter().find(|f| f.id == fid)
+            && frame.position.distance(p_pos) <= FRAME_INTERACT_RANGE
+        {
+            self.players[p_idx].core_state = NetCoreOwnership::CarriedByPilot;
+            self.players[p_idx].active_frame_id = None;
+            self.sim.set_frame_power(fid, ChassisPowerState::Inert);
+            self.broadcast_reliable(&ReliableNetEvent::CoreTransferredSync {
+                player_id,
+                core_id: p_core,
+                target_frame_id: None,
+                auto_recalled: false,
+            });
+        } else if input.interact_frame
+            && let Some(frame) = self
+                .sim
+                .frames()
+                .into_iter()
+                .filter(|f| {
+                    !f.occupied_by_pilot
+                        && f.position.distance(p_pos) <= FRAME_INTERACT_RANGE
+                        && match f.power {
+                            ChassisPowerState::Inert => true,
+                            ChassisPowerState::Powered { core } => core == p_core,
+                        }
+                })
+                .min_by(|a, b| {
+                    a.position
+                        .distance_squared(p_pos)
+                        .total_cmp(&b.position.distance_squared(p_pos))
+                })
+        {
+            let _ = self.assign_player_frame(player_id, frame.id, true);
+        }
+    }
+
+    pub fn step_server(&mut self, host_input: NetInputFrame, dt: f32) {
+        while let Some(ev) = self.server.get_event() {
+            match ev {
+                ServerEvent::ClientConnected { client_id } => {
+                    if self.players.len() >= MAX_HUMAN_PLAYERS {
+                        self.server.disconnect(client_id);
+                        continue;
+                    }
+                    let pid = PlayerId(self.next_player_id);
+                    let core_id = LanternCoreId(self.next_player_id as u32);
+                    self.next_player_id += 1;
+                    let spawn = self.sim.spawn_point()
+                        + Vec3::new((pid.0 as f32 - 1.0) * 3.0, 0.0, 0.0);
+                    self.players.push(HostedPlayer {
+                        player_id: pid,
+                        position: spawn,
+                        velocity: Vec3::ZERO,
+                        yaw: 0.0,
+                        ack_seq: 0,
+                        core_id,
+                        core_state: NetCoreOwnership::CarriedByPilot,
+                        posture: KnoxPosture::Follow,
+                        active_frame_id: None,
+                    });
+                    self.client_to_player.insert(client_id, pid);
+                    let msg = ReliableNetEvent::PlayerAssigned {
+                        player_id: pid,
+                        core_id,
+                        spawn_pos: spawn.to_array(),
+                    };
+                    if let Ok(bytes) = serde_json::to_vec(&msg) {
+                        self.server
+                            .send_message(client_id, DefaultChannel::ReliableOrdered, bytes);
+                    }
+                }
+                ServerEvent::ClientDisconnected { client_id, .. } => {
+                    if let Some(pid) = self.client_to_player.remove(&client_id) {
+                        self.players.retain(|p| p.player_id != pid);
+                    }
+                }
+            }
+        }
+
+        // Apply host's own input immediately.
+        if let Some(host_p) = self.players.iter_mut().find(|p| p.player_id == PlayerId(1)) {
+            host_p.yaw = host_input.yaw;
+            if let Some(posture) = host_input.posture_order {
+                host_p.posture = posture;
+            }
+            integrate_movement(&mut host_p.position, &mut host_p.velocity, &host_input, dt);
+        }
+        self.apply_player_actions(PlayerId(1), &host_input);
+
+        // Process remote clients' unreliable 60 Hz input streams.
+        let mut pending_actions: Vec<(PlayerId, NetInputFrame)> = Vec::new();
+        let client_ids: Vec<ClientId> = self.server.clients_id();
+        for cid in client_ids {
+            while let Some(bytes) = self.server.receive_message(cid, DefaultChannel::Unreliable) {
+                let Ok(pkt) = serde_json::from_slice::<ClientInputPacket>(&bytes) else {
+                    continue;
+                };
+                if let Some(&pid) = self.client_to_player.get(&cid)
+                    && let Some(player) = self.players.iter_mut().find(|p| p.player_id == pid)
+                {
+                    if pkt.seq > player.ack_seq {
+                        player.ack_seq = pkt.seq;
+                    }
+                    player.yaw = pkt.input.yaw;
+                    if let Some(posture) = pkt.input.posture_order {
+                        player.posture = posture;
+                    }
+                    integrate_movement(&mut player.position, &mut player.velocity, &pkt.input, dt);
+                    if pkt.input.interact_frame
+                        || pkt.input.eject
+                        || pkt.input.extract_core
+                        || pkt.input.order_zone.is_some()
+                    {
+                        pending_actions.push((pid, pkt.input));
+                    }
+                }
+            }
+        }
+        for (pid, input) in pending_actions {
+            self.apply_player_actions(pid, &input);
+        }
+
+        // Feed ALL connected human Pilots into SectorDirector capture zone weights.
+        let host_pos = self
+            .players
+            .iter()
+            .find(|p| p.player_id == PlayerId(1))
+            .map(|p| p.position)
+            .unwrap_or_else(|| self.sim.spawn_point());
+        let extra_allies: Vec<Vec3> = self
+            .players
+            .iter()
+            .filter(|p| p.player_id != PlayerId(1))
+            .map(|p| p.position)
+            .collect();
+        self.sim.set_extra_allied_pilots(&extra_allies);
+        self.sim
+            .set_pilot_pose(host_pos, host_input.yaw, host_input.pitch);
+        self.sim.step(crate::sim::PilotInput::default(), dt);
+
+        // Forward discrete skirmish and Frame combat events reliably to all peers.
+        for ev in self.sim.drain_skirmish_events() {
+            match ev {
+                SkirmishEvent::ZoneCaptured { zone, owner } => {
+                    self.broadcast_reliable(&ReliableNetEvent::ZoneCapturedSync { zone, owner });
+                }
+                SkirmishEvent::MatchEnded { winner } => {
+                    self.broadcast_reliable(&ReliableNetEvent::MatchEndedSync { winner });
+                }
+                _ => {}
+            }
+        }
+        for ev in self.sim.drain_frame_combat_events() {
+            match ev {
+                FrameCombatEvent::LimbSevered {
+                    frame_id,
+                    socket,
+                    origin_kind,
+                } => {
+                    self.debris_seed_counter = self.debris_seed_counter.wrapping_add(1);
+                    self.broadcast_reliable(&ReliableNetEvent::LimbSeveredSync {
+                        frame_id,
+                        socket_index: socket as u8,
+                        origin_kind,
+                        seed: self.debris_seed_counter,
+                        impulse: [1.8, 4.4, -1.2],
+                    });
+                }
+                FrameCombatEvent::FieldGraftCompleted {
+                    frame_id,
+                    side,
+                    origin_kind,
+                    ..
+                } => {
+                    self.broadcast_graft(frame_id, side, origin_kind);
+                }
+                FrameCombatEvent::FrameDowned { frame_id } => {
+                    self.auto_recall_unmanned_core(frame_id);
+                }
+                _ => {}
+            }
+        }
+
+        // Broadcast authoritative 20 Hz snapshot every 3rd fixed tick.
+        self.tick += 1;
+        if self.tick.is_multiple_of(SNAPSHOT_INTERVAL_TICKS)
+            && let Some(snap) = self.build_snapshot()
+            && let Ok(bytes) = serde_json::to_vec(&snap)
+        {
+            self.server
+                .broadcast_message(DefaultChannel::Unreliable, bytes);
+        }
+    }
+
+    pub fn build_snapshot(&self) -> Option<AuthoritativeSnapshotPacket> {
+        let sk = self.sim.skirmish_snapshot()?;
+        let combats = self.sim.frame_combat_snapshots();
+        let frames = self
+            .sim
+            .frames()
+            .into_iter()
+            .map(|f| {
+                let c = combats.iter().find(|c| c.frame_id == f.id);
+                let mut severed_mask = 0u8;
+                let downed = c.is_some_and(|c| c.downed);
+                if let Some(c) = c {
+                    for s in LimbSocket::ALL {
+                        if c.limb(s).severed {
+                            severed_mask |= 1 << (s as u8);
+                        }
+                    }
+                }
+                let power_core = match f.power {
+                    ChassisPowerState::Powered { core } => Some(core),
+                    ChassisPowerState::Inert => None,
+                };
+                FrameNetState {
+                    id: f.id,
+                    kind: f.kind,
+                    position: f.position.to_array(),
+                    yaw: f.yaw,
+                    power_core,
+                    core_armor: f.hull,
+                    max_core_armor: f.max_hull,
+                    downed,
+                    severed_mask,
+                }
+            })
+            .collect();
+        let zones = sk
+            .zones
+            .into_iter()
+            .map(|z| ZoneNetState {
+                id: z.id,
+                control: z.control,
+                owner: z.owner,
+            })
+            .collect();
+        let alive_infantry_count = sk.infantry.iter().filter(|i| i.alive).count() as u16;
+        Some(AuthoritativeSnapshotPacket {
+            tick: self.tick,
+            militia_tickets: sk.militia_tickets,
+            crown_tickets: sk.crown_tickets,
+            outcome: sk.outcome,
+            players: self.players.iter().map(hosted_to_net).collect(),
+            frames,
+            zones,
+            alive_infantry_count,
+        })
+    }
+
+    pub fn announce_closing(&mut self, reason: impl Into<String>) {
+        self.broadcast_reliable(&ReliableNetEvent::HostClosing {
+            reason: reason.into(),
+        });
+    }
+}
+
+/// Host-authoritative multiplayer skirmish session supporting 2–4 human Pilots over UDP loopback.
+pub struct HostNetSession {
+    pub core: HostSessionCore,
+    transport: NetcodeServerTransport,
+    bind_addr: SocketAddr,
+}
+
+impl Deref for HostNetSession {
+    type Target = HostSessionCore;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DerefMut for HostNetSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
+impl HostNetSession {
+    pub fn bind_loopback(
+        port: u16,
+        scene: &SectorScene,
+        sim: HeadlessSimulation,
+        config: SkirmishConfig,
+    ) -> Result<Self, String> {
+        let socket = UdpSocket::bind(("127.0.0.1", port))
+            .map_err(|e| format!("failed to bind UDP host socket: {e}"))?;
+        let bind_addr = socket
+            .local_addr()
+            .map_err(|e| format!("failed to read host socket addr: {e}"))?;
+        let core = HostSessionCore::new(scene, sim, config);
+        let server_config = ServerConfig {
+            current_time: now_epoch(),
+            max_clients: MAX_HUMAN_PLAYERS,
+            protocol_id: PROTOCOL_ID,
+            public_addresses: vec![bind_addr],
+            authentication: ServerAuthentication::Unsecure,
+        };
+        let transport = NetcodeServerTransport::new(server_config, socket)
+            .map_err(|e| format!("NetcodeServerTransport init failed: {e}"))?;
+
+        Ok(Self {
+            core,
+            transport,
+            bind_addr,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.bind_addr
+    }
+
+    pub fn step(&mut self, host_input: NetInputFrame, dt: f32) {
+        let delta = Duration::from_secs_f32(dt.max(1e-4));
+        self.core.server.update(delta);
+        if let Err(err) = self.transport.update(delta, &mut self.core.server) {
+            eprintln!("[net host] transport update error: {err}");
+        }
+        self.core.step_server(host_input, dt);
+        self.transport.send_packets(&mut self.core.server);
+    }
+
+    pub fn shutdown_gracefully(&mut self, reason: impl Into<String>) {
+        self.core.announce_closing(reason);
+        self.transport.send_packets(&mut self.core.server);
+        self.core.server.disconnect_all();
+    }
+}
+
+fn hosted_to_net(p: &HostedPlayer) -> PlayerNetState {
+    PlayerNetState {
+        player_id: p.player_id,
+        ack_seq: p.ack_seq,
+        position: p.position.to_array(),
+        velocity: p.velocity.to_array(),
+        yaw: p.yaw,
+        core_id: p.core_id,
+        core_state: p.core_state,
+        posture: p.posture,
+        active_frame_id: p.active_frame_id,
+    }
+}
+
+/// Transport-independent client protocol core with 60 Hz prediction, light reconciliation,
+/// 20 Hz interpolation, cosmetic debris sync, zone/match event tracking, and clean host exit.
+pub struct ClientSessionCore {
+    pub client: RenetClient,
+    pub state: ClientConnectionState,
+    next_seq: u32,
+    pending_inputs: VecDeque<(u32, NetInputFrame)>,
+    pub predicted_pos: Vec3,
+    pub predicted_vel: Vec3,
+    pub latest_snapshot: Option<AuthoritativeSnapshotPacket>,
+    prev_snapshot: Option<AuthoritativeSnapshotPacket>,
+    pub cosmetic_debris: Vec<CosmeticDebrisRecord>,
+    pub synced_grafts: Vec<(u32, bool, FrameModelKind)>,
+    pub synced_core_events: Vec<(PlayerId, LanternCoreId, Option<u32>, bool)>,
+    pub synced_zone_captures: Vec<(CapturePointId, Option<Faction>)>,
+    pub synced_match_winner: Option<Faction>,
+    delayed_in: VecDeque<(f32, AuthoritativeSnapshotPacket)>,
+    pub simulated_latency_sec: f32,
+    elapsed_sec: f32,
+}
+
+impl Default for ClientSessionCore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ClientSessionCore {
+    pub fn new() -> Self {
+        Self {
+            client: RenetClient::new(ConnectionConfig::default()),
+            state: ClientConnectionState::Connecting,
+            next_seq: 1,
+            pending_inputs: VecDeque::new(),
+            predicted_pos: Vec3::ZERO,
+            predicted_vel: Vec3::ZERO,
+            latest_snapshot: None,
+            prev_snapshot: None,
+            cosmetic_debris: Vec::new(),
+            synced_grafts: Vec::new(),
+            synced_core_events: Vec::new(),
+            synced_zone_captures: Vec::new(),
+            synced_match_winner: None,
+            delayed_in: VecDeque::new(),
+            simulated_latency_sec: 0.0,
+            elapsed_sec: 0.0,
+        }
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self.state, ClientConnectionState::Connected { .. })
+    }
+
+    /// Interpolates a remote player's position smoothly between the two latest 20 Hz snapshots.
+    pub fn interpolated_remote_player(&self, target: PlayerId, alpha: f32) -> Option<Vec3> {
+        let t = alpha.clamp(0.0, 1.0);
+        let curr = self
+            .latest_snapshot
+            .as_ref()?
+            .players
+            .iter()
+            .find(|p| p.player_id == target)?;
+        let curr_pos = Vec3::from_array(curr.position);
+        let prev_pos = self
+            .prev_snapshot
+            .as_ref()
+            .and_then(|s| s.players.iter().find(|p| p.player_id == target))
+            .map(|p| Vec3::from_array(p.position))
+            .unwrap_or(curr_pos);
+        Some(prev_pos.lerp(curr_pos, t))
+    }
+
+    pub fn step_client(&mut self, input: NetInputFrame, dt: f32) {
+        if matches!(self.state, ClientConnectionState::ReturnedToMenu { .. }) {
+            return;
+        }
+        self.elapsed_sec += dt;
+
+        if let Some(reason) = self.client.disconnect_reason() {
+            self.state = ClientConnectionState::ReturnedToMenu {
+                reason: format!("host disconnected: {reason}"),
+            };
+            return;
+        }
+
+        // Reliable events.
+        while let Some(bytes) = self.client.receive_message(DefaultChannel::ReliableOrdered) {
+            let Ok(ev) = serde_json::from_slice::<ReliableNetEvent>(&bytes) else {
+                continue;
+            };
+            match ev {
+                ReliableNetEvent::PlayerAssigned {
+                    player_id,
+                    core_id,
+                    spawn_pos,
+                } => {
+                    self.state = ClientConnectionState::Connected { player_id, core_id };
+                    self.predicted_pos = Vec3::from_array(spawn_pos);
+                    self.predicted_vel = Vec3::ZERO;
+                }
+                ReliableNetEvent::LimbSeveredSync {
+                    frame_id,
+                    socket_index,
+                    origin_kind,
+                    seed,
+                    impulse,
+                } => {
+                    self.cosmetic_debris.push(CosmeticDebrisRecord {
+                        frame_id,
+                        socket_index,
+                        origin_kind,
+                        seed,
+                        impulse: Vec3::from_array(impulse),
+                    });
+                }
+                ReliableNetEvent::FieldGraftCompletedSync {
+                    frame_id,
+                    side_is_right,
+                    origin_kind,
+                } => {
+                    self.synced_grafts
+                        .push((frame_id, side_is_right, origin_kind));
+                }
+                ReliableNetEvent::CoreTransferredSync {
+                    player_id,
+                    core_id,
+                    target_frame_id,
+                    auto_recalled,
+                } => {
+                    self.synced_core_events
+                        .push((player_id, core_id, target_frame_id, auto_recalled));
+                }
+                ReliableNetEvent::ZoneCapturedSync { zone, owner } => {
+                    self.synced_zone_captures.push((zone, owner));
+                    if let Some(snap) = &mut self.latest_snapshot
+                        && let Some(z) = snap.zones.iter_mut().find(|z| z.id == zone)
+                    {
+                        z.owner = owner;
+                    }
+                }
+                ReliableNetEvent::MatchEndedSync { winner } => {
+                    self.synced_match_winner = Some(winner);
+                    if let Some(snap) = &mut self.latest_snapshot {
+                        snap.outcome = MatchOutcome::Victory { winner };
+                    }
+                }
+                ReliableNetEvent::HostClosing { reason } => {
+                    self.state = ClientConnectionState::ReturnedToMenu { reason };
+                    return;
+                }
+            }
+        }
+
+        // Send 60 Hz predicted input packet.
+        if self.is_connected() {
+            let seq = self.next_seq;
+            self.next_seq = self.next_seq.wrapping_add(1);
+            integrate_movement(&mut self.predicted_pos, &mut self.predicted_vel, &input, dt);
+            self.pending_inputs.push_back((seq, input));
+            if self.pending_inputs.len() > 180 {
+                self.pending_inputs.pop_front();
+            }
+            if let Ok(bytes) = serde_json::to_vec(&ClientInputPacket { seq, input }) {
+                self.client
+                    .send_message(DefaultChannel::Unreliable, bytes);
+            }
+        }
+
+        // Collect 20 Hz snapshots (optionally delayed by `simulated_latency_sec`).
+        while let Some(bytes) = self.client.receive_message(DefaultChannel::Unreliable) {
+            if let Ok(pkt) = serde_json::from_slice::<AuthoritativeSnapshotPacket>(&bytes) {
+                if self.simulated_latency_sec > 0.0 {
+                    self.delayed_in
+                        .push_back((self.elapsed_sec + self.simulated_latency_sec, pkt));
+                } else {
+                    self.apply_authoritative_snapshot(pkt, dt);
+                }
+            }
+        }
+        while let Some((ready_at, _)) = self.delayed_in.front() {
+            if *ready_at <= self.elapsed_sec {
+                if let Some((_, pkt)) = self.delayed_in.pop_front() {
+                    self.apply_authoritative_snapshot(pkt, dt);
+                }
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn apply_authoritative_snapshot(&mut self, mut pkt: AuthoritativeSnapshotPacket, dt: f32) {
+        if let Some(winner) = self.synced_match_winner {
+            pkt.outcome = MatchOutcome::Victory { winner };
+        }
+        if let ClientConnectionState::Connected { player_id, .. } = self.state
+            && let Some(auth_me) = pkt.players.iter().find(|p| p.player_id == player_id)
+        {
+            while self
+                .pending_inputs
+                .front()
+                .is_some_and(|(seq, _)| *seq <= auth_me.ack_seq)
+            {
+                self.pending_inputs.pop_front();
+            }
+            let mut replay_pos = Vec3::from_array(auth_me.position);
+            let mut replay_vel = Vec3::from_array(auth_me.velocity);
+            for &(_, pending) in &self.pending_inputs {
+                integrate_movement(&mut replay_pos, &mut replay_vel, &pending, dt);
+            }
+            let drift = (replay_pos - self.predicted_pos).length();
+            if drift > 2.5 {
+                self.predicted_pos = replay_pos;
+                self.predicted_vel = replay_vel;
+            } else {
+                self.predicted_pos = self.predicted_pos.lerp(replay_pos, 0.35);
+                self.predicted_vel = self.predicted_vel.lerp(replay_vel, 0.35);
+            }
+        }
+        self.prev_snapshot = self.latest_snapshot.replace(pkt);
+    }
+}
+
+/// Client-side networking session over UDP loopback.
+pub struct ClientNetSession {
+    pub core: ClientSessionCore,
+    transport: NetcodeClientTransport,
+}
+
+impl Deref for ClientNetSession {
+    type Target = ClientSessionCore;
+    fn deref(&self) -> &Self::Target {
+        &self.core
+    }
+}
+
+impl DerefMut for ClientNetSession {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.core
+    }
+}
+
+impl ClientNetSession {
+    pub fn connect_loopback(server_addr: SocketAddr, client_id: u64) -> Result<Self, String> {
+        let socket = UdpSocket::bind("127.0.0.1:0")
+            .map_err(|e| format!("failed to bind client UDP socket: {e}"))?;
+        let current_time = now_epoch();
+        let auth = ClientAuthentication::Unsecure {
+            server_addr,
+            client_id,
+            user_data: None,
+            protocol_id: PROTOCOL_ID,
+        };
+        let transport = NetcodeClientTransport::new(current_time, auth, socket)
+            .map_err(|e| format!("NetcodeClientTransport init failed: {e}"))?;
+        Ok(Self {
+            core: ClientSessionCore::new(),
+            transport,
+        })
+    }
+
+    pub fn step(&mut self, input: NetInputFrame, dt: f32) {
+        if matches!(self.core.state, ClientConnectionState::ReturnedToMenu { .. }) {
+            return;
+        }
+        let delta = Duration::from_secs_f32(dt.max(1e-4));
+        self.core.client.update(delta);
+        if let Err(err) = self.transport.update(delta, &mut self.core.client) {
+            self.core.state = ClientConnectionState::ReturnedToMenu {
+                reason: format!("transport error: {err}"),
+            };
+            return;
+        }
+        self.core.step_client(input, dt);
+        if let Err(err) = self.transport.send_packets(&mut self.core.client) {
+            self.core.state = ClientConnectionState::ReturnedToMenu {
+                reason: format!("send failed: {err}"),
+            };
+        }
+    }
+}

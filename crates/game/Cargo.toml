@@ -13,5 +13,9 @@ glam.workspace = true
 kira.workspace = true
 orbital-rebellion-engine = { path = "../engine" }
 pollster.workspace = true
+renet.workspace = true
+renet_netcode.workspace = true
+renet_steam.workspace = true
+steamworks.workspace = true
 wgpu.workspace = true
 winit.workspace = true

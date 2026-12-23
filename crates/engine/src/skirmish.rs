@@ -178,6 +178,7 @@ pub(crate) struct SectorDirector {
     pub combat_intensity: f32,
     pub home_spawn: Vec3,
     pub ai_tick_counter: u64,
+    pub extra_allied_pilots: Vec<Vec3>,
 }
 
 impl SectorDirector {
@@ -235,6 +236,7 @@ impl SectorDirector {
             combat_intensity: 0.25,
             home_spawn: scene.pilot_spawn,
             ai_tick_counter: 0,
+            extra_allied_pilots: Vec::new(),
         }
     }
 
@@ -332,6 +334,14 @@ impl SectorDirector {
                 match self.config.pilot_faction {
                     Faction::ContinentalMilitia => militia_weight += 1.5,
                     Faction::OrbitalCrown => crown_weight += 1.5,
+                }
+            }
+            for &ally_pos in &self.extra_allied_pilots {
+                if horiz_dist(ally_pos, zone.position) <= zone.radius {
+                    match self.config.pilot_faction {
+                        Faction::ContinentalMilitia => militia_weight += 1.5,
+                        Faction::OrbitalCrown => crown_weight += 1.5,
+                    }
                 }
             }
             for inf in &self.infantry {

@@ -71,6 +71,29 @@ pub fn append_infantry_bots(out: &mut DynamicMeshes, bots: &[InfantryBotSnapshot
     }
 }
 
+/// Appends distinct ally capsules for connected remote human Pilots in online skirmish.
+pub fn append_remote_pilots(out: &mut DynamicMeshes, poses: &[(Vec3, f32)]) {
+    for &(pos, yaw) in poses {
+        let rot = Quat::from_rotation_y(yaw);
+        append_oriented_box(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            pos + Vec3::Y * 0.96,
+            rot,
+            Vec3::new(0.26, 0.40, 0.18),
+            [0.24, 0.62, 0.86, 1.0],
+        );
+        append_oriented_box(
+            &mut out.outlined_verts,
+            &mut out.outlined_indices,
+            pos + Vec3::Y * 1.56,
+            rot,
+            Vec3::new(0.18, 0.19, 0.18),
+            [0.95, 0.80, 0.34, 1.0],
+        );
+    }
+}
+
 pub struct ViewmodelState<'a> {
     pub camera: CameraView,
     pub weapon: WeaponState,

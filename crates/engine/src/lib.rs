@@ -5,6 +5,7 @@ pub mod frame;
 pub mod frame_combat;
 pub mod knox;
 pub mod nav;
+pub mod net;
 pub mod scene;
 pub mod sim;
 pub mod skirmish;
@@ -34,6 +35,11 @@ pub use knox::{
 pub use nav::{
     BakedNavMap, DualScaleNavMaps, NavActorScale, NavBakePreset, bake_nav_map,
     scene_colliders_to_trimesh,
+};
+pub use net::{
+    AuthoritativeSnapshotPacket, ClientConnectionState, ClientNetSession, ClientSessionCore,
+    CosmeticDebrisRecord, FrameNetState, HostNetSession, HostSessionCore, MAX_HUMAN_PLAYERS,
+    NetCoreOwnership, NetInputFrame, PlayerId, PlayerNetState, ReliableNetEvent, ZoneNetState,
 };
 pub use scene::{
     CapturePointId, CaptureZoneSpawn, ColliderSpec, FoliageSpawn, FrameSpawn,

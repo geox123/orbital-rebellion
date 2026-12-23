@@ -462,6 +462,13 @@ impl HeadlessSimulation {
         std::mem::take(&mut self.skirmish_events)
     }
 
+    pub fn set_extra_allied_pilots(&mut self, positions: &[Vec3]) {
+        if let Some(director) = &mut self.skirmish {
+            director.extra_allied_pilots.clear();
+            director.extra_allied_pilots.extend_from_slice(positions);
+        }
+    }
+
     pub fn issue_tactical_command(&mut self, cmd: TacticalCommand) {
         match cmd {
             TacticalCommand::OrderPartnerPosture(posture) => {
@@ -884,6 +891,12 @@ impl HeadlessSimulation {
             .get::<&mut PilotComponent>(self.pilot_entity)
             .expect("pilot entity exists");
         pilot.carried_core = core;
+    }
+
+    pub fn set_frame_power(&mut self, frame_id: u32, power: ChassisPowerState) {
+        if let Some(frame) = self.frames.iter_mut().find(|f| f.id == frame_id) {
+            frame.power = power;
+        }
     }
 
     pub fn set_frame_pose(&mut self, frame_id: u32, pos: Vec3, yaw: f32) {
@@ -1485,6 +1498,10 @@ impl HeadlessSimulation {
 
     pub fn tuning(&self) -> &PilotTuning {
         &self.tuning
+    }
+
+    pub fn weapons(&self) -> &WeaponCatalog {
+        &self.weapons
     }
 
     /// Applies updated Pilot tuning values in-place without resetting world state or pose.
