@@ -25,4 +25,22 @@
     field_graft_duration: 1.50,
     field_graft_range: 4.8,
     frame_pickup_range: 4.4,
+    weapon_specs: [
+        (
+            kind: FrameRailMusket,
+            display_name: "FRAME RAIL-MUSKET",
+            damage: 85.0,
+            fire_interval: 0.65,
+            max_range: 200.0,
+            automatic: false,
+        ),
+        (
+            kind: CrownHeavyAutocannon,
+            display_name: "CROWN HEAVY AUTOCANNON",
+            damage: 38.0,
+            fire_interval: 0.18,
+            max_range: 170.0,
+            automatic: true,
+        ),
+    ],
 )

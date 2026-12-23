@@ -71,7 +71,7 @@ struct ObjectUniforms {
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CockpitUniforms {
     params: [f32; 4],
-    extra: [f32; 4],
+    status_flags: [f32; 4],
 }
 
 struct FrameGpuMesh {
@@ -307,7 +307,7 @@ impl GpuRenderer {
             label: Some("cockpit_uniforms"),
             contents: bytemuck::bytes_of(&CockpitUniforms {
                 params: [0.0, 0.0, 0.0, 16.0 / 9.0],
-                extra: [0.0, 0.0, 0.0, 0.0],
+                status_flags: [0.0, 0.0, 0.0, 0.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -531,7 +531,7 @@ impl GpuRenderer {
                     },
                     aspect,
                 ],
-                extra: [
+                status_flags: [
                     if overlay.optics_comms_degraded {
                         1.0
                     } else {

@@ -353,11 +353,15 @@ impl ApplicationHandler for App {
                                 state.jettison_queued = true;
                             } else if cfg!(debug_assertions) && code == KeyCode::KeyK && !event.repeat {
                                 if let Some(active) = state.sim.active_frame() {
-                                    state.sim.damage_frame_limb(active.id, LimbSocket::RightArm, 45.0);
+                                    state.sim.damage_frame(active.id, 80.0);
                                 }
                             } else if cfg!(debug_assertions) && code == KeyCode::KeyL && !event.repeat {
                                 if let Some(active) = state.sim.active_frame() {
                                     state.sim.damage_frame_limb(active.id, LimbSocket::Head, 40.0);
+                                }
+                            } else if cfg!(debug_assertions) && code == KeyCode::KeyO && !event.repeat {
+                                if let Some(active) = state.sim.active_frame() {
+                                    state.sim.damage_frame_limb(active.id, LimbSocket::RightArm, 45.0);
                                 }
                             } else if code == KeyCode::Backspace && !event.repeat {
                                 state.sim.respawn_pilot();
@@ -479,7 +483,8 @@ impl ApplicationHandler for App {
                                 Some("LEFT ARM SEVERED — SHIELD LOST".to_string())
                             }
                             FrameCombatEvent::PrimaryWeaponDropped { weapon, .. } => {
-                                Some(format!("RIGHT ARM SEVERED — DROPPED {}", weapon.display_name()))
+                                let name = state.sim.frame_tuning().weapon_spec(weapon).display_name;
+                                Some(format!("RIGHT ARM SEVERED — DROPPED {name}"))
                             }
                             FrameCombatEvent::PrimaryWeaponOffline { .. } => {
                                 Some("PRIMARY WEAPON OFFLINE — FIELD GRAFT RIGHT ARM".to_string())
@@ -491,7 +496,9 @@ impl ApplicationHandler for App {
                                 Some("CHASSIS DOWNED — LIMBS SALVAGEABLE".to_string())
                             }
                             FrameCombatEvent::FrameWeaponPickedUp { picked_up, .. } => {
-                                Some(format!("PICKED UP {}", picked_up.display_name()))
+                                let name =
+                                    state.sim.frame_tuning().weapon_spec(picked_up).display_name;
+                                Some(format!("PICKED UP {name}"))
                             }
                             FrameCombatEvent::ArmJettisonBlocked { .. } => {
                                 Some("JETTISON BLOCKED — ARM INTACT".to_string())
@@ -738,6 +745,7 @@ impl ApplicationHandler for App {
                         view_proj,
                         grapple_hint,
                         time_sec,
+                        frame_tuning: state.sim.frame_tuning(),
                     };
                     draw_pilot_hud(ui, &params);
                 });
@@ -984,6 +992,7 @@ struct HudParams<'a> {
     view_proj: Mat4,
     grapple_hint: Option<Vec3>,
     time_sec: f32,
+    frame_tuning: &'a FrameTuning,
 }
 
 fn project_world_to_screen(view_proj: Mat4, world: Vec3, rect: egui::Rect) -> Option<egui::Pos2> {
@@ -1278,8 +1287,8 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                     if let Some(combat) = params.active_combat {
                         let wpn_label = combat
                             .primary_weapon
-                            .map(|w| w.display_name())
-                            .unwrap_or("PRIMARY OFFLINE");
+                            .map(|w| params.frame_tuning.weapon_spec(w).display_name)
+                            .unwrap_or_else(|| "PRIMARY OFFLINE".to_string());
                         ui.colored_label(
                             if combat.primary_weapon.is_some() {
                                 egui::Color32::from_rgb(245, 224, 178)
@@ -1432,7 +1441,10 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
                     .show(ui, |ui| {
                         ui.colored_label(
                             egui::Color32::from_rgb(252, 232, 180),
-                            format!("[E] PICK UP {}", wpn.kind.display_name()),
+                            format!(
+                                "[E] PICK UP {}",
+                                params.frame_tuning.weapon_spec(wpn.kind).display_name
+                            ),
                         );
                     });
             });
@@ -1474,7 +1486,7 @@ fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
         .show(&ctx, |ui| {
             let prompt = if params.active_frame.is_some() {
                 if cfg!(debug_assertions) {
-                    "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · K/L Limb Dmg (Dbg)"
+                    "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · K/L/O Dmg (Dbg)"
                 } else {
                     "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · F5 Assets"
                 }

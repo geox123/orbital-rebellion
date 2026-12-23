@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use glam::Vec3;
 use orbital_rebellion_engine::{
-    ArmSide, FIXED_DT, FrameCombatEvent, FrameModelKind, FramePartKind, FramePrototype,
+    ArmSide, FIXED_DT, FrameCombatEvent, FrameEvent, FrameModelKind, FramePartKind, FramePrototype,
     FrameRigDimensions, FrameTuning, FrameWeaponKind, HeadlessSimulation, LimbSocket, PilotInput,
-    PilotTuning, SectorScene, solve_two_bone_ik,
+    PilotTuning, SectorScene, limb_local_bounds, solve_two_bone_ik,
 };
 
 fn repo_path(rel: &str) -> PathBuf {
@@ -167,7 +167,7 @@ fn destroying_limbs_applies_penalties_buffers_via_pauldrons_and_spawns_tumbling_
     // Drop shield guard.
     sim.step(PilotInput::default(), FIXED_DT);
 
-    // 2. Pauldron absorbs 50% of RightArm damage while intact.
+    // 2. Pauldron absorbs 50% of RightArm damage while intact; once destroyed, buffer stops.
     let _ = sim.drain_frame_combat_events();
     sim.damage_frame_limb(frame_id, LimbSocket::RightArm, 40.0);
     let c = sim.frame_combat_snapshot(frame_id).unwrap();
@@ -178,6 +178,33 @@ fn destroying_limbs_applies_penalties_buffers_via_pauldrons_and_spawns_tumbling_
         FrameCombatEvent::LimbDamaged {
             socket: LimbSocket::RightArm,
             buffered_by_pauldron: true,
+            ..
+        }
+    )));
+    sim.damage_frame_limb(frame_id, LimbSocket::RightPauldron, 100.0);
+    assert!(
+        sim.frame_combat_snapshot(frame_id)
+            .unwrap()
+            .limb(LimbSocket::RightPauldron)
+            .severed
+    );
+    let _ = sim.drain_frame_combat_events();
+    sim.damage_frame_limb(frame_id, LimbSocket::RightArm, 20.0);
+    assert!(
+        (sim.frame_combat_snapshot(frame_id)
+            .unwrap()
+            .limb(LimbSocket::RightArm)
+            .durability
+            - 70.0)
+            .abs()
+            < 1e-2,
+        "after pauldron destruction, arm must take 100% of incoming damage (90->70)"
+    );
+    assert!(sim.drain_frame_combat_events().iter().any(|e| matches!(
+        e,
+        FrameCombatEvent::LimbDamaged {
+            socket: LimbSocket::RightArm,
+            buffered_by_pauldron: false,
             ..
         }
     )));
@@ -198,7 +225,7 @@ fn destroying_limbs_applies_penalties_buffers_via_pauldrons_and_spawns_tumbling_
         FrameCombatEvent::OpticsCommsDegraded { frame_id: id } if *id == frame_id
     )));
 
-    // 4. Destroying LeftArm drops off-hand shield and spawns tumbling debris.
+    // 4. Destroying LeftArm drops off-hand shield (blocking shield_block) and spawns non-salvageable debris.
     let _ = sim.drain_frame_combat_events();
     sim.damage_frame_limb(frame_id, LimbSocket::LeftArm, 300.0);
     let c = sim.frame_combat_snapshot(frame_id).unwrap();
@@ -209,6 +236,26 @@ fn destroying_limbs_applies_penalties_buffers_via_pauldrons_and_spawns_tumbling_
         e,
         FrameCombatEvent::OffhandShieldLost { frame_id: id } if *id == frame_id
     )));
+    sim.step(
+        PilotInput {
+            shield_block: true,
+            ..PilotInput::default()
+        },
+        FIXED_DT,
+    );
+    assert!(
+        !sim.frame_combat_snapshot(frame_id).unwrap().shield_raised,
+        "shield_block must fail after LeftArm is severed"
+    );
+    let living_left_debris = sim
+        .severed_debris()
+        .into_iter()
+        .find(|d| d.source_frame_id == frame_id && d.socket == LimbSocket::LeftArm)
+        .expect("severed LeftArm debris exists");
+    assert_eq!(
+        living_left_debris.salvageable_arm, None,
+        "ruined 0-HP arm severed from a living Frame must not be salvageable"
+    );
 
     // 5. Destroying RightArm drops primary weapon onto ground and blocks firing.
     let _ = sim.drain_frame_combat_events();
@@ -263,14 +310,44 @@ fn destroying_limbs_applies_penalties_buffers_via_pauldrons_and_spawns_tumbling_
         "expected debris to rotate/tumble"
     );
 
-    // 6. Critical Core damage sets warning, and 0 Core downs the Frame and sheds surviving limbs.
+    // 6. Critical Core damage sets warning, 0 Core auto-ejects occupied Pilot and downs the Frame.
     let _ = sim.drain_frame_combat_events();
+    let _ = sim.drain_frame_events();
     sim.damage_frame_limb(frame_id, LimbSocket::Core, 300.0);
     assert!(sim.active_frame().unwrap().critical_eject_warning);
     assert!(sim.drain_frame_combat_events().iter().any(|e| matches!(
         e,
         FrameCombatEvent::CoreCritical { frame_id: id } if *id == frame_id
     )));
+    sim.damage_frame_limb(frame_id, LimbSocket::Core, 200.0);
+    assert!(sim.frame_combat_snapshot(frame_id).unwrap().downed);
+    assert_eq!(sim.snapshot().active_frame_id, None);
+    assert!(sim.drain_frame_events().iter().any(|e| matches!(
+        e,
+        FrameEvent::PilotEjected { frame_id: id, .. } if *id == frame_id
+    )));
+
+    // Actual Pilot rifle hitscan shot hits RoyalDragoon's Head limb OBB cleanly (horizontal ray above Core).
+    let dragoon_combat = sim.frame_combat_snapshot(dragoon_id).unwrap();
+    let (head_local, _) = limb_local_bounds(FrameModelKind::RoyalDragoon, LimbSocket::Head);
+    let head_world = dragoon_combat.position + dragoon_combat.tilt_rotation() * head_local;
+    let shoot_pos = Vec3::new(head_world.x, head_world.y - 1.65, head_world.z + 6.0);
+    sim.set_pilot_pose(shoot_pos, 0.0, 0.0);
+    sim.step(
+        PilotInput {
+            fire: true,
+            ..PilotInput::default()
+        },
+        FIXED_DT,
+    );
+    assert!(
+        sim.frame_combat_snapshot(dragoon_id)
+            .unwrap()
+            .limb(LimbSocket::Head)
+            .durability
+            < 75.0,
+        "expected Pilot rifle raycast to hit RoyalDragoon Head OBB"
+    );
 
     let _ = sim.drain_frame_combat_events();
     sim.damage_frame_limb(dragoon_id, LimbSocket::RightArm, 30.0); // partial damage before downing
@@ -353,63 +430,69 @@ fn healthy_arm_picks_up_dropped_frame_weapon_directly_and_blocks_intact_jettison
         } if *id == frame_id
     )));
 
-    // 2. Manual jettison of an intact arm is blocked.
-    let _ = sim.drain_frame_combat_events();
-    sim.step(
-        PilotInput {
-            jettison_arm: Some(ArmSide::Right),
-            ..PilotInput::default()
-        },
-        FIXED_DT,
-    );
-    assert!(
-        !sim.frame_combat_snapshot(frame_id)
-            .unwrap()
-            .limb(LimbSocket::RightArm)
-            .severed
-    );
-    assert!(sim.drain_frame_combat_events().iter().any(|e| matches!(
-        e,
-        FrameCombatEvent::ArmJettisonBlocked {
-            frame_id: id,
-            side: ArmSide::Right,
-        } if *id == frame_id
-    )));
-
-    // 3. Field Grafting over an undamaged arm is blocked and edge-triggered.
-    sim.damage_frame_limb(dragoon_id, LimbSocket::Core, 500.0);
-    settle(&mut sim, 15);
-    let debris = sim
-        .severed_debris()
-        .into_iter()
-        .find(|d| d.source_frame_id == dragoon_id && d.salvageable_arm == Some(ArmSide::Right))
-        .expect("downed Dragoon right arm debris");
-    sim.set_frame_pose(frame_id, Vec3::new(debris.position.x, 0.05, debris.position.z + 1.5), 0.0);
-    let _ = sim.drain_frame_combat_events();
-    for _ in 0..5 {
+    // 2. Manual jettison of intact arms (both Right and Left) is blocked.
+    for side in [ArmSide::Right, ArmSide::Left] {
+        let _ = sim.drain_frame_combat_events();
         sim.step(
             PilotInput {
-                graft: true,
+                jettison_arm: Some(side),
                 ..PilotInput::default()
             },
             FIXED_DT,
         );
+        assert!(
+            !sim.frame_combat_snapshot(frame_id)
+                .unwrap()
+                .limb(side.socket())
+                .severed
+        );
+        assert!(sim.drain_frame_combat_events().iter().any(|e| matches!(
+            e,
+            FrameCombatEvent::ArmJettisonBlocked {
+                frame_id: id,
+                side: s,
+            } if *id == frame_id && *s == side
+        )));
     }
-    assert_eq!(sim.frame_combat_snapshot(frame_id).unwrap().active_graft, None);
-    let blocked_count = sim
-        .drain_frame_combat_events()
-        .iter()
-        .filter(|e| {
-            matches!(
-                e,
-                FrameCombatEvent::FieldGraftBlockedIntactArm {
-                    frame_id: id,
-                    side: ArmSide::Right,
-                } if *id == frame_id
-            )
-        })
-        .count();
-    assert_eq!(blocked_count, 1, "blocked graft event must be edge-triggered");
+
+    // 3. Field Grafting over undamaged arms (both Right and Left) is blocked and edge-triggered.
+    sim.damage_frame_limb(dragoon_id, LimbSocket::Core, 500.0);
+    settle(&mut sim, 90);
+    for side in [ArmSide::Right, ArmSide::Left] {
+        let debris = sim
+            .severed_debris()
+            .into_iter()
+            .find(|d| d.source_frame_id == dragoon_id && d.salvageable_arm == Some(side))
+            .expect("downed Dragoon arm debris");
+        sim.set_frame_pose(frame_id, Vec3::new(debris.position.x, 0.05, debris.position.z), 0.0);
+        let _ = sim.drain_frame_combat_events();
+        for _ in 0..5 {
+            sim.step(
+                PilotInput {
+                    graft: true,
+                    ..PilotInput::default()
+                },
+                FIXED_DT,
+            );
+        }
+        assert_eq!(sim.frame_combat_snapshot(frame_id).unwrap().active_graft, None);
+        let blocked_count = sim
+            .drain_frame_combat_events()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    FrameCombatEvent::FieldGraftBlockedIntactArm {
+                        frame_id: id,
+                        side: s,
+                    } if *id == frame_id && *s == side
+                )
+            })
+            .count();
+        assert_eq!(blocked_count, 1, "blocked graft event must be edge-triggered for {side:?}");
+        // Release graft before testing next side.
+        sim.step(PilotInput::default(), FIXED_DT);
+    }
 }
 
 #[test]
@@ -429,10 +512,11 @@ fn damaged_or_destroyed_shoulder_socket_field_grafts_severed_arm_in_1_5s_adoptin
         .unwrap()
         .id;
 
-    // Damage Dragoon's RightArm (70 dmg with 50% pauldron absorption -> 75.0 remaining armor), then down it.
+    // Damage Dragoon's RightArm (70 dmg with 50% pauldron absorption -> 75.0 remaining) & LeftArm (40 -> 90.0), then down it.
     sim.damage_frame_limb(dragoon_id, LimbSocket::RightArm, 70.0);
+    sim.damage_frame_limb(dragoon_id, LimbSocket::LeftArm, 40.0);
     sim.damage_frame_limb(dragoon_id, LimbSocket::Core, 500.0);
-    settle(&mut sim, 15);
+    settle(&mut sim, 90);
     let dragoon_right_debris = sim
         .severed_debris()
         .into_iter()
@@ -489,9 +573,25 @@ fn damaged_or_destroyed_shoulder_socket_field_grafts_severed_arm_in_1_5s_adoptin
     sim.step(PilotInput::default(), FIXED_DT);
     assert_eq!(sim.frame_combat_snapshot(frame_id).unwrap().active_graft, None);
 
-    // Hold graft for ~1.58s (95 ticks at 60 Hz) -> completes magnetic clamp!
+    // Hold graft for 84 ticks (1.40s < 1.50s) -> must still be incomplete, then 11 more ticks completes it.
     let _ = sim.drain_frame_combat_events();
-    for _ in 0..95 {
+    for _ in 0..84 {
+        sim.step(
+            PilotInput {
+                graft: true,
+                ..PilotInput::default()
+            },
+            FIXED_DT,
+        );
+    }
+    assert!(
+        sim.frame_combat_snapshot(frame_id)
+            .unwrap()
+            .active_graft
+            .is_some(),
+        "Field Grafting must not finish before ~1.5s"
+    );
+    for _ in 0..11 {
         sim.step(
             PilotInput {
                 graft: true,
@@ -562,6 +662,11 @@ fn damaged_or_destroyed_shoulder_socket_field_grafts_severed_arm_in_1_5s_adoptin
     assert_eq!(
         after_left.limb(LimbSocket::LeftArm).origin_kind,
         FrameModelKind::RoyalDragoon
+    );
+    assert!(
+        (after_left.limb(LimbSocket::LeftArm).durability - 90.0).abs() < 1e-2,
+        "expected grafted LeftArm to adopt remaining armor 90.0, got {}",
+        after_left.limb(LimbSocket::LeftArm).durability
     );
     assert!(after_left.has_offhand_shield);
 }

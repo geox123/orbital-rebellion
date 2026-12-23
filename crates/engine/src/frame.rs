@@ -6,6 +6,7 @@ use glam::{Mat3, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
+use crate::frame_combat::{FrameWeaponKind, FrameWeaponSpec};
 use crate::scene::{SceneMesh, SceneVertex, compute_smooth_outline_normals};
 
 /// Prototype model line for a seven-meter Tactical Frame.
@@ -220,9 +221,18 @@ pub struct FrameTuning {
     pub field_graft_duration: f32,
     pub field_graft_range: f32,
     pub frame_pickup_range: f32,
+    pub weapon_specs: Vec<FrameWeaponSpec>,
 }
 
 impl FrameTuning {
+    pub fn weapon_spec(&self, kind: FrameWeaponKind) -> FrameWeaponSpec {
+        self.weapon_specs
+            .iter()
+            .find(|s| s.kind == kind)
+            .cloned()
+            .unwrap_or_else(|| kind.spec())
+    }
+
     pub fn embedded_default() -> Self {
         Self::from_ron_str(include_str!("../../../assets/tuning/frame.ron"))
             .expect("embedded assets/tuning/frame.ron must be valid")

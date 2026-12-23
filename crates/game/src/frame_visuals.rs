@@ -25,8 +25,8 @@ pub fn build_frame_visuals(
 ) {
     frame_draws.clear();
 
-    // Active magnetic Field Graft target lookup so the pulled debris levitates smoothly into the socket.
-    let mut active_graft_target: Option<(u32, Vec3, f32)> = None;
+    // Active magnetic Field Graft targets keyed by debris_id so each pulled limb levitates smoothly.
+    let mut active_graft_targets: Vec<(u32, Vec3, Quat, f32)> = Vec::new();
 
     for combat in combats {
         let frame_snap = frames.iter().find(|f| f.id == combat.frame_id);
@@ -38,20 +38,20 @@ pub fn build_frame_visuals(
         } else {
             [0.66, 0.68, 0.72, 1.0]
         };
+        let tilt_rot = combat.tilt_rotation();
 
         if let Some(graft) = combat.active_graft {
             let target_pos = match graft.side {
                 ArmSide::Left => combat.left_arm_pose.shoulder,
                 ArmSide::Right => combat.right_arm_pose.shoulder,
             };
-            active_graft_target = Some((graft.debris_id, target_pos, graft.progress()));
+            active_graft_targets.push((graft.debris_id, target_pos, tilt_rot, graft.progress()));
         }
 
         if skip_frame_id == Some(combat.frame_id) {
             continue;
         }
 
-        let tilt_rot = combat.tilt_rotation();
         let dims = FrameRigDimensions::for_kind(combat.kind);
 
         // 1. Torso and legs.
@@ -63,32 +63,20 @@ pub fn build_frame_visuals(
         });
 
         // 2. Head & pauldrons when unsevered.
-        if !combat.limb(LimbSocket::Head).severed {
-            let head_pos = combat.position + tilt_rot * dims.neck;
-            frame_draws.push(FrameDrawCall {
-                origin_kind: combat.limb(LimbSocket::Head).origin_kind,
-                part: FramePartKind::Head,
-                model: Mat4::from_rotation_translation(tilt_rot, head_pos),
-                tint,
-            });
-        }
-        if !combat.limb(LimbSocket::LeftPauldron).severed {
-            let pos = combat.position + tilt_rot * dims.left_pauldron;
-            frame_draws.push(FrameDrawCall {
-                origin_kind: combat.limb(LimbSocket::LeftPauldron).origin_kind,
-                part: FramePartKind::LeftPauldron,
-                model: Mat4::from_rotation_translation(tilt_rot, pos),
-                tint,
-            });
-        }
-        if !combat.limb(LimbSocket::RightPauldron).severed {
-            let pos = combat.position + tilt_rot * dims.right_pauldron;
-            frame_draws.push(FrameDrawCall {
-                origin_kind: combat.limb(LimbSocket::RightPauldron).origin_kind,
-                part: FramePartKind::RightPauldron,
-                model: Mat4::from_rotation_translation(tilt_rot, pos),
-                tint,
-            });
+        for (socket, part, offset) in [
+            (LimbSocket::Head, FramePartKind::Head, dims.neck),
+            (LimbSocket::LeftPauldron, FramePartKind::LeftPauldron, dims.left_pauldron),
+            (LimbSocket::RightPauldron, FramePartKind::RightPauldron, dims.right_pauldron),
+        ] {
+            let state = combat.limb(socket);
+            if !state.severed {
+                frame_draws.push(FrameDrawCall {
+                    origin_kind: state.origin_kind,
+                    part,
+                    model: Mat4::from_rotation_translation(tilt_rot, combat.position + tilt_rot * offset),
+                    tint,
+                });
+            }
         }
 
         // 3. Articulated LeftArm (adopts grafted origin_kind) + off-hand buckler shield.
@@ -138,17 +126,17 @@ pub fn build_frame_visuals(
         }
     }
 
-    // 5. Tumbling severed limbs & magnetic Field Graft pull-in arcs.
+    // 5. Tumbling severed limbs (including forearm/hand + mounted gear) & magnetic Field Graft pull-in arcs.
     for d in debris {
         let mut draw_pos = d.position;
         let mut draw_rot = d.rotation;
         let mut tint = [0.86, 0.82, 0.78, 1.0];
-        if let Some((target_id, socket_pos, progress)) = active_graft_target
-            && d.id == target_id
+        if let Some(&(_, socket_pos, target_rot, progress)) =
+            active_graft_targets.iter().find(|(id, _, _, _)| *id == d.id)
         {
             let s = progress * progress * (3.0 - 2.0 * progress);
             draw_pos = d.position.lerp(socket_pos, s);
-            draw_rot = d.rotation.slerp(Quat::IDENTITY, s);
+            draw_rot = d.rotation.slerp(target_rot, s);
             let flash = 0.8 + 0.2 * (time_sec * 24.0).sin();
             tint = [0.55 * flash, 0.95 * flash, 1.15, 1.0];
             // Bright magnetic arc spark cubes jumping between debris and shoulder socket.
@@ -173,6 +161,50 @@ pub fn build_frame_visuals(
             model: Mat4::from_rotation_translation(draw_rot, draw_pos),
             tint,
         });
+        // Render attached forearm/hand and mounted weapon/shield on severed arm assemblies.
+        let dims = FrameRigDimensions::for_kind(d.origin_kind);
+        let attached_fore = match d.part {
+            FramePartKind::LeftUpperArm => Some((
+                FramePartKind::LeftForearm,
+                dims.left_elbow - dims.left_shoulder,
+                dims.left_wrist - dims.left_shoulder,
+                false,
+            )),
+            FramePartKind::RightUpperArm => Some((
+                FramePartKind::RightForearm,
+                dims.right_elbow - dims.right_shoulder,
+                dims.right_wrist - dims.right_shoulder,
+                true,
+            )),
+            _ => None,
+        };
+        if let Some((fore_part, elbow_off, wrist_off, is_right)) = attached_fore {
+            frame_draws.push(FrameDrawCall {
+                origin_kind: d.origin_kind,
+                part: fore_part,
+                model: Mat4::from_rotation_translation(draw_rot, draw_pos + draw_rot * elbow_off),
+                tint,
+            });
+            let wrist_pos = draw_pos + draw_rot * wrist_off;
+            if is_right
+                && let Some(wpn) = d.mounted_weapon
+            {
+                append_frame_weapon(outlined_verts, outlined_indices, wpn, wrist_pos, draw_rot);
+            } else if !is_right && d.mounted_shield {
+                let shield_col = match d.origin_kind {
+                    FrameModelKind::Minuteman => [0.22, 0.28, 0.40, 1.0],
+                    FrameModelKind::RoyalDragoon => [0.88, 0.86, 0.82, 1.0],
+                };
+                append_oriented_box(
+                    outlined_verts,
+                    outlined_indices,
+                    wrist_pos,
+                    draw_rot,
+                    Vec3::new(0.62, 0.92, 0.14),
+                    shield_col,
+                );
+            }
+        }
     }
 
     // 6. Dropped heavy Frame weapons spinning gently on the courtyard floor.

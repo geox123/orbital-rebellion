@@ -10,10 +10,10 @@ pub enum FrameWeaponKind {
     CrownHeavyAutocannon,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameWeaponSpec {
     pub kind: FrameWeaponKind,
-    pub display_name: &'static str,
+    pub display_name: String,
     pub damage: f32,
     pub fire_interval: f32,
     pub max_range: f32,
@@ -30,14 +30,17 @@ impl FrameWeaponKind {
     }
 
     pub fn display_name(self) -> &'static str {
-        self.spec().display_name
+        match self {
+            Self::FrameRailMusket => "FRAME RAIL-MUSKET",
+            Self::CrownHeavyAutocannon => "CROWN HEAVY AUTOCANNON",
+        }
     }
 
     pub fn spec(self) -> FrameWeaponSpec {
         match self {
             Self::FrameRailMusket => FrameWeaponSpec {
                 kind: self,
-                display_name: "FRAME RAIL-MUSKET",
+                display_name: "FRAME RAIL-MUSKET".to_string(),
                 damage: 85.0,
                 fire_interval: 0.65,
                 max_range: 200.0,
@@ -45,7 +48,7 @@ impl FrameWeaponKind {
             },
             Self::CrownHeavyAutocannon => FrameWeaponSpec {
                 kind: self,
-                display_name: "CROWN HEAVY AUTOCANNON",
+                display_name: "CROWN HEAVY AUTOCANNON".to_string(),
                 damage: 38.0,
                 fire_interval: 0.18,
                 max_range: 170.0,
@@ -135,13 +138,14 @@ impl FrameRigDimensions {
 
 /// Destructible socket on a seven-meter Tactical Frame Chassis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(usize)]
 pub enum LimbSocket {
-    Head,
-    LeftArm,
-    RightArm,
-    LeftPauldron,
-    RightPauldron,
-    Core,
+    Head = 0,
+    LeftArm = 1,
+    RightArm = 2,
+    LeftPauldron = 3,
+    RightPauldron = 4,
+    Core = 5,
 }
 
 impl LimbSocket {
@@ -162,6 +166,14 @@ pub enum ArmSide {
 }
 
 impl ArmSide {
+    pub fn from_socket(socket: LimbSocket) -> Option<Self> {
+        match socket {
+            LimbSocket::LeftArm => Some(Self::Left),
+            LimbSocket::RightArm => Some(Self::Right),
+            _ => None,
+        }
+    }
+
     pub fn socket(self) -> LimbSocket {
         match self {
             Self::Left => LimbSocket::LeftArm,

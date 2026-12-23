@@ -2,7 +2,7 @@ struct CockpitUniforms {
     // x = armor_damage_ratio [0..1], y = time_sec, z = critical (0/1), w = viewport aspect
     params: vec4<f32>,
     // x = optics_comms_degraded (0/1), y = shield_raised (0/1), z = graft_progress [0..1], w = reserved
-    extra: vec4<f32>,
+    status_flags: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -133,7 +133,7 @@ fn fs_cockpit(in: VsOut) -> @location(0) vec4<f32> {
     alpha = max(alpha, clamp(warn_strength, 0.0, 0.72));
 
     // 6. Optics/comms interference when Head socket is destroyed.
-    let comms_degraded = cockpit.extra.x;
+    let comms_degraded = cockpit.status_flags.x;
     if (comms_degraded > 0.5) {
         let bar = floor(uv.y * 54.0);
         let static_hit = step(0.84, hash21(vec2<f32>(bar, floor(time_sec * 24.0))));
@@ -144,7 +144,7 @@ fn fs_cockpit(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // 7. Subtle left-rim steel-blue shimmer when off-hand shield is raised.
-    let shield_raised = cockpit.extra.y;
+    let shield_raised = cockpit.status_flags.y;
     if (shield_raised > 0.5) {
         let shield_rim = smoothstep(0.24, 0.0, uv.x) * (1.0 - abs(uv.y - 0.5) * 1.6);
         let s_alpha = clamp(shield_rim, 0.0, 1.0) * 0.26;
@@ -153,7 +153,7 @@ fn fs_cockpit(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // 8. Lower-edge magnetic arc pulse during ~1.5s Field Grafting clamp.
-    let graft_p = clamp(cockpit.extra.z, 0.0, 1.0);
+    let graft_p = clamp(cockpit.status_flags.z, 0.0, 1.0);
     if (graft_p > 0.01) {
         let arc_pulse = 0.5 + 0.5 * sin(time_sec * 22.0 + uv.x * 16.0);
         let edge = smoothstep(0.76, 1.0, uv.y) * arc_pulse * 0.34;
