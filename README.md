@@ -184,3 +184,11 @@ We audited the host machine (`Ryzen 9 8945HS`, `15.3 GB` shared RAM, `Radeon 780
 - **Co-Op Networking:** **`renet 2.0.1` + `renet_steam 4.0.0` (`steamworks 0.13.1`)** zero-port-forwarding P2P co-op + 24v24 AI bots *(with `renet_netcode 2.0.1` loopback for local dev)*
 
 **[Read the complete Rust engine design doc, pinned crate table, builder-check defaults, Mermaid architecture diagram, and 6-milestone roadmap ->](docs/TECHNICAL_BLUEPRINT.md)**
+
+### Build, Run & Test
+
+```bash
+cargo run -p orbital-rebellion-game
+cargo nextest run --workspace    # or: cargo nt
+cargo clippy --workspace --all-targets -- -D warnings
+```
