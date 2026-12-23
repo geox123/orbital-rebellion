@@ -175,6 +175,22 @@ impl HeadlessSimulation {
         weapons: WeaponCatalog,
         frame_tuning: FrameTuning,
     ) -> Self {
+        Self::with_all_catalogs(
+            scene,
+            tuning,
+            weapons,
+            frame_tuning,
+            FrameVariantCatalog::default(),
+        )
+    }
+
+    pub fn with_all_catalogs(
+        scene: &SectorScene,
+        tuning: PilotTuning,
+        weapons: WeaponCatalog,
+        frame_tuning: FrameTuning,
+        frame_variants: FrameVariantCatalog,
+    ) -> Self {
         let starting_weapon = WeaponState::from_spec(weapons.spec(WeaponKind::M76MinutemanRifle));
         let mut ecs = World::new();
         let pilot_entity = ecs.spawn((PilotComponent {
@@ -264,7 +280,7 @@ impl HeadlessSimulation {
             frame_controller,
             tuning,
             frame_tuning,
-            frame_variants: FrameVariantCatalog::default(),
+            frame_variants,
             spawn_pos: scene.pilot_spawn,
             spawn_yaw: scene.pilot_spawn_yaw,
             tick: 0,
@@ -297,24 +313,44 @@ impl HeadlessSimulation {
     fn reapply_variant_specs_to_frames(&mut self) {
         let crit_ratio = self.frame_tuning.critical_hull_ratio;
         for (i, frame) in self.frames.iter_mut().enumerate() {
-            let v = self.frame_variants.spec(frame.kind);
+            let variant = self.frame_variants.spec(frame.kind);
             let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
-            frame.max_hull = v.max_core_armor.max(1.0);
+            frame.max_hull = variant.max_core_armor.max(1.0);
             frame.hull = frame.max_hull * ratio;
             sync_frame_hull_ratios(frame, crit_ratio);
             if let Some(combat) = self.frame_combats.get_mut(i) {
-                let core = combat.limb_mut(LimbSocket::Core);
-                core.max_durability = frame.max_hull;
-                core.durability = frame.hull;
+                for (socket, new_max) in [
+                    (LimbSocket::Core, variant.max_core_armor),
+                    (LimbSocket::Head, variant.head_durability),
+                    (LimbSocket::LeftArm, variant.arm_durability),
+                    (LimbSocket::RightArm, variant.arm_durability),
+                    (LimbSocket::LeftPauldron, variant.pauldron_durability),
+                    (LimbSocket::RightPauldron, variant.pauldron_durability),
+                ] {
+                    let limb = combat.limb_mut(socket);
+                    if limb.origin_kind == frame.kind {
+                        let limb_ratio = limb.ratio();
+                        limb.max_durability = new_max.max(1.0);
+                        limb.durability = if limb.severed {
+                            0.0
+                        } else {
+                            limb.max_durability * limb_ratio
+                        };
+                    }
+                }
             }
         }
     }
 
-    /// Spawns a new inert 7m Tactical Frame Chassis of any shared-lineage variant and returns its ID.
-    pub fn spawn_frame(&mut self, kind: FrameModelKind, position: Vec3, yaw: f32) -> u32 {
-        let id = self.frames.iter().map(|f| f.id).max().unwrap_or(0) + 1;
-        let v = self.frame_variants.spec(kind).clone();
-        self.frames.push(FrameSnapshot {
+    fn build_frame_pair(
+        &self,
+        id: u32,
+        kind: FrameModelKind,
+        position: Vec3,
+        yaw: f32,
+    ) -> (FrameSnapshot, FrameCombatSnapshot) {
+        let variant = self.frame_variants.spec(kind);
+        let snap = FrameSnapshot {
             id,
             kind,
             position,
@@ -322,27 +358,25 @@ impl HeadlessSimulation {
             yaw,
             grounded: true,
             power: ChassisPowerState::Inert,
-            hull: v.max_core_armor,
-            max_hull: v.max_core_armor,
+            hull: variant.max_core_armor,
+            max_hull: variant.max_core_armor,
             hull_damage_ratio: 0.0,
             critical_eject_warning: false,
             dash_cooldown: 0.0,
             dash_remaining: 0.0,
             hop_cooldown: 0.0,
             occupied_by_pilot: false,
-        });
-        self.frame_combats.push(FrameCombatSnapshot::new_with_spec(
-            id,
-            kind,
-            position,
-            yaw,
-            v.head_durability,
-            v.arm_durability,
-            v.pauldron_durability,
-            v.max_core_armor,
-            v.primary_weapon,
-            v.has_offhand_shield,
-        ));
+        };
+        let combat = FrameCombatSnapshot::new_from_variant(id, variant, position, yaw);
+        (snap, combat)
+    }
+
+    /// Spawns a new inert 7m Tactical Frame Chassis of any shared-lineage variant and returns its ID.
+    pub fn spawn_frame(&mut self, kind: FrameModelKind, position: Vec3, yaw: f32) -> u32 {
+        let id = self.frames.iter().map(|f| f.id).max().unwrap_or(0) + 1;
+        let (snap, combat) = self.build_frame_pair(id, kind, position, yaw);
+        self.frames.push(snap);
+        self.frame_combats.push(combat);
         id
     }
 
@@ -430,11 +464,8 @@ impl HeadlessSimulation {
     }
 
     pub fn update_frame_tuning(&mut self, tuning: FrameTuning) {
-        let new_max = tuning.max_hull.max(1.0);
+        // Preserve per-variant max_core_armor from frame_variants.ron; only refresh warning threshold.
         for frame in &mut self.frames {
-            let ratio = (frame.hull / frame.max_hull.max(1.0)).clamp(0.0, 1.0);
-            frame.max_hull = new_max;
-            frame.hull = new_max * ratio;
             sync_frame_hull_ratios(frame, tuning.critical_hull_ratio);
         }
         self.frame_tuning = tuning;
@@ -1125,50 +1156,15 @@ impl HeadlessSimulation {
                 }
             })
             .collect();
-        self.frames = scene
-            .frame_spawns
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                let v = self.frame_variants.spec(f.kind);
-                FrameSnapshot {
-                    id: i as u32 + 1,
-                    kind: f.kind,
-                    position: f.position,
-                    velocity: Vec3::ZERO,
-                    yaw: f.yaw,
-                    grounded: true,
-                    power: ChassisPowerState::Inert,
-                    hull: v.max_core_armor,
-                    max_hull: v.max_core_armor,
-                    hull_damage_ratio: 0.0,
-                    critical_eject_warning: false,
-                    dash_cooldown: 0.0,
-                    dash_remaining: 0.0,
-                    hop_cooldown: 0.0,
-                    occupied_by_pilot: false,
-                }
-            })
-            .collect();
-        self.frame_combats = self
-            .frames
-            .iter()
-            .map(|f| {
-                let v = self.frame_variants.spec(f.kind);
-                FrameCombatSnapshot::new_with_spec(
-                    f.id,
-                    f.kind,
-                    f.position,
-                    f.yaw,
-                    v.head_durability,
-                    v.arm_durability,
-                    v.pauldron_durability,
-                    v.max_core_armor,
-                    v.primary_weapon,
-                    v.has_offhand_shield,
-                )
-            })
-            .collect();
+        let mut spawned_frames = Vec::with_capacity(scene.frame_spawns.len());
+        let mut spawned_combats = Vec::with_capacity(scene.frame_spawns.len());
+        for (i, f) in scene.frame_spawns.iter().enumerate() {
+            let (snap, combat) = self.build_frame_pair(i as u32 + 1, f.kind, f.position, f.yaw);
+            spawned_frames.push(snap);
+            spawned_combats.push(combat);
+        }
+        self.frames = spawned_frames;
+        self.frame_combats = spawned_combats;
         let debris_handles: Vec<RigidBodyHandle> =
             self.debris_bodies.drain().map(|(_, h)| h).collect();
         for handle in debris_handles {

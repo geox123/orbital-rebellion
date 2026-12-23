@@ -48,7 +48,7 @@ pub struct FrameVariantSpec {
 /// Loaded roster of all 8 faction Tactical Frame variants (4 Gen-II Militia, 4 Gen-IV Crown).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FrameVariantCatalog {
-    pub variants: Vec<FrameVariantSpec>,
+    variants: Vec<FrameVariantSpec>,
 }
 
 impl Default for FrameVariantCatalog {
@@ -80,12 +80,42 @@ impl FrameVariantCatalog {
     }
 
     fn validate(&self) -> Result<(), EngineError> {
+        if self.variants.len() != FrameModelKind::ROSTER_ALL.len() {
+            return Err(EngineError::Ron(format!(
+                "frame_variants.ron expected {} variants, got {}",
+                FrameModelKind::ROSTER_ALL.len(),
+                self.variants.len()
+            )));
+        }
         for required in FrameModelKind::ROSTER_ALL {
-            let Some(spec) = self.variants.iter().find(|v| v.kind == required) else {
+            let matches: Vec<&FrameVariantSpec> =
+                self.variants.iter().filter(|v| v.kind == required).collect();
+            if matches.len() != 1 {
                 return Err(EngineError::Ron(format!(
-                    "frame_variants.ron missing required variant {required:?}"
+                    "frame_variants.ron must contain exactly 1 entry for {required:?}, found {}",
+                    matches.len()
                 )));
-            };
+            }
+            let spec = matches[0];
+            if spec.faction != required.faction() {
+                return Err(EngineError::Ron(format!(
+                    "variant {required:?} faction {:?} does not match {:?}",
+                    spec.faction,
+                    required.faction()
+                )));
+            }
+            if spec.role != required.role() {
+                return Err(EngineError::Ron(format!(
+                    "variant {required:?} role {:?} does not match {:?}",
+                    spec.role,
+                    required.role()
+                )));
+            }
+            if spec.display_name.trim().is_empty() || spec.generation_label.trim().is_empty() {
+                return Err(EngineError::Ron(format!(
+                    "variant {required:?} labels must not be empty"
+                )));
+            }
             for (name, val) in [
                 ("max_core_armor", spec.max_core_armor),
                 ("head_durability", spec.head_durability),
@@ -103,6 +133,40 @@ impl FrameVariantCatalog {
                     )));
                 }
             }
+            if !spec.pauldron_damage_absorption.is_finite()
+                || !(0.0..=0.9).contains(&spec.pauldron_damage_absorption)
+            {
+                return Err(EngineError::Ron(format!(
+                    "variant {required:?} pauldron_damage_absorption must be finite in 0.0..=0.9"
+                )));
+            }
+            if !spec.shield_damage_multiplier.is_finite()
+                || !(0.1..=1.0).contains(&spec.shield_damage_multiplier)
+            {
+                return Err(EngineError::Ron(format!(
+                    "variant {required:?} shield_damage_multiplier must be finite in 0.1..=1.0"
+                )));
+            }
+            if !spec.visual.rust_weathering.is_finite()
+                || !(0.0..=1.0).contains(&spec.visual.rust_weathering)
+            {
+                return Err(EngineError::Ron(format!(
+                    "variant {required:?} rust_weathering must be finite in 0.0..=1.0"
+                )));
+            }
+            for c in spec
+                .visual
+                .primary_tint
+                .into_iter()
+                .chain(spec.visual.accent_tint)
+                .chain(spec.visual.visor_rgb)
+            {
+                if !c.is_finite() || !(0.0..=2.0).contains(&c) {
+                    return Err(EngineError::Ron(format!(
+                        "variant {required:?} visual colors must be finite in 0.0..=2.0"
+                    )));
+                }
+            }
             if !spec.visual.has_horizontal_visor {
                 return Err(EngineError::Ron(format!(
                     "variant {required:?} must use a horizontal visor"
@@ -112,15 +176,14 @@ impl FrameVariantCatalog {
         Ok(())
     }
 
+    pub fn all(&self) -> &[FrameVariantSpec] {
+        &self.variants
+    }
+
     pub fn spec(&self, kind: FrameModelKind) -> &FrameVariantSpec {
         self.variants
             .iter()
             .find(|v| v.kind == kind)
-            .or_else(|| {
-                self.variants
-                    .iter()
-                    .find(|v| v.kind.base_rig() == kind.base_rig())
-            })
             .expect("validated FrameVariantCatalog contains all 8 roster variants")
     }
 

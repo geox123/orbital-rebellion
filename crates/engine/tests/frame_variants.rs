@@ -34,7 +34,7 @@ fn settle(sim: &mut HeadlessSimulation, ticks: u32) {
 fn loads_all_eight_shared_lineage_variants_with_distinct_roles_and_visual_contrast() {
     let catalog =
         FrameVariantCatalog::load_ron(repo_path("assets/tuning/frame_variants.ron")).unwrap();
-    assert_eq!(catalog.variants.len(), 8);
+    assert_eq!(catalog.all().len(), 8);
 
     let militia: Vec<_> = catalog.by_faction(Faction::ContinentalMilitia).collect();
     let crown: Vec<_> = catalog.by_faction(Faction::OrbitalCrown).collect();
@@ -92,8 +92,17 @@ fn loads_all_eight_shared_lineage_variants_with_distinct_roles_and_visual_contra
         assert!(s.primary_weapon.spec().damage > a.primary_weapon.spec().damage);
     }
 
-    // Incomplete catalog must be rejected.
+    // Incomplete, NaN, duplicate, and mismatched-faction catalogs must be rejected.
     assert!(FrameVariantCatalog::from_ron_str("(variants: [])").is_err());
+    let raw_ron = std::fs::read_to_string(repo_path("assets/tuning/frame_variants.ron")).unwrap();
+    assert!(
+        FrameVariantCatalog::from_ron_str(&raw_ron.replace("shield_damage_multiplier: 0.50", "shield_damage_multiplier: NaN"))
+            .is_err()
+    );
+    assert!(
+        FrameVariantCatalog::from_ron_str(&raw_ron.replace("kind: RangerCourier", "kind: Minuteman"))
+            .is_err()
+    );
 }
 
 #[test]
@@ -224,9 +233,11 @@ fn severed_limbs_field_graft_across_all_variant_factions_and_roles() {
         FrameCombatEvent::FieldGraftBlockedIntactArm { frame_id, .. } if *frame_id == host_id
     )));
 
-    // Damage both shoulders on RangerCourier, then graft Arbalest right arm + Aegis left shield arm.
-    sim.damage_frame_limb(host_id, LimbSocket::RightArm, 40.0);
-    sim.damage_frame_limb(host_id, LimbSocket::LeftArm, 40.0);
+    // Sever both shoulders on RangerCourier completely, then graft Arbalest right arm + Aegis left shield arm.
+    sim.damage_frame_limb(host_id, LimbSocket::RightArm, 300.0);
+    sim.damage_frame_limb(host_id, LimbSocket::LeftArm, 300.0);
+    assert!(sim.frame_combat_snapshot(host_id).unwrap().limb(LimbSocket::RightArm).severed);
+    assert!(sim.frame_combat_snapshot(host_id).unwrap().limb(LimbSocket::LeftArm).severed);
 
     for (donor, side) in [
         (FrameModelKind::Arbalest, ArmSide::Right),
@@ -251,8 +262,27 @@ fn severed_limbs_field_graft_across_all_variant_factions_and_roles() {
     }
 
     let host_combat = sim.frame_combat_snapshot(host_id).unwrap();
+    assert!(!host_combat.limb(LimbSocket::RightArm).severed);
+    assert!(!host_combat.limb(LimbSocket::LeftArm).severed);
     assert_eq!(host_combat.limb(LimbSocket::RightArm).origin_kind, FrameModelKind::Arbalest);
     assert_eq!(host_combat.primary_weapon, Some(FrameWeaponKind::ArbalestLinearCannon));
     assert_eq!(host_combat.limb(LimbSocket::LeftArm).origin_kind, FrameModelKind::Aegis);
     assert!(host_combat.has_offhand_shield);
+
+    // Raising the grafted Aegis Breacher shield applies Aegis's 0.32x mitigation multiplier.
+    sim.step(
+        PilotInput {
+            shield_block: true,
+            ..PilotInput::default()
+        },
+        FIXED_DT,
+    );
+    let core_before = sim.frames().into_iter().find(|f| f.id == host_id).unwrap().hull;
+    sim.damage_frame_limb(host_id, LimbSocket::Core, 100.0);
+    let core_after = sim.frames().into_iter().find(|f| f.id == host_id).unwrap().hull;
+    assert!(
+        ((core_before - core_after) - 32.0).abs() < 0.25,
+        "expected grafted Aegis shield to mitigate 100 dmg -> 32 dmg, got {}",
+        core_before - core_after
+    );
 }

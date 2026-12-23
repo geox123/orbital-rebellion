@@ -40,11 +40,17 @@ pub fn build_frame_visuals(
         } else {
             [0.66, 0.68, 0.72, 1.0]
         };
-        let multiply_tint = |a: [f32; 4], b: [f32; 4]| {
-            [a[0] * b[0], a[1] * b[1], a[2] * b[2], a[3] * b[3]]
+        let weathered_tint = |base: [f32; 4], primary: [f32; 4], rust: f32| {
+            let w = (rust * 0.25).clamp(0.0, 0.25);
+            [
+                base[0] * (primary[0] * (1.0 - w) + 0.82 * w),
+                base[1] * (primary[1] * (1.0 - w) + 0.64 * w),
+                base[2] * (primary[2] * (1.0 - w) + 0.50 * w),
+                base[3] * primary[3],
+            ]
         };
-        let body_style = variants.spec(combat.kind).visual;
-        let tint = multiply_tint(base_tint, body_style.primary_tint);
+        let chassis_style = variants.spec(combat.kind).visual;
+        let tint = weathered_tint(base_tint, chassis_style.primary_tint, chassis_style.rust_weathering);
         let tilt_rot = combat.tilt_rotation();
 
         if let Some(graft) = combat.active_graft {
@@ -77,14 +83,14 @@ pub fn build_frame_visuals(
         ] {
             let state = combat.limb(socket);
             if !state.severed {
-                let s_style = variants.spec(state.origin_kind).visual;
-                let s_tint = multiply_tint(base_tint, s_style.primary_tint);
+                let socket_style = variants.spec(state.origin_kind).visual;
+                let socket_tint = weathered_tint(base_tint, socket_style.primary_tint, socket_style.rust_weathering);
                 let socket_pos = combat.position + tilt_rot * offset;
                 frame_draws.push(FrameDrawCall {
                     origin_kind: state.origin_kind,
                     part,
                     model: Mat4::from_rotation_translation(tilt_rot, socket_pos),
-                    tint: s_tint,
+                    tint: socket_tint,
                 });
                 if socket == LimbSocket::Head {
                     // Horizontal visor bar (zero vertical cleft slits or tricorn hats).
@@ -95,30 +101,36 @@ pub fn build_frame_visuals(
                         socket_pos + tilt_rot * visor_off,
                         tilt_rot,
                         Vec3::new(0.32, 0.055, 0.06),
-                        [s_style.visor_rgb[0], s_style.visor_rgb[1], s_style.visor_rgb[2], 1.0],
+                        [
+                            socket_style.visor_rgb[0],
+                            socket_style.visor_rgb[1],
+                            socket_style.visor_rgb[2],
+                            1.0,
+                        ],
                     );
-                    if s_style.aero_brow_crest {
+                    if socket_style.aero_brow_crest {
                         append_oriented_box(
                             outlined_verts,
                             outlined_indices,
                             socket_pos + tilt_rot * Vec3::new(0.0, 0.88, -0.10),
                             tilt_rot,
                             Vec3::new(0.08, 0.14, 0.42),
-                            s_style.accent_tint,
+                            socket_style.accent_tint,
                         );
                     }
-                } else if s_style.welded_patch_plates {
+                } else {
                     let side_sign = if socket == LimbSocket::LeftPauldron { -1.0 } else { 1.0 };
-                    // Salvaged welded armor plate and small exposed wiring bundle on Gen-II Militia frames.
-                    append_oriented_box(
-                        outlined_verts,
-                        outlined_indices,
-                        socket_pos + tilt_rot * Vec3::new(side_sign * 0.58, 0.24, -0.25),
-                        tilt_rot,
-                        Vec3::new(0.18, 0.16, 0.26),
-                        [0.46, 0.28, 0.18, 1.0],
-                    );
-                    if s_style.exposed_wiring_bundles {
+                    if socket_style.welded_patch_plates {
+                        append_oriented_box(
+                            outlined_verts,
+                            outlined_indices,
+                            socket_pos + tilt_rot * Vec3::new(side_sign * 0.58, 0.24, -0.25),
+                            tilt_rot,
+                            Vec3::new(0.18, 0.16, 0.26),
+                            [0.46, 0.28, 0.18, 1.0],
+                        );
+                    }
+                    if socket_style.exposed_wiring_bundles {
                         append_oriented_box(
                             outlined_verts,
                             outlined_indices,
@@ -141,7 +153,7 @@ pub fn build_frame_visuals(
                     combat.position + tilt_rot * Vec3::new(0.55, 6.2, 0.72),
                     tilt_rot,
                     Vec3::new(0.06, 0.85, 0.06),
-                    body_style.accent_tint,
+                    chassis_style.accent_tint,
                 );
             }
             FrameRole::Sniper => {
@@ -151,7 +163,7 @@ pub fn build_frame_visuals(
                     combat.position + tilt_rot * Vec3::new(-0.42, 6.1, 0.78),
                     tilt_rot,
                     Vec3::new(0.16, 0.65, 0.32),
-                    body_style.accent_tint,
+                    chassis_style.accent_tint,
                 );
             }
             FrameRole::Assault | FrameRole::Breacher => {}
@@ -160,31 +172,25 @@ pub fn build_frame_visuals(
         // 3. Articulated LeftArm (adopts grafted origin_kind) + off-hand shield.
         let left_state = combat.limb(LimbSocket::LeftArm);
         if !left_state.severed {
-            let l_style = variants.spec(left_state.origin_kind).visual;
+            let left_style = variants.spec(left_state.origin_kind).visual;
             push_arm_draws(
                 frame_draws,
                 left_state.origin_kind,
                 ArmSide::Left,
                 combat.left_arm_pose,
-                multiply_tint(base_tint, l_style.primary_tint),
+                weathered_tint(base_tint, left_style.primary_tint, left_style.rust_weathering),
             );
             if combat.has_offhand_shield {
                 let shield_rot = orient_along(combat.left_arm_pose.aim_dir);
                 let shield_pos = combat.left_arm_pose.wrist
                     + shield_rot * Vec3::new(-0.18, 0.0, if combat.shield_raised { -0.35 } else { -0.10 });
-                let is_breacher = left_state.origin_kind.role() == FrameRole::Breacher;
-                let shield_half = if is_breacher {
-                    Vec3::new(0.78, 1.28, 0.18)
-                } else {
-                    Vec3::new(0.62, 0.92, 0.14)
-                };
                 append_oriented_box(
                     outlined_verts,
                     outlined_indices,
                     shield_pos,
                     shield_rot,
-                    shield_half,
-                    l_style.accent_tint,
+                    shield_half_extents(left_state.origin_kind),
+                    left_style.accent_tint,
                 );
             }
         }
@@ -192,13 +198,13 @@ pub fn build_frame_visuals(
         // 4. Articulated RightArm (adopts grafted origin_kind) + heavy Frame weapon at wrist.
         let right_state = combat.limb(LimbSocket::RightArm);
         if !right_state.severed {
-            let r_style = variants.spec(right_state.origin_kind).visual;
+            let right_style = variants.spec(right_state.origin_kind).visual;
             push_arm_draws(
                 frame_draws,
                 right_state.origin_kind,
                 ArmSide::Right,
                 combat.right_arm_pose,
-                multiply_tint(base_tint, r_style.primary_tint),
+                weathered_tint(base_tint, right_style.primary_tint, right_style.rust_weathering),
             );
             if let Some(wpn) = combat.primary_weapon {
                 let wpn_rot = orient_along(combat.right_arm_pose.aim_dir);
@@ -212,7 +218,13 @@ pub fn build_frame_visuals(
     for d in debris {
         let mut draw_pos = d.position;
         let mut draw_rot = d.rotation;
-        let mut tint = [0.86, 0.82, 0.78, 1.0];
+        let debris_style = variants.spec(d.origin_kind).visual;
+        let mut tint = [
+            0.86 * debris_style.primary_tint[0],
+            0.82 * debris_style.primary_tint[1],
+            0.78 * debris_style.primary_tint[2],
+            1.0,
+        ];
         if let Some(&(_, socket_pos, target_rot, progress)) =
             active_graft_targets.iter().find(|(id, _, _, _)| *id == d.id)
         {
@@ -279,7 +291,7 @@ pub fn build_frame_visuals(
                     outlined_indices,
                     wrist_pos,
                     draw_rot,
-                    Vec3::new(0.62, 0.92, 0.14),
+                    shield_half_extents(d.origin_kind),
                     shield_col,
                 );
             }
@@ -368,6 +380,14 @@ fn push_arm_draws(
         model: Mat4::from_rotation_translation(fore_rot, pose.elbow),
         tint,
     });
+}
+
+fn shield_half_extents(origin_kind: FrameModelKind) -> Vec3 {
+    if origin_kind.role() == FrameRole::Breacher {
+        Vec3::new(0.78, 1.28, 0.18)
+    } else {
+        Vec3::new(0.62, 0.92, 0.14)
+    }
 }
 
 fn orient_along(forward: Vec3) -> Quat {

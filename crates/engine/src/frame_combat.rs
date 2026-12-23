@@ -2,6 +2,7 @@ use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::frame::{BaseRigLineage, Faction, FrameModelKind, FramePartKind, FrameTuning};
+use crate::variants::FrameVariantSpec;
 
 /// Heavy handheld weapon mounted on a Tactical Frame's right arm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -360,7 +361,7 @@ pub struct FrameCombatSnapshot {
 
 impl FrameCombatSnapshot {
     pub fn new(frame_id: u32, kind: FrameModelKind, position: Vec3, yaw: f32, ft: &FrameTuning) -> Self {
-        Self::new_with_spec(
+        Self::build_internal(
             frame_id,
             kind,
             position,
@@ -374,8 +375,28 @@ impl FrameCombatSnapshot {
         )
     }
 
+    pub fn new_from_variant(
+        frame_id: u32,
+        variant: &FrameVariantSpec,
+        position: Vec3,
+        yaw: f32,
+    ) -> Self {
+        Self::build_internal(
+            frame_id,
+            variant.kind,
+            position,
+            yaw,
+            variant.head_durability,
+            variant.arm_durability,
+            variant.pauldron_durability,
+            variant.max_core_armor,
+            variant.primary_weapon,
+            variant.has_offhand_shield,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn new_with_spec(
+    fn build_internal(
         frame_id: u32,
         kind: FrameModelKind,
         position: Vec3,

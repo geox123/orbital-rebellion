@@ -257,8 +257,13 @@ impl ApplicationHandler for App {
             None,
         );
 
-        let mut sim = HeadlessSimulation::with_catalogs(&scene, tuning, weapons, frame_tuning);
-        sim.update_frame_variants(frame_variants);
+        let mut sim = HeadlessSimulation::with_all_catalogs(
+            &scene,
+            tuning,
+            weapons,
+            frame_tuning,
+            frame_variants,
+        );
         sim.update_knox_barks(knox_barks);
         if let Some(nav) = nav_maps {
             sim.set_nav_maps(nav);
