@@ -1,1170 +1,180 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Orbital Rebellion — Game Concept & Mockup Showcase</title>
-  <style>
-    :root {
-      --bg: #0b101b;
-      --bg-elev: #121a2c;
-      --bg-card: #151f33;
-      --border: #25334f;
-      --border-strong: #3a4f78;
-      --brass: #d4a853;
-      --brass-bright: #ecc46e;
-      --brass-dim: rgba(212, 168, 83, 0.16);
-      --text: #e9eef7;
-      --muted: #9aa7c0;
-      --cyan: #57c7ff;
-      --emerald: #4cc9a0;
-      --danger: #f06558;
-      --radius: 12px;
-      --shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    html {
-      scroll-behavior: smooth;
-    }
-
-    body {
-      background:
-        radial-gradient(circle at 18% 0%, rgba(212, 168, 83, 0.08), transparent 42%),
-        radial-gradient(circle at 86% 8%, rgba(87, 199, 255, 0.07), transparent 36%),
-        var(--bg);
-      color: var(--text);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      line-height: 1.55;
-      min-height: 100vh;
-    }
-
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-    }
-
-    .wrap {
-      width: 100%;
-      max-width: 1220px;
-      margin: 0 auto;
-      padding: 0 20px;
-    }
-
-    /* Header */
-    header {
-      padding: 36px 0 26px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .eyebrow {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--brass-bright);
-      background: var(--brass-dim);
-      border: 1px solid rgba(212, 168, 83, 0.35);
-      border-radius: 999px;
-      padding: 5px 12px;
-      margin-bottom: 14px;
-    }
-
-    .dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--brass-bright);
-      box-shadow: 0 0 8px var(--brass-bright);
-    }
-
-    .hero-top {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 18px;
-    }
-
-    h1 {
-      font-size: clamp(1.9rem, 4vw, 3rem);
-      line-height: 1.08;
-      font-weight: 800;
-      letter-spacing: -0.02em;
-    }
-
-    h1 span {
-      color: var(--brass-bright);
-    }
-
-    .subtitle {
-      margin-top: 10px;
-      color: var(--muted);
-      font-size: 1rem;
-      max-width: 760px;
-    }
-
-    .repo-link {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      text-decoration: none;
-      color: var(--bg);
-      background: var(--brass);
-      font-weight: 700;
-      font-size: 14px;
-      padding: 10px 16px;
-      border-radius: 8px;
-      transition: background 0.16s ease, transform 0.16s ease;
-      white-space: nowrap;
-    }
-
-    .repo-link:hover {
-      background: var(--brass-bright);
-      transform: translateY(-1px);
-    }
-
-    .titles-bar {
-      margin-top: 18px;
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 8px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-
-    .title-pill {
-      color: var(--text);
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      padding: 4px 10px;
-      border-radius: 6px;
-    }
-
-    /* Section spacing */
-    section {
-      padding: 30px 0;
-    }
-
-    .section-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      margin-bottom: 16px;
-    }
-
-    h2 {
-      font-size: 1.35rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }
-
-    /* Filter Tabs */
-    .tabs {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 6px;
-    }
-
-    .tab-btn {
-      background: var(--bg-card);
-      color: var(--muted);
-      border: 1px solid var(--border);
-      border-radius: 7px;
-      padding: 7px 12px;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-
-    .tab-btn:hover {
-      color: var(--text);
-      border-color: var(--border-strong);
-    }
-
-    .tab-btn.active {
-      color: var(--bg);
-      background: var(--brass);
-      border-color: var(--brass);
-    }
-
-    /* Interactive Stage Carousel */
-    .stage {
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
-      box-shadow: var(--shadow);
-    }
-
-    .stage-media {
-      position: relative;
-      background: #060a12;
-      aspect-ratio: 16 / 9;
-      width: 100%;
-      overflow: hidden;
-    }
-
-    .stage-media img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-      cursor: zoom-in;
-      user-select: none;
-    }
-
-    .nav-btn {
-      position: absolute;
-      top: 50%;
-      transform: translateY(-50%);
-      width: 44px;
-      height: 44px;
-      border-radius: 50%;
-      border: 1px solid rgba(255, 255, 255, 0.25);
-      background: rgba(11, 16, 27, 0.72);
-      color: var(--text);
-      font-size: 22px;
-      line-height: 1;
-      cursor: pointer;
-      display: grid;
-      place-items: center;
-      backdrop-filter: blur(6px);
-      transition: background 0.15s ease, border-color 0.15s ease;
-    }
-
-    .nav-btn:hover {
-      background: rgba(212, 168, 83, 0.88);
-      color: var(--bg);
-      border-color: var(--brass-bright);
-    }
-
-    .nav-prev { left: 12px; }
-    .nav-next { right: 12px; }
-
-    .stage-badge {
-      position: absolute;
-      top: 12px;
-      left: 12px;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 4px 10px;
-      border-radius: 6px;
-      background: rgba(11, 16, 27, 0.82);
-      border: 1px solid rgba(212, 168, 83, 0.5);
-      color: var(--brass-bright);
-      backdrop-filter: blur(6px);
-    }
-
-    .zoom-btn {
-      position: absolute;
-      bottom: 12px;
-      right: 12px;
-      font-size: 12px;
-      font-weight: 600;
-      padding: 6px 12px;
-      border-radius: 6px;
-      border: 1px solid rgba(255, 255, 255, 0.25);
-      background: rgba(11, 16, 27, 0.8);
-      color: var(--text);
-      cursor: pointer;
-      backdrop-filter: blur(6px);
-    }
-
-    .zoom-btn:hover {
-      border-color: var(--brass-bright);
-      color: var(--brass-bright);
-    }
-
-    .stage-info {
-      padding: 18px 20px;
-      border-top: 1px solid var(--border);
-      display: grid;
-      gap: 10px;
-    }
-
-    .stage-meta {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    .stage-title {
-      font-size: 1.2rem;
-      font-weight: 700;
-    }
-
-    .counter {
-      font-size: 12px;
-      color: var(--brass-bright);
-    }
-
-    .stage-bullets {
-      list-style: none;
-      display: grid;
-      gap: 5px;
-      color: var(--muted);
-      font-size: 0.94rem;
-    }
-
-    .stage-bullets li {
-      padding-left: 16px;
-      position: relative;
-    }
-
-    .stage-bullets li::before {
-      content: "▸";
-      position: absolute;
-      left: 0;
-      color: var(--brass);
-    }
-
-    .thumb-strip {
-      display: flex;
-      gap: 8px;
-      overflow-x: auto;
-      padding: 12px 16px 16px;
-      background: #0d1423;
-      border-top: 1px solid var(--border);
-      scrollbar-color: var(--border-strong) transparent;
-    }
-
-    .thumb {
-      flex: 0 0 116px;
-      border: 2px solid transparent;
-      border-radius: 7px;
-      overflow: hidden;
-      cursor: pointer;
-      background: #060a12;
-      opacity: 0.62;
-      transition: all 0.14s ease;
-    }
-
-    .thumb:hover {
-      opacity: 0.95;
-    }
-
-    .thumb.active {
-      opacity: 1;
-      border-color: var(--brass-bright);
-      transform: translateY(-2px);
-    }
-
-    .thumb img {
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      object-fit: cover;
-      display: block;
-    }
-
-    /* Pillar Cards */
-    .pillars {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-      gap: 16px;
-    }
-
-    .pillar {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px 20px;
-    }
-
-    .pillar .tag {
-      font-size: 11px;
-      color: var(--brass-bright);
-      margin-bottom: 6px;
-      display: block;
-    }
-
-    .pillar h3 {
-      font-size: 1.05rem;
-      margin-bottom: 8px;
-    }
-
-    .pillar p {
-      color: var(--muted);
-      font-size: 0.92rem;
-    }
-
-    /* Gallery Grid */
-    .grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 18px;
-    }
-
-    @media (min-width: 760px) {
-      .grid {
-        grid-template-columns: repeat(2, 1fr);
-      }
-    }
-
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      overflow: hidden;
-      display: flex;
-      flex-direction: column;
-      transition: border-color 0.16s ease, transform 0.16s ease;
-    }
-
-    .card:hover {
-      border-color: var(--border-strong);
-      transform: translateY(-2px);
-    }
-
-    .card-img-wrap {
-      position: relative;
-      aspect-ratio: 16 / 9;
-      background: #060a12;
-      overflow: hidden;
-      cursor: zoom-in;
-    }
-
-    .card-img-wrap img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-      transition: transform 0.25s ease;
-    }
-
-    .card-img-wrap:hover img {
-      transform: scale(1.02);
-    }
-
-    .card-round {
-      position: absolute;
-      top: 10px;
-      left: 10px;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 3px 8px;
-      border-radius: 5px;
-      background: rgba(11, 16, 27, 0.84);
-      border: 1px solid rgba(212, 168, 83, 0.45);
-      color: var(--brass-bright);
-    }
-
-    .card-round.r5 {
-      border-color: rgba(167, 139, 250, 0.55);
-      color: #c4b5fd;
-    }
-
-    .card-round.r4 {
-      border-color: rgba(240, 101, 88, 0.55);
-      color: #ff9c92;
-    }
-
-    .card-round.r2 {
-      border-color: rgba(76, 201, 160, 0.45);
-      color: var(--emerald);
-    }
-
-    .card-round.r1 {
-      border-color: rgba(87, 199, 255, 0.45);
-      color: var(--cyan);
-    }
-
-    .card-body {
-      padding: 16px 18px 18px;
-      display: grid;
-      gap: 8px;
-    }
-
-    .card-body h3 {
-      font-size: 1.05rem;
-      line-height: 1.3;
-    }
-
-    .card-body ul {
-      list-style: none;
-      display: grid;
-      gap: 5px;
-      color: var(--muted);
-      font-size: 0.9rem;
-    }
-
-    .card-body li {
-      padding-left: 14px;
-      position: relative;
-    }
-
-    .card-body li::before {
-      content: "·";
-      position: absolute;
-      left: 2px;
-      color: var(--brass);
-      font-weight: 800;
-    }
-
-    /* Lightbox */
-    .lightbox {
-      position: fixed;
-      inset: 0;
-      z-index: 1000;
-      background: rgba(5, 8, 15, 0.94);
-      display: none;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-      backdrop-filter: blur(8px);
-    }
-
-    .lightbox.open {
-      display: flex;
-    }
-
-    .lb-inner {
-      position: relative;
-      max-width: min(1400px, 100%);
-      max-height: 92vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .lb-inner img {
-      max-width: 100%;
-      max-height: 78vh;
-      border-radius: 8px;
-      border: 1px solid var(--border-strong);
-      box-shadow: var(--shadow);
-      background: #05080f;
-    }
-
-    .lb-caption {
-      text-align: center;
-      color: var(--text);
-      font-size: 0.96rem;
-      max-width: 820px;
-    }
-
-    .lb-caption span {
-      color: var(--brass-bright);
-      margin-right: 8px;
-    }
-
-    .lb-close {
-      position: fixed;
-      top: 16px;
-      right: 18px;
-      width: 40px;
-      height: 40px;
-      border-radius: 50%;
-      border: 1px solid rgba(255, 255, 255, 0.28);
-      background: rgba(18, 26, 44, 0.9);
-      color: var(--text);
-      font-size: 22px;
-      cursor: pointer;
-    }
-
-    .lb-close:hover {
-      background: var(--brass);
-      color: var(--bg);
-    }
-
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 24px 0 42px;
-      color: var(--muted);
-      font-size: 0.88rem;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 10px;
-    }
-
-    footer a {
-      color: var(--brass-bright);
-      text-decoration: none;
-    }
-
-    footer a:hover {
-      text-decoration: underline;
-    }
-
-    @media (max-width: 600px) {
-      .wrap { padding: 0 14px; }
-      header { padding: 24px 0 20px; }
-      .nav-btn { width: 38px; height: 38px; font-size: 19px; }
-      .stage-info { padding: 14px 14px; }
-      .thumb { flex: 0 0 92px; }
-    }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Orbital Rebellion | Combined-arms action</title>
+  <meta name="description" content="Fight on foot and in seven-metre Tactical Frames. Watch v0.1.38 gameplay, explore the roadmap and choose a build.">
+  <meta name="theme-color" content="#0b1017">
+  <meta property="og:title" content="Orbital Rebellion | Combined-arms action">
+  <meta property="og:type" content="website">
+  <meta property="og:description" content="Fight on foot and in seven-metre Tactical Frames. Watch v0.1.38 gameplay, explore the roadmap and choose a build.">
+  <meta property="og:image" content="https://geox123.github.io/orbital-rebellion/docs/mockups/04_orbital_elites_key_art.jpg">
+  <meta property="og:url" content="https://geox123.github.io/orbital-rebellion/">
+  <link rel="icon" href="media/orbit.svg" type="image/svg+xml">
+  <link rel="preload" href="media/fonts/barlow-condensed-latin-800-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="media/site.css">
+  <script src="media/site.js" defer></script>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <div class="eyebrow mono"><span class="dot"></span> Game Concept Pitch &middot; 20 Visual Mockups</div>
-      <div class="hero-top">
-        <div>
-          <h1>Orbital <span>Rebellion</span></h1>
-          <p class="subtitle">
-            <strong><em>Titanfall 2</em> / <em>Battlefield</em> combined arms</strong> with <strong>original, Bandai-safe 7m tactical mechs</strong> and a <strong>portable brass &ldquo;Lantern&rdquo; AI partner (&ldquo;Knox&rdquo;)</strong>—set in an inverted orbital-elites vs. 1776 Earthbound militia rebellion culminating in a heroic &ldquo;Last Shooting&rdquo; sacrifice.
-          </p>
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
-          <a class="repo-link" href="decisions.html">
-            Vote on 6 Core Calls &rarr;
-          </a>
-          <a class="repo-link" href="https://github.com/geox123/orbital-rebellion/blob/main/docs/TECHNICAL_BLUEPRINT.md" target="_blank" rel="noopener" style="background:var(--bg-card);color:var(--brass-bright);border:1px solid rgba(212,168,83,0.45);">
-            Technical Blueprint &rarr;
-          </a>
-          <a class="repo-link" href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener" style="background:var(--bg-card);color:var(--text);border:1px solid var(--border-strong);">
-            GitHub Repo &rarr;
-          </a>
-        </div>
-      </div>
-      <div class="titles-bar">
-        <span class="mono">Working Titles:</span>
-        <span class="title-pill">Minuteframe</span>
-        <span class="title-pill">Continental Iron</span>
-        <span class="title-pill">Crown of Orbit</span>
-        <span class="title-pill">1776: Gravity Well</span>
-      </div>
-    </header>
-
-    <section aria-label="Interactive Mockup Carousel">
-      <div class="section-head">
-        <h2>Interactive Mockup Viewer</h2>
-        <div class="tabs" role="tablist" aria-label="Filter mockup round">
-          <button class="tab-btn active" data-filter="all" role="tab" aria-selected="true">All (20)</button>
-          <button class="tab-btn" data-filter="r5" role="tab" aria-selected="false">Round 5: Futuristic Crown Evolution (2)</button>
-          <button class="tab-btn" data-filter="r4" role="tab" aria-selected="false">Round 4: Lineage &amp; Militia 4-Pack (4)</button>
-          <button class="tab-btn" data-filter="r3" role="tab" aria-selected="false">Round 3: AI Partner &amp; Original Design (4)</button>
-          <button class="tab-btn" data-filter="r2" role="tab" aria-selected="false">Round 2: 7m Scale &amp; Battlefield (4)</button>
-          <button class="tab-btn" data-filter="r1" role="tab" aria-selected="false">Round 1: Core Pitch &amp; Lore (6)</button>
-        </div>
-      </div>
-
-      <div class="stage" id="carousel-stage">
-        <div class="stage-media" id="stage-media">
-          <img id="stage-img" src="docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg" alt="Mockup preview" />
-          <span class="stage-badge mono" id="stage-badge">ROUND 5 &middot; 20</span>
-          <button class="nav-btn nav-prev" id="prev-btn" aria-label="Previous mockup">&lsaquo;</button>
-          <button class="nav-btn nav-next" id="next-btn" aria-label="Next mockup">&rsaquo;</button>
-          <button class="zoom-btn mono" id="zoom-btn">Full-Screen Zoom &#x2922;</button>
-        </div>
-        <div class="stage-info">
-          <div class="stage-meta">
-            <div class="stage-title" id="stage-title"></div>
-            <div class="counter mono" id="stage-counter"></div>
-          </div>
-          <ul class="stage-bullets" id="stage-bullets"></ul>
-        </div>
-        <div class="thumb-strip" id="thumb-strip" aria-label="Slide thumbnails"></div>
-      </div>
-    </section>
-
-    <section aria-label="Core Design Pillars">
-      <div class="section-head">
-        <h2>Core Design Pillars</h2>
-      </div>
-      <div class="pillars">
-        <article class="pillar">
-          <span class="tag mono">Original IP &amp; AI Core</span>
-          <h3>The &ldquo;Lantern&rdquo; AI Core &amp; Finale</h3>
-          <p>
-            Separating the <strong>soul (Knox&rsquo;s removable brass Lantern core)</strong> from the <strong>body (expendable 7m frames)</strong> gives you both high-attrition mech swaps <em>and</em> a lifelong <em>Titanfall 2</em> bond—culminating in a headless, one-armed &ldquo;Last Shooting&rdquo; sacrifice.
-          </p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">Bandai-Safe Silhouettes</span>
-          <h3>Tricorn Cowl vs. Fencing Mask</h3>
-          <p>
-            <strong>Minuteman Mk.III</strong> (three-point tricorn sensor hood, single visor slit, canvas poncho, chest Lantern Core) vs. <strong>Royal Dragoon</strong> (smooth golden fencing-mask dome, crimson Hussar half-cape, Arc-Sabre)—100% original and legally distinct.
-          </p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">Scale Sweet Spot</span>
-          <h3>7m Tactical Proportions</h3>
-          <p>
-            At <strong>7m (~2 stories, <em>Titanfall</em> height)</strong>, colonial rowhouses, barns, and bridges act as real cover for <em>both</em> infantry and suits—and human troops reach knee height so scale pops in both 1st- and 3rd-person.
-          </p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">Unit Switching</span>
-          <h3>Autonomous AI &amp; <em>Battlefield</em> Modes</h3>
-          <p>
-            Let <strong>Knox</strong> fight autonomously in the courtyard while you flank on foot with <code>[Q]</code> orders—or swap between infantry and 7m frames via classic conquest boarding or live tactical map hotswaps with <code>[V]</code> 1P/3P cameras.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <section aria-label="All Concept Mockups">
-      <div class="section-head">
-        <h2>All 20 Concept Mockups</h2>
-        <span class="mono" style="font-size:12px;color:var(--muted);">Click any image for full-screen zoom</span>
-      </div>
-      <div class="grid" id="gallery-grid"></div>
-    </section>
-
-    <section aria-label="Recommended Tech Stack">
-      <div class="section-head">
-        <h2>Recommended Tech Stack &amp; Build Blueprint</h2>
-        <a class="mono" style="font-size:12px;color:var(--brass-bright);text-decoration:none;" href="https://github.com/geox123/orbital-rebellion/blob/main/docs/TECHNICAL_BLUEPRINT.md" target="_blank" rel="noopener">Read Full Cited Blueprint &rarr;</a>
-      </div>
-      <div class="pillars">
-        <article class="pillar">
-          <span class="tag mono">Custom Rust Engine</span>
-          <h3>Zero-Framework Micro-Engine</h3>
-          <p>Pure Rust (<code>rustc 1.96</code>) with <strong><code>winit 0.30</code> + <code>wgpu 30</code> + <code>hecs 0.11</code> + <code>egui 0.38</code></strong>—no third-party engine bloat, fixed <code>60 Hz</code> sim ticks, and a disk-safe Cargo profile keeping <code>target/</code> under ~3 GB.</p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">Physics &amp; Dual NavMesh</span>
-          <h3>Rapier 3D + Rerecast / Polyanya</h3>
-          <p><strong><code>rapier3d 0.36.1</code></strong> swept pilot movement &amp; detached limb debris, paired with offline-baked <strong><code>rerecast 0.5</code> + <code>polyanya 0.18</code></strong> binary navmaps separating <code>1.8m</code> balconies from <code>7.0m</code> courtyards.</p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">3D &amp; Visual Pipeline</span>
-          <h3>Blender 5.2 + WGSL Toon Renderer</h3>
-          <p>Rigid <strong>Bone Relative</strong> <code>.glb</code> mech rigs (no skinning needed!), <code>F5</code> hot-reload, ~2k-line 6-pass WGSL toon + ink-outline + Orbital Crown sky renderer, and <strong><code>kira 0.12</code></strong> radio audio.</p>
-        </article>
-        <article class="pillar">
-          <span class="tag mono">Co-Op &amp; Scale</span>
-          <h3>Renet + Steam P2P Relay</h3>
-          <p>Zero-server 2&ndash;4P co-op via <strong><code>renet 2.0</code> + <code>renet_steam 4.0</code> (<code>steamworks 0.13</code>)</strong>, local input prediction, <code>20 Hz</code> snapshots, and 4&ndash;8 hero mechs + 40 infantry bots.</p>
-        </article>
-      </div>
-    </section>
-
-    <footer>
-      <div>Created with Nano Banana (<code>nb3</code>) for early game brainstorming &amp; visual alignment.</div>
-      <div>
-        <a href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">github.com/geox123/orbital-rebellion</a>
-      </div>
-    </footer>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <div class="wrap mast-row">
+    <a class="brand" href="./" aria-label="Orbital Rebellion home"><img src="media/orbit.svg" width="48" height="42" alt=""><span>Orbital <em>Rebellion</em></span></a>
+    <nav aria-label="Primary" id="primary">
+      <a href="./" aria-current="page">Overview</a>
+      <a href="#footage">Gameplay</a>
+      <a href="#screenshots">Screenshots</a>
+      <a href="roadmap.html">Roadmap</a>
+      <a href="decisions.html">Field guide</a>
+    </nav>
+    <a class="get" href="decisions.html#play"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Get the game</a>
+    <button type="button" class="square menu" aria-controls="primary" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
   </div>
+</header>
+<main id="main">
+  <section class="hero">
+    <div class="wrap">
+      <div class="hero-copy">
+        <p class="eyeline"><span class="signal"></span> Source preview <strong>v0.1.38</strong></p>
+        <h1>Orbital <span>Rebellion</span></h1>
+        <p class="lead">Fight on foot. Pilot a seven-metre Tactical Frame. Lead the Continental Militia against the Orbital Crown in a battle for Earth.</p>
+        <div class="actions">
+          <a class="button hot" href="media/clips/gameplay.mp4" data-media="clip" data-key="gameplay" data-title="Orbital Rebellion" data-caption="A 24-second cut of all eight features, from Colonial Courtyard to a firing position above Foundry Mill. Includes staged cameras and playable mission footage."><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg> Watch gameplay</a>
+          <a class="button outline" href="roadmap.html"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5h10a3.5 3.5 0 0 1 0 7H7a3.5 3.5 0 0 0 0 7h10"/><circle cx="5" cy="5" r="2.3"/><circle cx="19" cy="19" r="2.3"/></svg> View roadmap</a>
+        </div>
+      </div>
+      <a class="art-note" href="concepts.html#art/04"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="1"/><circle cx="9" cy="9" r="1.5"/><path d="m3 18 5-5 3 3 5-6 6 7"/></svg> Key art <span>/</span> Crown Ring</a>
+    </div>
+  </section>
 
-  <!-- Lightbox Overlay -->
-  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Full-screen mockup viewer">
-    <button class="lb-close" id="lb-close" aria-label="Close zoom viewer">&times;</button>
-    <button class="nav-btn nav-prev" id="lb-prev" aria-label="Previous image">&lsaquo;</button>
-    <button class="nav-btn nav-next" id="lb-next" aria-label="Next image">&rsaquo;</button>
-    <div class="lb-inner">
-      <img id="lb-img" src="" alt="" />
-      <div class="lb-caption" id="lb-caption"></div>
+  <section id="footage" class="wrap section" aria-labelledby="footage-title">
+    <div class="section-heading">
+      <h2 id="footage-title">Gameplay clips</h2>
+      <div class="arrows scrollers">
+        <span class="count" aria-live="polite"></span>
+        <button aria-label="Previous clips" class="square" data-scroll="-1"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+        <button aria-label="Next clips" class="square" data-scroll="1"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <div class="carousel" tabindex="0" role="region" aria-label="Eight gameplay clips">
+        <a class="movie" href="media/clips/overwatch.mp4" data-media="clip" data-key="overwatch" data-title="Spectre overwatch" data-caption="Two Spectres rise above the same wall at Foundry Mill. The one farther back has to give up capture height. These starting positions are staged. The solo AI chooses both shots.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/overwatch.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Spectre overwatch</span>
+        </a>
+        <a class="movie" href="media/clips/ironwall.mp4" data-media="clip" data-key="ironwall" data-title="Breach and collapse" data-caption="The Ironwall Sapper breaks through a workshop, then brings down part of the covered bridge. Only designated structures break in solo play.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/ironwall.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Breach and collapse</span>
+        </a>
+        <a class="movie" href="media/clips/partner.mp4" data-media="clip" data-key="partner" data-title="On foot with Knox" data-caption="Mark a Vanguard for Knox, then recall him. Watch the target turn gold and the Ironwall Sapper return for pickup.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/partner.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">On foot with Knox</span>
+        </a>
+        <a class="movie" href="media/clips/vector.mp4" data-media="clip" data-key="vector" data-title="Midair reversal" data-caption="The Vanguard jumps right, dashes left in midair and keeps its sights on the Mill. Watch the next two jumps for a climb and a dive.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/vector.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Midair reversal</span>
+        </a>
+        <a class="movie" href="media/clips/clash.mp4" data-media="clip" data-key="clash" data-title="Close quarters" data-caption="Watch the Minuteman and Vanguard draw their weapons, lunge and block beside the covered bridge.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/clash.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Close quarters</span>
+        </a>
+        <a class="movie" href="media/clips/operation.mp4" data-media="clip" data-key="operation" data-title="Operation Millrace" data-caption="From the briefing to the evacuation report, follow one successful solo run in nine short cuts. The on-screen objectives and countdown come from the mission.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/operation.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Operation Millrace</span>
+        </a>
+        <a class="movie" href="media/clips/crossfire.mp4" data-media="clip" data-key="crossfire" data-title="Crossfire at the Mill" data-caption="A Militia rifleman fires from the west corner of Foundry Mill and returns to cover. Watch the other end of the wall for the next shot.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/crossfire.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Crossfire at the Mill</span>
+        </a>
+        <a class="movie" href="media/clips/traverse.mp4" data-media="clip" data-key="traverse" data-title="Pilot traversal" data-caption="Slide across wet cobbles, kick off a wall, mantle a ledge and grapple above the courtyard.">
+          <span class="frame"><img loading="lazy" src="media/screenshots/traverse.webp" width="1600" height="900" alt="">
+            <span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+          <span class="caption">Pilot traversal</span>
+        </a>
+    </div>
+    <p class="fineprint">Captured in v0.1.38 on Ultra. Silent replays include staged cameras and slowed sequences. <a href="decisions.html#play">Compare builds <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></a></p>
+  </section>
+
+  <section id="screenshots" class="wrap section" aria-labelledby="screens-title">
+    <div class="section-heading">
+      <h2 id="screens-title">In-game screenshots</h2>
+      <span class="eyeline technical">v0.1.38 &nbsp; / &nbsp; Ultra</span>
+    </div>
+    <div class="gallery">
+      <a class="still" href="media/screenshots/broadside.webp" data-media="shot" data-key="broadside" data-title="Rail-Musket" data-caption="A Minuteman fires across the wet paving in the Colonial Courtyard.">
+        <img loading="lazy" src="media/screenshots/broadside.webp" width="1600" height="900" alt="A Minuteman fires across the wet paving in the Colonial Courtyard.">
+        <span class="caption">Rail-Musket</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/sapper.webp" data-media="shot" data-key="sapper" data-title="Ironwall Sapper" data-caption="The Sapper carries a breaching hammer and a shield inside the Barn Hangar.">
+        <img loading="lazy" src="media/screenshots/sapper.webp" width="1600" height="900" alt="The Sapper carries a breaching hammer and a shield inside the Barn Hangar.">
+        <span class="caption">Ironwall Sapper</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/fireteams.webp" data-media="shot" data-key="fireteams" data-title="The firing line" data-caption="Infantry exchange fire under the feet of Tactical Frames at Foundry Mill.">
+        <img loading="lazy" src="media/screenshots/fireteams.webp" width="1600" height="900" alt="Infantry exchange fire under the feet of Tactical Frames at Foundry Mill.">
+        <span class="caption">The firing line</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/harbor.webp" data-media="shot" data-key="harbor" data-title="Coastal Star-Fort" data-caption="A schooner sits in the mist between the fort and the lighthouse.">
+        <img loading="lazy" src="media/screenshots/harbor.webp" width="1600" height="900" alt="A schooner sits in the mist between the fort and the lighthouse.">
+        <span class="caption">Coastal Star-Fort</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/intercept.webp" data-media="shot" data-key="intercept" data-title="Above Concord Valley" data-caption="The Spectre takes a flanking route above the Mill while the ground fight continues.">
+        <img loading="lazy" src="media/screenshots/intercept.webp" width="1600" height="900" alt="The Spectre takes a flanking route above the Mill while the ground fight continues.">
+        <span class="caption">Above Concord Valley</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/crossing.webp" data-media="shot" data-key="crossing" data-title="A new opening" data-caption="An Ironwall Sapper dashes through the timber wall of the covered bridge.">
+        <img loading="lazy" src="media/screenshots/crossing.webp" width="1600" height="900" alt="An Ironwall Sapper dashes through the timber wall of the covered bridge.">
+        <span class="caption">A new opening</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/crew.webp" data-media="shot" data-key="crew" data-title="The evacuation" data-caption="The Ironwall Sapper holds the Mill while the crew crosses the yard in Operation Millrace.">
+        <img loading="lazy" src="media/screenshots/crew.webp" width="1600" height="900" alt="The Ironwall Sapper holds the Mill while the crew crosses the yard in Operation Millrace.">
+        <span class="caption">The evacuation</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+      <a class="still" href="media/screenshots/bluehour.webp" data-media="shot" data-key="bluehour" data-title="Booster lift" data-caption="A Crown Vanguard leaves the ground in the rain above the courtyard.">
+        <img loading="lazy" src="media/screenshots/bluehour.webp" width="1600" height="900" alt="A Crown Vanguard leaves the ground in the rain above the courtyard.">
+        <span class="caption">Booster lift</span><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/></svg>
+      </a>
+    </div>
+  </section>
+
+  <section id="roadmap" class="sneak">
+    <div class="wrap">
+      <p class="eyeline">Development</p>
+      <h2>Project roadmap</h2>
+      <p class="lead">See how Spectre flight and coordinated squads came together, what still needs testing and which routes might open next.</p>
+      <a class="button hot" href="roadmap.html">Explore the roadmap <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h17m-7-7 7 7-7 7"/></svg></a>
+    </div>
+  </section>
+</main>
+<footer>
+  <div class="wrap foot-row">
+    <span class="foot-title"><img width="35" height="32" loading="lazy" src="media/orbit.svg" alt=""> Orbital Rebellion <small>v0.1.38</small></span>
+    <nav aria-label="More links">
+      <a href="concepts.html">Concept art</a>
+      <a href="decisions.html#play">Builds</a>
+      <a href="https://github.com/geox123/orbital-rebellion/blob/main/docs/PLAYTEST_GUIDE.md">Playtest guide <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+      <a href="https://github.com/geox123/orbital-rebellion">GitHub <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    </nav>
+  </div>
+</footer>
+<dialog id="viewer" aria-labelledby="media-title">
+  <div class="viewer-bar"><span class="eyeline" id="media-type"></span>
+    <button class="square" type="button" aria-label="Close viewer" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
+  </div>
+  <div class="stage"></div>
+  <div class="viewer-meta">
+    <div><h2 id="media-title"></h2><p id="media-description"></p></div>
+    <div class="arrows">
+      <button class="square" type="button" aria-label="Previous item" data-step="-1"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button class="square" type="button" aria-label="Next item" data-step="1"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
     </div>
   </div>
-
-  <script>
-    const MOCKUPS = [
-      {
-        id: "20",
-        round: "r5",
-        roundLabel: "Round 5 · 20",
-        src: "docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg",
-        title: "Same Chassis DNA: Gen-IV Vanguard vs. Gen-II Minuteman (7.0m)",
-        bullets: [
-          "1:1 industrial evolution sharing identical shoulder mounts, hip/knee actuators, helmet jawlines, and sternum core socket (ARCH-FRAME-7).",
-          "Factory-new gloss porcelain-white, satin graphite, crimson stripe, and brushed-gold Orbital Crown Vanguard Mk.IV.",
-          "Beat-up, rusted, peeling-paint Continental Militia Minuteman Mk.II with exposed copper wiring, brass Lantern Core, and walnut Rail-Musket."
-        ]
-      },
-      {
-        id: "19",
-        round: "r5",
-        roundLabel: "Round 5 · 19",
-        src: "docs/mockups/19_orbital_crown_futuristic_4_variants.jpg",
-        title: "Orbital Crown Gen-IV Futuristic Lineup (4 Variants)",
-        bullets: [
-          "Sleek high-budget aerospace evolutions directly mirroring the 4 Round 4 Continental Militia frames (no medieval knight flourishes or vertical face slits).",
-          "Vanguard Mk.IV (Balanced Assault) · Spectre Mk.IV (Integrated Thruster Recon).",
-          "Aegis Mk.IV (Energy-Edged Composite Shield Breacher) · Arbalest Mk.IV (Shoulder-Optic Rail-Lance Sniper)."
-        ]
-      },
-      {
-        id: "15",
-        round: "r4",
-        roundLabel: "Round 4 · 15",
-        src: "docs/mockups/15_roman_lineage_crown_vs_salvaged_militia.jpg",
-        title: "Frame Lineage: Gen-IV Imperial vs. Gen-II Salvaged (7.0m)",
-        bullets: [
-          "Same mechanical skeleton across generations: makes both the wealth disparity and live Field Grafting read visually.",
-          "Orbital Crown Centurion Dragoon features a sculpted Roman galea helmet, solid jaw guard, glowing horizontal visor, marble-white lorica armor, and gold glaive.",
-          "Continental Militia Salvaged Mk.II shows chipped navy/tan over old white paint, rust streaks, exposed cables/wiring, stubby crest, Lantern Core, and Rail-Musket."
-        ]
-      },
-      {
-        id: "16",
-        round: "r4",
-        roundLabel: "Round 4 · 16",
-        src: "docs/mockups/16_roman_dragoon_tpose_v2.jpg",
-        title: "Centurion Dragoon T-Pose v2 (Roman Galea Head)",
-        bullets: [
-          "Pure white front-orthographic T-pose reference replacing the vertical slit helmet with a solid Roman cheek-guarded face and glowing horizontal visor.",
-          "Unobstructed joints and zero weapons/cape ready for a clean 3D Meshy regeneration whenever desired."
-        ]
-      },
-      {
-        id: "17",
-        round: "r4",
-        roundLabel: "Round 4 · 17",
-        src: "docs/mockups/17_orbital_crown_4_variants.jpg",
-        title: "Orbital Crown Gen-IV Lineup (4 Variants)",
-        bullets: [
-          "Centurion Dragoon (Balanced Assault): crimson half-cape, golden glaive, coil-carbine.",
-          "Velites Skirmisher (Recon): swept jump-thruster wings, dual wrist blades, burst-carbine.",
-          "Testudo Legionary (Heavy): transverse crest, scutum tower shield, rotary cannon.",
-          "Praetorian Ballista (Support): twin shoulder electromagnetic rail-lances & rangefinder brow."
-        ]
-      },
-      {
-        id: "18",
-        round: "r4",
-        roundLabel: "Round 4 · 18",
-        src: "docs/mockups/18_continental_militia_4_variants.jpg",
-        title: "Continental Militia Gen-II Salvaged Lineup (4 Variants)",
-        bullets: [
-          "Minuteman Mk.II (Guerrilla): stubby crest, canvas tarp, Rail-Musket & boarding tomahawk.",
-          "Ranger Courier (Flanker): exposed pistons/wiring, external jump drums, grapple winch.",
-          "Ironwall Sapper (Breacher): rusted boiler-plate tower shield & hydraulic mining hammer.",
-          "Longhunter Rifleman (Sniper): burlap camo hood & tape-wrapped copper-coil rail-cannon."
-        ]
-      },
-      {
-        id: "11",
-        round: "r3",
-        roundLabel: "Round 3 · 11",
-        src: "docs/mockups/11_bandai_safe_original_mech_redesign.jpg",
-        title: "Original IP 7m Mech Architecture (Bandai-Safe Redesign)",
-        bullets: [
-          "Continental 'Minuteman' Mk.III (7.0m): angular tricorn-cowl sensor hood, single horizontal visor bar, canvas poncho, walnut Rail-Musket, tomahawk, and glowing brass chest Lantern Core—zero forehead horns or vents.",
-          "Orbital Crown 'Royal Dragoon' (7.0m): smooth faceless golden fencing-mask dome with vertical red optical slit, plumed crest, Hussar half-cape, Arc-Sabre, and coil-carbine.",
-          "Side-by-side 1.8m human pilots lock in the grounded knee-height scale contrast."
-        ]
-      },
-      {
-        id: "12",
-        round: "r3",
-        roundLabel: "Round 3 · 12",
-        src: "docs/mockups/12_autonomous_ai_companion_gameplay.jpg",
-        title: "Autonomous AI Partner Co-Combat (Titanfall 2 Dynamic)",
-        bullets: [
-          "Player flanks along a 2nd-story colonial foundry balcony with the M76 Minuteman Rifle while AI partner Knox independently trades rail-bolts with a jetpack-boosting Royal Dragoon below.",
-          "Top-left comms portrait relays dynamic callouts from Knox's brass optic avatar.",
-          "Quick [Q] AI tactical orders toggle between FOLLOW, GUARD, HOLD, and EMBARK."
-        ]
-      },
-      {
-        id: "13",
-        round: "r3",
-        roundLabel: "Round 3 · 13",
-        src: "docs/mockups/13_portable_ai_core_hotswap.jpg",
-        title: "Portable 'Lantern' AI Core Transfer",
-        bullets: [
-          "Reconciles expendable breakable frames with one lifelong AI buddy: yank Knox's brass ship-lantern neural cylinder (100% memory intact) from a wrecked chassis.",
-          "Slot the core directly into the open steaming chest cradle of a kneeling captured enemy mech ([HOLD E] — 81% hull).",
-          "Knox carries banter, scars, and shared history across every frame in the campaign."
-        ]
-      },
-      {
-        id: "14",
-        round: "r3",
-        roundLabel: "Round 3 · 14",
-        src: "docs/mockups/14_finale_last_shooting_sacrifice.jpg",
-        title: "Campaign Finale: 'Last Shooting' Sacrifice",
-        bullets: [
-          "Headless (sparking severed neck collar) and missing its entire left arm, the burning Minuteman stands planted on the coastal star-fort parapet with its overloaded Lantern Core blazing amber-gold.",
-          "Fires an overcharged vertical golden-blue Rail-Musket pillar straight into the Orbital Crown flagship overhead.",
-          "Bruised pilot kneels safely in the rubble behind after Knox threw them clear: \"Live free, Captain. I have the shot.\""
-        ]
-      },
-      {
-        id: "07",
-        round: "r2",
-        roundLabel: "Round 2 · 07",
-        src: "docs/mockups/07_third_person_7m_mech_gameplay.jpg",
-        title: "Third-Person 7m Gundam-Styled Gameplay",
-        bullets: [
-          "Grounded 2-story scale: V-fin head sits level with brick rowhouse dormers while tricorn-hatted infantry sprint at knee height.",
-          "Flintlock-inspired walnut-and-coil Rail-Musket (MAG 03 / 12) trading fire with a 7m Orbital Crown frame.",
-          "Smoking blown-off left shoulder mirrors the bottom-left paper-doll (HULL 64%) with [V] camera toggle and [HOLD E] exit hints."
-        ]
-      },
-      {
-        id: "08",
-        round: "r2",
-        roundLabel: "Round 2 · 08",
-        src: "docs/mockups/08_scale_sweet_spot_chart.jpg",
-        title: "Architectural Scale Study (1.8m vs 7.0m vs 18.0m)",
-        bullets: [
-          "1.8m Rebel Pilot stands just beneath the tavern's 1st-floor door frame.",
-          "7.0m Tactical Mobile Suit (Target) keeps crisp Gundam proportions while tucking under the 2-story roofline for real urban cover.",
-          "18.0m Full Gundam Baseline rises over twice the height of the building (for comparison with Round 1's Mockup 03)."
-        ]
-      },
-      {
-        id: "09",
-        round: "r2",
-        roundLabel: "Round 2 · 09",
-        src: "docs/mockups/09_battlefield_combined_arms_deploy.jpg",
-        title: "Battlefield-Style Tactical Map & Live Unit-Switching",
-        bullets: [
-          "Overhead Concord Valley 32v32 view spanning Old Stone Bridge [A], Ironworks Foundry [B], and a smoking Crashed Orbital Carrier [C].",
-          "Live picture-in-picture preview card lets you hot-switch directly to 7m suit 'MINUTEMAN-04' (3rd-person, 62% hull).",
-          "Tracks on-foot infantry squads and abandoned boardable Orbital Crown frames right on the map."
-        ]
-      },
-      {
-        id: "10",
-        round: "r2",
-        roundLabel: "Round 2 · 10",
-        src: "docs/mockups/10_camera_toggle_1p_vs_3p_split.jpg",
-        title: "Instant [V] Camera Toggle (1st-Person vs. 3rd-Person)",
-        bullets: [
-          "Exact same farmyard duel beside a burning two-story barn and crouching infantry behind a stone wall.",
-          "1st-Person Cockpit [Immersion]: cracked panoramic glass, sparks, and tight targeting tension.",
-          "3rd-Person Chase Cam [Scale & Awareness]: thruster flare, visible shoulder damage, and clear hayloft-height scale."
-        ]
-      },
-      {
-        id: "01",
-        round: "r1",
-        roundLabel: "Round 1 · 01",
-        src: "docs/mockups/01_fps_on_foot_ambush.jpg",
-        title: "On-Foot FPS Ambush & Boarding Flow",
-        bullets: [
-          "New England stone walls, autumn pines, and brick mill chimneys under a looming gilded orbital ring station.",
-          "M76 Minuteman Rifle pairs walnut stock warmth with rugged bullpup sci-fi receivers.",
-          "World-space prompt highlights a kneeling smoking frame ready to hot-board ([HOLD E] 68% hull)."
-        ]
-      },
-      {
-        id: "02",
-        round: "r1",
-        roundLabel: "Round 1 · 02",
-        src: "docs/mockups/02_cockpit_critical_damage.jpg",
-        title: "Critical-Damage Cockpit & Ejection Tension",
-        bullets: [
-          "Diegetic breakdown: spiderwebbed monitors, static glitches, overhead sparks, and the 'LIBERTY OR EJECT' handle.",
-          "Left wireframe telemetry shows a severed arm and 16% chest core—stay firing to cover your friend or eject before blast-off?"
-        ]
-      },
-      {
-        id: "03",
-        round: "r1",
-        roundLabel: "Round 1 · 03",
-        src: "docs/mockups/03_faction_mech_comparison.jpg",
-        title: "Faction Silhouette Comparison (18m Baseline)",
-        bullets: [
-          "Orbital Crown Enforcer: porcelain white, crimson, and gold filigree with cape-like verniers and energy halberd.",
-          "Continental Militia Salvaged Suit: asymmetrical navy-and-buff steel, canvas cloak, 13-star pine-tree stencil, rail-musket, and boarding tomahawk."
-        ]
-      },
-      {
-        id: "04",
-        round: "r1",
-        roundLabel: "Round 1 · 04",
-        src: "docs/mockups/04_orbital_elites_key_art.jpg",
-        title: "Inverted Gundam Story Premise Key Art",
-        bullets: [
-          "The gilded orbital ring IS the empire—luxury biodomes and ivory towers raining assault carriers straight down through twilight clouds.",
-          "Three scrappy Appalachian militiamen crouch beside a camo-draped rebel frame flying a tattered colonial banner."
-        ]
-      },
-      {
-        id: "05",
-        round: "r1",
-        roundLabel: "Round 1 · 05",
-        src: "docs/mockups/05_rebel_hangar_ui.jpg",
-        title: "Between-Mission Barn Hangar & Salvage UI",
-        bullets: [
-          "Modular field repairs: mismatched white-and-gold Captured Noble Mk.IV arm bolted to a navy chassis with a Quarry Reactor.",
-          "Underground brick-and-timber colonial foundry bunker with Scrap, Captured Cores, and Lexington Crater drop selection."
-        ]
-      },
-      {
-        id: "06",
-        round: "r1",
-        roundLabel: "Round 1 · 06",
-        src: "docs/mockups/06_art_style_comparison.jpg",
-        title: "Art Direction Split: Cel-Shaded Anime vs. Gritty Realism",
-        bullets: [
-          "Cel-Shaded Anime (Left): bold ink outlines, vibrant color blocks, fast and cohesive for a small 2-person team.",
-          "Realistic Gritty (Right): chipped PBR steel, mud, sparks, and volumetric fog for grounded Titanfall weight."
-        ]
-      }
-    ];
-
-    let activeFilter = "all";
-    let filtered = [...MOCKUPS];
-    let currentIdx = 0;
-    let lbIdx = 0;
-
-    const stageImg = document.getElementById("stage-img");
-    const stageBadge = document.getElementById("stage-badge");
-    const stageTitle = document.getElementById("stage-title");
-    const stageCounter = document.getElementById("stage-counter");
-    const stageBullets = document.getElementById("stage-bullets");
-    const thumbStrip = document.getElementById("thumb-strip");
-    const galleryGrid = document.getElementById("gallery-grid");
-
-    const lightbox = document.getElementById("lightbox");
-    const lbImg = document.getElementById("lb-img");
-    const lbCaption = document.getElementById("lb-caption");
-
-    function renderBullets(listEl, items) {
-      listEl.innerHTML = items.map(t => `<li>${t}</li>`).join("");
-    }
-
-    function renderStage() {
-      const item = filtered[currentIdx];
-      if (!item) return;
-      stageImg.src = item.src;
-      stageImg.alt = item.title;
-      stageBadge.textContent = item.roundLabel;
-      stageTitle.textContent = item.title;
-      stageCounter.textContent = `${String(currentIdx + 1).padStart(2, "0")} / ${String(filtered.length).padStart(2, "0")}`;
-      renderBullets(stageBullets, item.bullets);
-
-      const thumbs = thumbStrip.querySelectorAll(".thumb");
-      thumbs.forEach((btn, i) => {
-        btn.classList.toggle("active", i === currentIdx);
-        if (i === currentIdx) {
-          btn.scrollIntoView({ behavior: "smooth", inline: "nearest", block: "nearest" });
-        }
-      });
-    }
-
-    function renderThumbs() {
-      thumbStrip.innerHTML = filtered
-        .map(
-          (item, idx) =>
-            `<button class="thumb${idx === currentIdx ? " active" : ""}" data-idx="${idx}" aria-label="View ${item.title}">
-              <img src="${item.src}" alt="${item.title}" loading="lazy" />
-            </button>`
-        )
-        .join("");
-
-      thumbStrip.querySelectorAll(".thumb").forEach(btn => {
-        btn.addEventListener("click", () => {
-          currentIdx = Number(btn.dataset.idx);
-          renderStage();
-        });
-      });
-    }
-
-    function renderGrid() {
-      galleryGrid.innerHTML = filtered
-        .map(
-          (item, idx) => `
-          <article class="card">
-            <div class="card-img-wrap" data-lb="${idx}">
-              <img src="${item.src}" alt="${item.title}" loading="lazy" />
-              <span class="card-round mono ${item.round}">${item.roundLabel}</span>
-            </div>
-            <div class="card-body">
-              <h3>${item.title}</h3>
-              <ul>${item.bullets.map(b => `<li>${b}</li>`).join("")}</ul>
-            </div>
-          </article>`
-        )
-        .join("");
-
-      galleryGrid.querySelectorAll("[data-lb]").forEach(el => {
-        el.addEventListener("click", () => openLightbox(Number(el.dataset.lb)));
-      });
-    }
-
-    function applyFilter(filter) {
-      activeFilter = filter;
-      filtered = filter === "all" ? [...MOCKUPS] : MOCKUPS.filter(m => m.round === filter);
-      currentIdx = 0;
-      document.querySelectorAll(".tab-btn").forEach(b => {
-        const isActive = b.dataset.filter === filter;
-        b.classList.toggle("active", isActive);
-        b.setAttribute("aria-selected", String(isActive));
-      });
-      renderThumbs();
-      renderStage();
-      renderGrid();
-    }
-
-    function stepStage(delta) {
-      currentIdx = (currentIdx + delta + filtered.length) % filtered.length;
-      renderStage();
-    }
-
-    function openLightbox(idx) {
-      lbIdx = idx;
-      const item = filtered[lbIdx];
-      lbImg.src = item.src;
-      lbImg.alt = item.title;
-      lbCaption.innerHTML = `<span class="mono">${item.roundLabel}</span> ${item.title}`;
-      lightbox.classList.add("open");
-      document.body.style.overflow = "hidden";
-    }
-
-    function closeLightbox() {
-      lightbox.classList.remove("open");
-      document.body.style.overflow = "";
-    }
-
-    function stepLightbox(delta) {
-      lbIdx = (lbIdx + delta + filtered.length) % filtered.length;
-      openLightbox(lbIdx);
-    }
-
-    document.querySelectorAll(".tab-btn").forEach(btn => {
-      btn.addEventListener("click", () => applyFilter(btn.dataset.filter));
-    });
-
-    document.getElementById("prev-btn").addEventListener("click", () => stepStage(-1));
-    document.getElementById("next-btn").addEventListener("click", () => stepStage(1));
-    document.getElementById("zoom-btn").addEventListener("click", () => openLightbox(currentIdx));
-    stageImg.addEventListener("click", () => openLightbox(currentIdx));
-
-    document.getElementById("lb-close").addEventListener("click", closeLightbox);
-    document.getElementById("lb-prev").addEventListener("click", e => { e.stopPropagation(); stepLightbox(-1); });
-    document.getElementById("lb-next").addEventListener("click", e => { e.stopPropagation(); stepLightbox(1); });
-    lightbox.addEventListener("click", e => {
-      if (e.target === lightbox) closeLightbox();
-    });
-
-    // Touch swipe on carousel stage
-    let touchStartX = null;
-    document.getElementById("stage-media").addEventListener("touchstart", e => {
-      touchStartX = e.changedTouches[0].clientX;
-    }, { passive: true });
-    document.getElementById("stage-media").addEventListener("touchend", e => {
-      if (touchStartX === null) return;
-      const dx = e.changedTouches[0].clientX - touchStartX;
-      touchStartX = null;
-      if (Math.abs(dx) > 45) stepStage(dx < 0 ? 1 : -1);
-    }, { passive: true });
-
-    // Keyboard controls
-    document.addEventListener("keydown", e => {
-      if (lightbox.classList.contains("open")) {
-        if (e.key === "Escape") closeLightbox();
-        else if (e.key === "ArrowLeft") stepLightbox(-1);
-        else if (e.key === "ArrowRight") stepLightbox(1);
-      } else {
-        if (e.key === "ArrowLeft") stepStage(-1);
-        else if (e.key === "ArrowRight") stepStage(1);
-      }
-    });
-
-    applyFilter("all");
-  </script>
+</dialog>
 </body>
 </html>

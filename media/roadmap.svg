@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="282" viewBox="0 0 1080 282" role="img" aria-labelledby="title desc">
+  <title id="title">Orbital Rebellion development roadmap</title>
+  <desc id="desc">Playable now includes Operation Millrace, Boost, flight and air dashes, Squad tactics and overwatch. Playtest priorities includes Turns at close range, Frame times on camera cuts, Collapse from different angles. Proposed routes includes Creek bank exits, Balcony to chimney grapple, A second way off the wreck.</desc>
+  <rect fill="#0b1017" width="1080" height="282"/>
+  <path fill="#111c29" d="M0 0h1080v86H0z"/>
+  <path stroke="#ffb348" stroke-width="3" d="M44 86H388"/>
+  <path stroke="#79cbe9" stroke-width="3" stroke-dasharray="9 6" d="M388 86H732"/>
+  <path stroke="#888ea9" stroke-width="3" stroke-dasharray="3 7" d="M732 86H1040"/>
+  <g font-family="Arial, Helvetica, sans-serif">
+    <g transform="translate(44,0)" fill="#ffb348">
+      <text y="50" x="-10" font-family="Consolas, monospace" font-size="16" letter-spacing="1.2" font-weight="bold">SOLO PREVIEW · V0.1.38</text>
+      <circle cy="86" r="13" fill="#0b1017" stroke="#ffb348" stroke-width="3"/>
+      <path fill="none" d="m-7 86 5 5 9-10" stroke="#ffb348" stroke-width="3"/>
+      <text y="140" x="-10" fill="#f9f6ed" font-size="26" font-weight="bold">Playable now</text>
+      <text y="174" x="-10" fill="#c7d0dc" font-size="20"><tspan x="-10" dy="0">Operation Millrace</tspan><tspan x="-10" dy="31">Boost, flight and air dashes</tspan><tspan x="-10" dy="31">Squad tactics and overwatch</tspan></text>
+    </g>
+    <g transform="translate(388,0)" fill="#79cbe9">
+      <text y="50" x="-10" font-family="Consolas, monospace" font-size="16" letter-spacing="1.2" font-weight="bold">OPEN QUESTIONS</text>
+      <circle cy="86" r="13" fill="#0b1017" stroke="#79cbe9" stroke-width="3"/>
+      <circle cy="86" r="6"/>
+      <text y="140" x="-10" fill="#f9f6ed" font-size="26" font-weight="bold">Playtest priorities</text>
+      <text y="174" x="-10" fill="#c7d0dc" font-size="20"><tspan x="-10" dy="0">Turns at close range</tspan><tspan x="-10" dy="31">Frame times on camera cuts</tspan><tspan x="-10" dy="31">Collapse from different angles</tspan></text>
+    </g>
+    <g transform="translate(732,0)" fill="#b4b8d1">
+      <text y="50" x="-10" font-family="Consolas, monospace" font-size="16" letter-spacing="1.2" font-weight="bold">MAP IDEAS</text>
+      <circle cy="86" r="13" fill="#0b1017" stroke="#b4b8d1" stroke-width="3" stroke-dasharray="5 3"/>
+      <path d="M-6 86H6M0 80v12" stroke="#b4b8d1" stroke-width="2"/>
+      <text y="140" x="-10" fill="#f9f6ed" font-size="26" font-weight="bold">Proposed routes</text>
+      <text y="174" x="-10" fill="#c7d0dc" font-size="20"><tspan x="-10" dy="0">Creek bank exits</tspan><tspan x="-10" dy="31">Balcony to chimney grapple</tspan><tspan x="-10" dy="31">A second way off the wreck</tspan></text>
+    </g>
+  </g>
+</svg>

@@ -1,515 +1,125 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Orbital Rebellion | Round 2 Gameplay Calls</title>
-  <style>
-    :root {
-      --bg: #0b101b;
-      --bg-elev: #121a2c;
-      --bg-card: #151f33;
-      --border: #25334f;
-      --border-strong: #3a4f78;
-      --brass: #d4a853;
-      --brass-bright: #ecc46e;
-      --brass-dim: rgba(212, 168, 83, 0.14);
-      --text: #e9eef7;
-      --muted: #9aa7c0;
-      --emerald: #4cc9a0;
-      --emerald-dim: rgba(76, 201, 160, 0.12);
-      --radius: 12px;
-      --shadow: 0 18px 45px rgba(0, 0, 0, 0.42);
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-
-    body {
-      background:
-        radial-gradient(circle at 15% 0%, rgba(212, 168, 83, 0.08), transparent 42%),
-        radial-gradient(circle at 85% 10%, rgba(76, 201, 160, 0.06), transparent 36%),
-        var(--bg);
-      color: var(--text);
-      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      line-height: 1.55;
-      min-height: 100vh;
-    }
-
-    .mono {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      letter-spacing: 0.06em;
-      text-transform: uppercase;
-    }
-
-    .wrap {
-      max-width: 860px;
-      margin: 0 auto;
-      padding: 28px 18px 60px;
-    }
-
-    .back-link {
-      display: inline-block;
-      color: var(--brass-bright);
-      text-decoration: none;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 16px;
-    }
-    .back-link:hover { text-decoration: underline; }
-
-    header {
-      padding-bottom: 20px;
-      border-bottom: 1px solid var(--border);
-      margin-bottom: 20px;
-    }
-
-    .eyebrow {
-      display: inline-block;
-      font-size: 11px;
-      color: var(--brass-bright);
-      background: var(--brass-dim);
-      border: 1px solid rgba(212, 168, 83, 0.35);
-      border-radius: 999px;
-      padding: 4px 12px;
-      margin-bottom: 12px;
-    }
-
-    h1 {
-      font-size: clamp(1.7rem, 4vw, 2.35rem);
-      font-weight: 800;
-      letter-spacing: -0.02em;
-      line-height: 1.12;
-    }
-
-    h1 span { color: var(--brass-bright); }
-
-    .intro {
-      margin-top: 10px;
-      color: var(--muted);
-      font-size: 0.96rem;
-      max-width: 680px;
-    }
-
-    .locked-box {
-      margin-bottom: 22px;
-      padding: 16px 18px;
-      border-radius: var(--radius);
-      background: var(--emerald-dim);
-      border: 1px solid rgba(76, 201, 160, 0.38);
-    }
-
-    .locked-box .tag {
-      display: block;
-      font-size: 11px;
-      font-weight: 700;
-      color: var(--emerald);
-      margin-bottom: 8px;
-    }
-
-    .locked-list {
-      list-style: none;
-      display: grid;
-      gap: 4px;
-      font-size: 0.88rem;
-      color: var(--text);
-    }
-
-    .locked-list li strong { color: var(--emerald); }
-
-    .restored-banner {
-      display: none;
-      margin-top: 14px;
-      padding: 10px 14px;
-      border-radius: 8px;
-      background: var(--emerald-dim);
-      border: 1px solid rgba(76, 201, 160, 0.4);
-      color: var(--emerald);
-      font-size: 13px;
-    }
-    .restored-banner.show { display: block; }
-
-    .cards { display: grid; gap: 16px; }
-
-    .q-card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 18px 20px;
-      box-shadow: var(--shadow);
-    }
-
-    .q-top { margin-bottom: 6px; }
-    .q-num { font-size: 11px; font-weight: 700; color: var(--brass-bright); }
-    .q-title { font-size: 1.12rem; font-weight: 700; margin-bottom: 6px; }
-    .q-desc { color: var(--muted); font-size: 0.92rem; margin-bottom: 14px; }
-
-    .opts { display: grid; gap: 8px; margin-bottom: 12px; }
-
-    .opt-btn {
-      width: 100%;
-      text-align: left;
-      background: var(--bg-elev);
-      border: 1px solid var(--border);
-      border-radius: 9px;
-      padding: 11px 14px;
-      color: var(--text);
-      font-size: 0.94rem;
-      cursor: pointer;
-      display: flex;
-      align-items: flex-start;
-      justify-content: space-between;
-      gap: 12px;
-      transition: border-color 0.14s ease, background 0.14s ease;
-    }
-
-    .opt-btn:hover { border-color: var(--border-strong); }
-    .opt-btn.selected { border-color: var(--brass-bright); background: var(--brass-dim); }
-
-    .opt-text { display: flex; gap: 10px; align-items: flex-start; }
-
-    .radio-dot {
-      flex: 0 0 16px;
-      height: 16px;
-      margin-top: 3px;
-      border-radius: 50%;
-      border: 2px solid var(--border-strong);
-      display: grid;
-      place-items: center;
-    }
-
-    .opt-btn.selected .radio-dot { border-color: var(--brass-bright); }
-    .opt-btn.selected .radio-dot::after {
-      content: "";
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: var(--brass-bright);
-    }
-
-    .rec-pill {
-      flex-shrink: 0;
-      font-size: 11px;
-      font-weight: 700;
-      padding: 2px 8px;
-      border-radius: 999px;
-      border: 1px solid rgba(212, 168, 83, 0.45);
-      color: var(--brass-bright);
-      white-space: nowrap;
-    }
-
-    input[type="text"], textarea {
-      width: 100%;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 9px 12px;
-      color: var(--text);
-      font-family: inherit;
-      font-size: 0.9rem;
-    }
-
-    input[type="text"]:focus, textarea:focus {
-      outline: none;
-      border-color: var(--brass-bright);
-    }
-
-    textarea { resize: vertical; min-height: 78px; }
-
-    .summary-card {
-      margin-top: 22px;
-      background: var(--bg-elev);
-      border: 1px solid var(--border-strong);
-      border-radius: var(--radius);
-      padding: 20px;
-    }
-
-    .summary-card h2 { font-size: 1.15rem; margin-bottom: 10px; }
-
-    .summary-pre {
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 12px 14px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      font-size: 12.5px;
-      color: var(--text);
-      white-space: pre-wrap;
-      word-break: break-word;
-      margin-bottom: 14px;
-    }
-
-    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-
-    .action-btn {
-      font-family: inherit;
-      font-size: 14px;
-      font-weight: 700;
-      padding: 10px 16px;
-      border-radius: 8px;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: transform 0.12s ease;
-    }
-
-    .action-btn:hover { transform: translateY(-1px); }
-    .btn-primary { background: var(--brass); color: var(--bg); }
-    .btn-secondary { background: var(--bg-card); color: var(--brass-bright); border-color: rgba(212, 168, 83, 0.45); }
-    .btn-ghost { background: transparent; color: var(--muted); border-color: var(--border); font-weight: 600; font-size: 13px; }
-    .toast { font-size: 13px; color: var(--emerald); font-weight: 600; }
-
-    footer {
-      margin-top: 32px;
-      padding-top: 18px;
-      border-top: 1px solid var(--border);
-      color: var(--muted);
-      font-size: 13px;
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: space-between;
-      gap: 8px;
-    }
-
-    footer a { color: var(--brass-bright); text-decoration: none; }
-    footer a:hover { text-decoration: underline; }
-  </style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Field guide | Orbital Rebellion</title>
+  <meta name="description" content="Choose a Windows build, rescue the crew of Foundry Mill and learn how to deploy with friends.">
+  <meta name="theme-color" content="#0b1017">
+  <meta property="og:title" content="Field guide | Orbital Rebellion">
+  <meta property="og:type" content="website">
+  <meta property="og:description" content="Choose a Windows build, rescue the crew of Foundry Mill and learn how to deploy with friends.">
+  <meta property="og:image" content="https://geox123.github.io/orbital-rebellion/media/screenshots/crew.webp">
+  <meta property="og:url" content="https://geox123.github.io/orbital-rebellion/decisions.html">
+  <link rel="icon" href="media/orbit.svg" type="image/svg+xml">
+  <link rel="preload" href="media/fonts/barlow-condensed-latin-800-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="media/site.css">
+  <script src="media/site.js" defer></script>
 </head>
 <body>
-  <div class="wrap">
-    <a class="back-link" href="index.html">&larr; Back to 14 Concept Mockups</a>
-
-    <header>
-      <div class="eyebrow mono">Round 2 Follow-Up &middot; 4 Final Calls (~1 Minute)</div>
-      <h1>Orbital Rebellion: <span>Locking the Details</span></h1>
-      <p class="intro">
-        Round 1 came back crystal clear. Just four quick follow-ups remain before we write the formal build spec and start building the first playable Rust courtyard.
-      </p>
-      <div id="restored-banner" class="restored-banner">
-        Loaded shared Round 2 picks from this link. Feel free to adjust anything and send your version back.
-      </div>
-    </header>
-
-    <section class="locked-box">
-      <span class="tag mono">Round 1 Locked In (6 / 6)</span>
-      <ul class="locked-list">
-        <li><strong>Structure:</strong> Separate Single-Player Story Mode and standalone 32v32 Multiplayer Skirmish.</li>
-        <li><strong>AI Partners:</strong> Each Pilot has their own personal AI that stays linked with them if an unmanned Chassis explodes.</li>
-        <li><strong>Switching:</strong> Always embodied as your own Pilot (tactical map handles orders and respawns).</li>
-        <li><strong>Hijacking:</strong> Empty Chassis stay dead iron until an AI Core slots into the chest.</li>
-        <li><strong>Salvage:</strong> Live mid-battle Field Grafting of severed arms and dropped weapons.</li>
-        <li><strong>Naming:</strong> Tactical Frames (Frames) and replaceable Chassis (dropping "Mobile Suit").</li>
-      </ul>
-    </section>
-
-    <main class="cards" id="questions-root"></main>
-
-    <section class="q-card" style="margin-top:16px;">
-      <div class="q-top"><span class="q-num mono">Name &amp; Extras</span></div>
-      <div class="q-title">Alternative Frame names or final notes?</div>
-      <p class="q-desc">Do you like Tactical Frames, or prefer Ironsides, Ironclads, War-Rigs, or Dragoons? Drop any other ideas here too.</p>
-      <textarea id="extra-notes" placeholder="Optional name pick or extra thoughts..."></textarea>
-    </section>
-
-    <section class="summary-card">
-      <h2>Send Your Round 2 Picks Back</h2>
-      <div class="summary-pre" id="summary-preview"></div>
-      <div class="btn-row">
-        <button type="button" class="action-btn btn-primary" id="copy-text-btn">Copy Answers to Text Back</button>
-        <button type="button" class="action-btn btn-secondary" id="copy-link-btn">Copy Link With My Picks</button>
-        <button type="button" class="action-btn btn-ghost" id="reset-btn">Reset to Defaults</button>
-        <span class="toast" id="toast"></span>
-      </div>
-    </section>
-
-    <footer>
-      <span>No account needed. Picks travel right inside the URL when shared.</span>
-      <a href="https://github.com/geox123/orbital-rebellion" target="_blank" rel="noopener">github.com/geox123/orbital-rebellion</a>
-    </footer>
+<a class="skip" href="#main">Skip to content</a>
+<header class="mast">
+  <div class="wrap mast-row">
+    <a class="brand" href="./" aria-label="Orbital Rebellion home"><img src="media/orbit.svg" width="48" height="42" alt=""><span>Orbital <em>Rebellion</em></span></a>
+    <nav aria-label="Primary" id="primary">
+      <a href="./">Overview</a>
+      <a href="./#footage">Gameplay</a>
+      <a href="./#screenshots">Screenshots</a>
+      <a href="roadmap.html">Roadmap</a>
+      <a href="decisions.html" aria-current="page">Field guide</a>
+    </nav>
+    <a class="get" href="decisions.html#play"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Get the game</a>
+    <button type="button" class="square menu" aria-controls="primary" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
   </div>
+</header>
+<main id="main">
+  <div class="wrap">
+    <header class="intro">
+      <p class="eyeline"><span class="signal"></span> Getting started</p>
+      <h1>Field guide</h1>
+      <p class="lead">Choose a build, then take an Ironwall Sapper into Foundry Mill. Solo play works offline.</p>
+    </header>
+    <section id="play" class="builds" aria-label="Choose your build">
+      <article>
+        <p class="eyeline"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 6-6 6 6 6m10 0 6-6-6-6M14 3l-4 18"/></svg> Current source &nbsp; / &nbsp; v0.1.38</p>
+        <h2>Build the preview</h2>
+        <p>For everything in the gameplay clips, including Operation Millrace and Spectre flight. On Windows x64, install Git, stable Rust for MSVC, the Visual Studio C++ build tools and a Windows SDK.</p>
+        <a class="button hot" href="https://github.com/geox123/orbital-rebellion#run-the-current-preview">Build instructions <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+      </article>
+      <article>
+        <p class="eyeline"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Windows x64 &nbsp; / &nbsp; v0.1.0</p>
+        <h2>Download the earlier build</h2>
+        <p>Play Solo Story Mode, practice or Multiplayer Skirmish. This version predates Operation Millrace. Extract the full ZIP and run <code>orbital-rebellion-game.exe</code> from that folder.</p>
+        <a class="button outline" href="https://github.com/geox123/orbital-rebellion/releases/download/v0.1.0/OrbitalRebellion-v0.1.0-win64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Download ZIP · 40.6 MiB</a>
+      </article>
+    </section>
 
-  <script>
-    const QUESTIONS = [
-      {
-        id: "R2-Q1",
-        title: "Build order and Story player count",
-        desc: "Now that Story and Multiplayer are separate modes, which should we make playable first, and is Story strictly solo?",
-        options: [
-          { label: "Build shared combat sandbox + Multiplayer Skirmish first so we can play together early; keep Story Mode 1-player solo around the Prototype Frame", rec: true },
-          { label: "Build 1-player Story Mode first, Multiplayer second", rec: false },
-          { label: "Make Story Mode 2-player co-op (add a note on how Player 2 fits beside the unique Prototype Frame)", rec: false }
-        ]
-      },
-      {
-        id: "R2-Q2",
-        title: "How your AI survives an unmanned Chassis blast",
-        desc: "You wrote that the AI stays with the Pilot if an unmanned Chassis is destroyed while you are on foot. How should that work in-world?",
-        options: [
-          { label: "Physical Lantern Core chest slot + wireless comms link; if an unmanned Chassis blows up, the armored Core auto-recalls / stays linked with the Pilot (losing the Story Prototype Frame still triggers Game Over)", rec: true },
-          { label: "AI lives inside the Pilot helmet/rig and boots empty Chassis wirelessly with no physical chest cylinder", rec: false }
-        ]
-      },
-      {
-        id: "R2-Q3",
-        title: "Mid-battle Field Grafting rules",
-        desc: "When grabbing a severed arm off a downed Tactical Frame mid-firefight, how should attaching it feel?",
-        options: [
-          { label: "Quick ~1.5s magnetic clamp onto an empty shoulder socket, plus a manual Jettison Arm button so you can upgrade to a stronger arm early", rec: true },
-          { label: "Only allow grafting onto an already blown-off empty shoulder socket (no manual jettison)", rec: false }
-        ]
-      },
-      {
-        id: "R2-Q4",
-        title: "What makes the Single-Player Prototype Frame special",
-        desc: "Beyond extra armor and mobility, should the exclusive Story Prototype Frame have signature abilities?",
-        options: [
-          { label: "Exclusive hero silhouette, higher armor and dash speed, universal sockets that accept any Orbital Crown arm, and an experimental reactor overdrive that sets up the finale shot", rec: true },
-          { label: "Higher armor and mobility stats only (same abilities as regular Frames)", rec: false }
-        ]
-      }
-    ];
-
-    const state = {
-      picks: QUESTIONS.map(() => 0),
-      notes: QUESTIONS.map(() => ""),
-      extra: ""
-    };
-
-    const root = document.getElementById("questions-root");
-    const extraEl = document.getElementById("extra-notes");
-    const previewEl = document.getElementById("summary-preview");
-    const toastEl = document.getElementById("toast");
-    const bannerEl = document.getElementById("restored-banner");
-
-    function loadFromUrl() {
-      const params = new URLSearchParams(window.location.search);
-      const raw = params.get("r2");
-      if (!raw) return;
-      try {
-        const parsed = JSON.parse(decodeURIComponent(escape(atob(decodeURIComponent(raw)))));
-        if (Array.isArray(parsed.picks) && parsed.picks.length === QUESTIONS.length) {
-          state.picks = parsed.picks.map((v, i) =>
-            Number.isInteger(v) && v >= 0 && v < QUESTIONS[i].options.length ? v : 0
-          );
-        }
-        if (Array.isArray(parsed.notes) && parsed.notes.length === QUESTIONS.length) {
-          state.notes = parsed.notes.map(v => typeof v === "string" ? v : "");
-        }
-        if (typeof parsed.extra === "string") {
-          state.extra = parsed.extra;
-        }
-        bannerEl.classList.add("show");
-      } catch (err) {
-        console.warn("Could not parse shared picks:", err);
-      }
-    }
-
-    function encodeShareUrl() {
-      const json = JSON.stringify(state);
-      const b64 = encodeURIComponent(btoa(unescape(encodeURIComponent(json))));
-      return `${window.location.origin}${window.location.pathname}?r2=${b64}`;
-    }
-
-    function buildPlainSummary() {
-      const lines = ["Orbital Rebellion Round 2 picks:"];
-      QUESTIONS.forEach((q, i) => {
-        const opt = q.options[state.picks[i]].label;
-        const note = state.notes[i].trim();
-        lines.push(`${q.id} (${q.title}): ${opt}${note ? " [Note: " + note + "]" : ""}`);
-      });
-      if (state.extra.trim()) {
-        lines.push("");
-        lines.push(`Extra notes: ${state.extra.trim()}`);
-      }
-      return lines.join("\n");
-    }
-
-    function escapeHtml(str) {
-      return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-    }
-
-    function updatePreview() { previewEl.textContent = buildPlainSummary(); }
-
-    function renderQuestions() {
-      root.innerHTML = QUESTIONS.map((q, qi) => {
-        const optHtml = q.options.map((o, oi) => {
-          const sel = state.picks[qi] === oi;
-          return `<button type="button" class="opt-btn${sel ? " selected" : ""}" data-q="${qi}" data-o="${oi}">
-            <span class="opt-text">
-              <span class="radio-dot"></span>
-              <span>${escapeHtml(o.label)}</span>
-            </span>
-            ${o.rec ? '<span class="rec-pill mono">Default</span>' : ""}
-          </button>`;
-        }).join("");
-
-        return `<article class="q-card">
-          <div class="q-top"><span class="q-num mono">${q.id}</span></div>
-          <div class="q-title">${escapeHtml(q.title)}</div>
-          <p class="q-desc">${escapeHtml(q.desc)}</p>
-          <div class="opts">${optHtml}</div>
-          <input type="text" data-note="${qi}" placeholder="Add a note or twist (optional)..." value="${escapeHtml(state.notes[qi])}" />
-        </article>`;
-      }).join("");
-
-      root.querySelectorAll(".opt-btn").forEach(btn => {
-        btn.addEventListener("click", () => {
-          state.picks[Number(btn.dataset.q)] = Number(btn.dataset.o);
-          renderQuestions();
-          updatePreview();
-        });
-      });
-
-      root.querySelectorAll("[data-note]").forEach(inp => {
-        inp.addEventListener("input", e => {
-          state.notes[Number(e.target.dataset.note)] = e.target.value;
-          updatePreview();
-        });
-      });
-    }
-
-    function showToast(msg) {
-      toastEl.textContent = msg;
-      setTimeout(() => { toastEl.textContent = ""; }, 2200);
-    }
-
-    function copyText(text, msg) {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(() => showToast(msg)).catch(() => fallbackCopy(text, msg));
-      } else {
-        fallbackCopy(text, msg);
-      }
-    }
-
-    function fallbackCopy(text, msg) {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      showToast(msg);
-    }
-
-    extraEl.addEventListener("input", e => { state.extra = e.target.value; updatePreview(); });
-    document.getElementById("copy-text-btn").addEventListener("click", () => copyText(buildPlainSummary(), "Copied answers!"));
-    document.getElementById("copy-link-btn").addEventListener("click", () => copyText(encodeShareUrl(), "Copied share link!"));
-    document.getElementById("reset-btn").addEventListener("click", () => {
-      state.picks = QUESTIONS.map(() => 0);
-      state.notes = QUESTIONS.map(() => "");
-      state.extra = "";
-      extraEl.value = "";
-      bannerEl.classList.remove("show");
-      history.replaceState(null, "", window.location.pathname);
-      renderQuestions();
-      updatePreview();
-      showToast("Reset to defaults.");
-    });
-
-    loadFromUrl();
-    extraEl.value = state.extra;
-    renderQuestions();
-    updatePreview();
-  </script>
+    <section class="section sortie" aria-labelledby="millrace">
+      <div class="section-heading"><h2 id="millrace">Operation Millrace</h2><span class="eyeline technical">Solo &nbsp; / &nbsp; v0.1.38</span></div>
+      <div class="briefing">
+        <div>
+          <p class="lead">You have four minutes to get the crew out. Choose Operation Millrace and press <kbd>Enter</kbd>.</p>
+          <ol>
+            <li><strong>Cross the creek.</strong> Board the Ironwall Sapper with <kbd>E</kbd>. Follow the gold marker left of the bridge and dash with <kbd>Shift</kbd>.</li>
+            <li><strong>Breach the Mill.</strong> Fire the Foundry Breach Cannon into the brickwork above the balcony. Any of the five bays gives the crew an exit.</li>
+            <li><strong>Disable the Arbalest.</strong> Turn east toward the Crashed Carrier. Aim for the torso or weapon arm.</li>
+            <li><strong>Hold Foundry Mill [B] for ten seconds.</strong> Stay in the Sapper and disarm or destroy the marked reinforcements.</li>
+          </ol>
+        </div>
+        <div>
+          <a href="./#clip/operation" class="movie">
+            <span class="frame"><img src="media/screenshots/crew.webp" width="1600" height="900" loading="lazy" alt="Crew evacuation during Operation Millrace"><span class="play-disc"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></span><span class="duration">0:09</span></span>
+            <span class="caption">Watch the rescue</span>
+          </a>
+          <p class="fineprint"><strong>Crew stopped moving?</strong> Check the cyan marker. The crew waits until your side controls B, you are inside the ring and no armed Crown Frame remains there. <a href="https://github.com/geox123/orbital-rebellion/blob/main/docs/PLAYTEST_GUIDE.md#operation-millrace">Walkthrough <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></p>
+        </div>
+      </div>
+    </section>
+    <section class="section" aria-labelledby="modes">
+      <div class="section-heading"><h2 id="modes">Where to deploy next</h2></div>
+      <div class="columns">
+        <article>
+          <h3>Solo Story Mode</h3>
+          <p>Fight through three missions from Colonial Courtyard to Coastal Star-Fort. Refit twice in the Barn Hangar and protect the story-exclusive Prototype.</p>
+          <a href="https://github.com/geox123/orbital-rebellion/blob/main/docs/PLAYTEST_GUIDE.md#solo-story-mode">Campaign notes <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+        </article>
+        <article>
+          <h3>Frame Deployment</h3>
+          <p>Try eight standard Frames. In a solo Concord Valley skirmish, eject with <kbd>X</kbd> and mark a visible enemy for Knox with <kbd>V</kbd>. Hold <kbd>F1</kbd> for controls.</p>
+          <a href="./#clip/partner">See Knox in action <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path fill="currentColor" stroke="none" d="M6 3.8Q6 2 7.8 3L22 11q1.6 1 0 2L7.8 21Q6 22 6 20Z"/></svg></a>
+        </article>
+        <article>
+          <h3>Multiplayer Skirmish</h3>
+          <p>For 2–4 Pilots on matching builds, open Steam first. Choose Host Steam Room, then invite friends or share a Room Code from the Staging Lobby. Skirmish has its own movement and combat rules.</p>
+          <a href="https://github.com/geox123/orbital-rebellion/blob/main/docs/PLAYTEST_GUIDE.md#play-with-a-friend">Room setup <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+        </article>
+      </div>
+    </section>
+  </div>
+</main>
+<footer>
+  <div class="wrap foot-row">
+    <span class="foot-title"><img width="35" height="32" loading="lazy" src="media/orbit.svg" alt=""> Orbital Rebellion <small>v0.1.38</small></span>
+    <nav aria-label="More links">
+      <a href="concepts.html">Concept art</a>
+      <a href="decisions.html#play">Builds</a>
+      <a href="https://github.com/geox123/orbital-rebellion/blob/main/docs/PLAYTEST_GUIDE.md">Playtest guide <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+      <a href="https://github.com/geox123/orbital-rebellion">GitHub <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+    </nav>
+  </div>
+</footer>
+<dialog id="viewer" aria-labelledby="media-title">
+  <div class="viewer-bar"><span class="eyeline" id="media-type"></span>
+    <button class="square" type="button" aria-label="Close viewer" data-close><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
+  </div>
+  <div class="stage"></div>
+  <div class="viewer-meta">
+    <div><h2 id="media-title"></h2><p id="media-description"></p></div>
+    <div class="arrows">
+      <button class="square" type="button" aria-label="Previous item" data-step="-1"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button class="square" type="button" aria-label="Next item" data-step="1"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg></button>
+    </div>
+  </div>
+</dialog>
 </body>
 </html>

@@ -1,12 +1,14 @@
 # Orbital Rebellion: core gameplay calls
 
+> **Design archive.** This questionnaire predates the first playable build. The poll has closed. See the [field guide](https://geox123.github.io/orbital-rebellion/decisions.html) for current modes and the [concept archive](https://geox123.github.io/orbital-rebellion/concepts.html) for all twenty studies.
+
 **Purpose:** Lock down the six open gameplay and naming questions before we write the build spec and start coding the first playable courtyard.
 
 **From:** George, **To:** Co-creator, **How your answers will be used:** Every pick goes straight into our glossary, design decisions, and first playable prototype plan.
 
 ## Context
 
-We have 14 concept mockups up on the [pitch site](https://geox123.github.io/orbital-rebellion/), original 7-meter designs (Minuteman and Royal Dragoon), the portable brass Lantern Core idea for Knox, and a technical blueprint for a lean custom Rust engine. Before writing game code, we need to agree on how co-op, unit switching, hijacking, salvage, and naming work. If you prefer tapping through choices on your phone, you can use the [interactive poll](https://geox123.github.io/orbital-rebellion/decisions.html) instead of editing this file.
+We have 14 concept mockups up on the pitch site, original 7-meter designs (Minuteman and Royal Dragoon), the portable brass Lantern Core idea for Knox, and a technical blueprint for a lean custom Rust engine. Before writing game code, we need to agree on how co-op, unit switching, hijacking, salvage, and naming work.
 
 ## How to answer
 
