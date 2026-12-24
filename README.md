@@ -1,5 +1,7 @@
 # Orbital Rebellion
 
+**[Download v0.1.38 for Windows x64 (ZIP)](https://github.com/geox123/orbital-rebellion/releases/download/v0.1.38/OrbitalRebellion-v0.1.38-win64.zip)** · [Release notes](https://github.com/geox123/orbital-rebellion/releases/tag/v0.1.38) · [Build from source](#run-the-current-preview)
+
 **[Watch gameplay](https://geox123.github.io/orbital-rebellion/#footage) · [Visual roadmap](https://geox123.github.io/orbital-rebellion/roadmap.html) · [Playtest guide](docs/PLAYTEST_GUIDE.md) · [Field guide](https://geox123.github.io/orbital-rebellion/decisions.html)**
 
 [![An Orbital Crown Spectre rises over the brick wall at Foundry Mill in Concord Valley](media/screenshots/overwatch.webp)](https://geox123.github.io/orbital-rebellion/#clip/overwatch)
@@ -12,24 +14,12 @@ The covered bridge is too low for your seven-metre Tactical Frame. Eject, sprint
 | :---: | :---: |
 | [Watch a breach and collapse](https://geox123.github.io/orbital-rebellion/#clip/ironwall) | [Watch a midair reversal](https://geox123.github.io/orbital-rebellion/#clip/vector) |
 
-## Choose a build
+## Play on Windows
 
-| Version | How to play |
-| --- | --- |
-| **v0.1.38 · current source** | [Build from source](#run-the-current-preview) for Operation Millrace, sustained boost, air dashes and the squad tactics shown in the [gallery](https://geox123.github.io/orbital-rebellion/#footage). |
-| **v0.1.0 · public Windows build** | [Download the Windows x64 ZIP](https://github.com/geox123/orbital-rebellion/releases/download/v0.1.0/OrbitalRebellion-v0.1.0-win64.zip) (40.6 MiB) for the earlier playable build with Solo Story Mode, practice and Multiplayer Skirmish. [All releases](https://github.com/geox123/orbital-rebellion/releases). |
+1. [Download the v0.1.38 Windows x64 ZIP](https://github.com/geox123/orbital-rebellion/releases/download/v0.1.38/OrbitalRebellion-v0.1.38-win64.zip) (134.1 MiB) and extract the entire archive into a fresh folder.
+2. Double-click `orbital-rebellion-game.exe`. Keep `steam_api64.dll`, `steam_appid.txt` and `assets/` beside it.
 
-For the Windows download, extract the entire ZIP into its own folder and launch `orbital-rebellion-game.exe`. Keep the Steam files and `assets/` beside the game. Solo play works offline. To [play with a friend](docs/PLAYTEST_GUIDE.md#play-with-a-friend), use the same build and open Steam before starting **Multiplayer Skirmish**.
-
-## Run the current preview
-
-On Windows x64, install Git, stable Rust with the MSVC toolchain and the Visual Studio C++ build tools with a Windows SDK. Run these commands in PowerShell. The game loads the supplied scenes, models and navigation data directly from the checkout.
-
-```powershell
-git clone https://github.com/geox123/orbital-rebellion.git
-Set-Location orbital-rebellion
-cargo run --locked --release -p orbital-rebellion-game
-```
+Solo play works offline. To [play with friends](docs/PLAYTEST_GUIDE.md#play-with-a-friend), use the same build and open Steam before starting **Multiplayer Skirmish**. The [release history](https://github.com/geox123/orbital-rebellion/releases) lists earlier builds.
 
 ### First sortie
 
@@ -48,6 +38,16 @@ Hold **F1** for controls. The [playtest guide](docs/PLAYTEST_GUIDE.md) also cove
 ## Roadmap
 
 [![Visual roadmap for Orbital Rebellion. Open the full roadmap to compare playable features, experiments and future plans.](media/roadmap.svg)](https://geox123.github.io/orbital-rebellion/roadmap.html)
+
+## Run the current preview
+
+To build from source on Windows x64, install Git, stable Rust with the MSVC toolchain and the Visual Studio C++ build tools with a Windows SDK. Run these commands in PowerShell. The game loads the supplied scenes, models and navigation data directly from the checkout.
+
+```powershell
+git clone https://github.com/geox123/orbital-rebellion.git
+Set-Location orbital-rebellion
+cargo run --locked --release -p orbital-rebellion-game
+```
 
 ## Inside the project
 

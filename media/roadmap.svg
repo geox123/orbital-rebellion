@@ -8,7 +8,7 @@
   <path stroke="#888ea9" stroke-width="3" stroke-dasharray="3 7" d="M732 86H1040"/>
   <g font-family="Arial, Helvetica, sans-serif">
     <g transform="translate(44,0)" fill="#ffb348">
-      <text y="50" x="-10" font-family="Consolas, monospace" font-size="16" letter-spacing="1.2" font-weight="bold">SOLO PREVIEW · V0.1.38</text>
+      <text y="50" x="-10" font-family="Consolas, monospace" font-size="16" letter-spacing="1.2" font-weight="bold">WINDOWS RELEASE · V0.1.38</text>
       <circle cy="86" r="13" fill="#0b1017" stroke="#ffb348" stroke-width="3"/>
       <path fill="none" d="m-7 86 5 5 9-10" stroke="#ffb348" stroke-width="3"/>
       <text y="140" x="-10" fill="#f9f6ed" font-size="26" font-weight="bold">Playable now</text>

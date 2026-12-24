@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Field guide | Orbital Rebellion</title>
-  <meta name="description" content="Choose a Windows build, rescue the crew of Foundry Mill and learn how to deploy with friends.">
+  <meta name="description" content="Install v0.1.38 for Windows x64, rescue the crew of Foundry Mill and learn how to deploy with friends.">
   <meta name="theme-color" content="#0b1017">
   <meta property="og:title" content="Field guide | Orbital Rebellion">
   <meta property="og:type" content="website">
-  <meta property="og:description" content="Choose a Windows build, rescue the crew of Foundry Mill and learn how to deploy with friends.">
+  <meta property="og:description" content="Install v0.1.38 for Windows x64, rescue the crew of Foundry Mill and learn how to deploy with friends.">
   <meta property="og:image" content="https://geox123.github.io/orbital-rebellion/media/screenshots/crew.webp">
   <meta property="og:url" content="https://geox123.github.io/orbital-rebellion/decisions.html">
   <link rel="icon" href="media/orbit.svg" type="image/svg+xml">
@@ -28,7 +28,7 @@
       <a href="roadmap.html">Roadmap</a>
       <a href="decisions.html" aria-current="page">Field guide</a>
     </nav>
-    <a class="get" href="decisions.html#play"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Get the game</a>
+    <a class="get" href="https://github.com/geox123/orbital-rebellion/releases/download/v0.1.38/OrbitalRebellion-v0.1.38-win64.zip" aria-label="Download Windows ZIP for v0.1.38, x64, 134.1 MiB"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Windows ZIP</a>
     <button type="button" class="square menu" aria-controls="primary" aria-expanded="false" aria-label="Open menu"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18M3 12h18M3 19h18"/></svg><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 5 14 14M19 5 5 19"/></svg></button>
   </div>
 </header>
@@ -37,22 +37,23 @@
     <header class="intro">
       <p class="eyeline"><span class="signal"></span> Getting started</p>
       <h1>Field guide</h1>
-      <p class="lead">Choose a build, then take an Ironwall Sapper into Foundry Mill. Solo play works offline.</p>
+      <p class="lead">Install v0.1.38, then take an Ironwall Sapper into Foundry Mill. Solo play works offline.</p>
     </header>
-    <section id="play" class="builds" aria-label="Choose your build">
+    <section id="play" class="builds" aria-label="Get the game">
       <article>
-        <p class="eyeline"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 6-6 6 6 6m10 0 6-6-6-6M14 3l-4 18"/></svg> Current source &nbsp; / &nbsp; v0.1.38</p>
-        <h2>Build the preview</h2>
-        <p>For everything in the gameplay clips, including Operation Millrace and Spectre flight. On Windows x64, install Git, stable Rust for MSVC, the Visual Studio C++ build tools and a Windows SDK.</p>
-        <a class="button hot" href="https://github.com/geox123/orbital-rebellion#run-the-current-preview">Build instructions <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
+        <p class="eyeline"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Windows x64 &nbsp; / &nbsp; v0.1.38</p>
+        <h2>Play on Windows</h2>
+        <p>Extract the entire ZIP into a new folder and run <code>orbital-rebellion-game.exe</code>. Keep the Steam files and <code>assets/</code> beside the game. Open <code>HOW_TO_PLAY.txt</code> for the controls.</p>
+        <a class="button hot" href="https://github.com/geox123/orbital-rebellion/releases/download/v0.1.38/OrbitalRebellion-v0.1.38-win64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Download · 134.1&nbsp;MiB</a>
       </article>
       <article>
-        <p class="eyeline"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Windows x64 &nbsp; / &nbsp; v0.1.0</p>
-        <h2>Download the earlier build</h2>
-        <p>Play Solo Story Mode, practice or Multiplayer Skirmish. This version predates Operation Millrace. Extract the full ZIP and run <code>orbital-rebellion-game.exe</code> from that folder.</p>
-        <a class="button outline" href="https://github.com/geox123/orbital-rebellion/releases/download/v0.1.0/OrbitalRebellion-v0.1.0-win64.zip"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v13m-5-5 5 5 5-5M3 16v5h18v-5"/></svg> Download ZIP · 40.6 MiB</a>
+        <p class="eyeline"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 6-6 6 6 6m10 0 6-6-6-6M14 3l-4 18"/></svg> Rust &nbsp; / &nbsp; Windows x64</p>
+        <h2>Build from source</h2>
+        <p>To build the game yourself, install Git, stable Rust for MSVC, the Visual Studio C++ build tools and a Windows SDK. The source includes the scenes, models and navigation data.</p>
+        <a class="button outline" href="https://github.com/geox123/orbital-rebellion#run-the-current-preview">Build instructions <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>
       </article>
     </section>
+    <p class="fineprint">If Windows reports a missing <code>VCRUNTIME140.dll</code>, install the <a href="https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170">Microsoft Visual C++ x64 Redistributable <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a>. <a href="https://github.com/geox123/orbital-rebellion/releases/tag/v0.1.38">Release notes and checksum <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></a></p>
 
     <section class="section sortie" aria-labelledby="millrace">
       <div class="section-heading"><h2 id="millrace">Operation Millrace</h2><span class="eyeline technical">Solo &nbsp; / &nbsp; v0.1.38</span></div>

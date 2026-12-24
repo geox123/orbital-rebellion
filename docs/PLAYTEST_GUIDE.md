@@ -2,7 +2,7 @@
 
 [Project overview](../README.md) · [Gameplay gallery](https://geox123.github.io/orbital-rebellion/#footage) · [Visual roadmap](https://geox123.github.io/orbital-rebellion/roadmap.html)
 
-This guide follows **v0.1.38** on `main`. The [public Windows ZIP](https://github.com/geox123/orbital-rebellion/releases/tag/v0.1.0) is the earlier **v0.1.0** build. Use its bundled `HOW_TO_PLAY.txt` for the available modes and controls. The [multiplayer setup](#play-with-a-friend) below applies to both versions.
+[Download v0.1.38 for Windows x64](https://github.com/geox123/orbital-rebellion/releases/download/v0.1.38/OrbitalRebellion-v0.1.38-win64.zip), extract the entire ZIP into a fresh folder and launch `orbital-rebellion-game.exe`. The included `HOW_TO_PLAY.txt` lists the controls. For [multiplayer](#play-with-a-friend), everyone needs the same build.
 
 | I want to… | Start here |
 | --- | --- |
