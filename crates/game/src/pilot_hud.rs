@@ -30,6 +30,9 @@ pub(super) struct HudParams<'a> {
     pub(super) time_sec: f32,
     pub(super) frame_tuning: &'a FrameTuning,
     pub(super) skirmish: Option<&'a SkirmishSnapshot>,
+    pub(super) orders: Option<crate::millrace::Orders>,
+    pub(super) squad: Option<orbital_rebellion_engine::SquadReport>,
+    pub(super) squad_camera: bool,
     pub(super) local_player: Option<&'a PlayerNetState>,
     pub(super) frames: &'a [FrameSnapshot],
     pub(super) sector: ActiveSector,
@@ -292,7 +295,149 @@ impl Hud<'_> {
         }
     }
 
+    fn operation(&self, hud: &HudParams<'_>, orders: &crate::millrace::Orders) {
+        let cx = self.w * 0.5;
+        let x = cx - 214.;
+        let progress = orders.progress;
+        self.panel(
+            x,
+            17.,
+            428.,
+            if progress.is_some() { 101. } else { 79. },
+            GOLD,
+        );
+        self.text(
+            x + 16.,
+            34.,
+            Align2::LEFT_CENTER,
+            format!("MILLRACE    /    {:02}   OF   04", orders.step),
+            13.,
+            GOLD,
+        );
+        self.text(
+            cx + 198.,
+            36.,
+            Align2::RIGHT_CENTER,
+            format!("{:02}:{:02}", orders.seconds / 60, orders.seconds % 60),
+            19.,
+            if orders.seconds <= 30 { RED } else { WHITE },
+        );
+        self.text(x + 16., 56., Align2::LEFT_CENTER, orders.title, 19., WHITE);
+        self.text(x + 16., 79., Align2::LEFT_CENTER, orders.hint, 14., GREY);
+        if let Some((name, fraction)) = progress {
+            let col = if orders.step == 3 {
+                RED
+            } else if name == "PAUSED" {
+                GOLD
+            } else {
+                CYAN
+            };
+            self.text(x + 16., 100., Align2::LEFT_CENTER, name, 13., col);
+            self.bar(x + 113., 98., 226., 5., GREY.gamma_multiply(0.32));
+            self.bar(x + 113., 98., 226. * fraction, 5., col);
+            self.text(
+                cx + 198.,
+                100.,
+                Align2::RIGHT_CENTER,
+                format!("{:.0}%", fraction * 100.),
+                13.,
+                col,
+            );
+        }
+        if hud.show_help {
+            return;
+        }
+        if orders.lock > 0. {
+            self.panel(cx - 153., 124., 306., 35., RED);
+            let cue = if orders.lock >= 0.75 {
+                "LOCKED    /    DODGE NOW"
+            } else {
+                "INCOMING    /    HOLD RMB TO BLOCK"
+            };
+            self.text(cx, 139., Align2::CENTER_CENTER, cue, 14., WHITE);
+            self.bar(cx - 144., 153., 288. * orders.lock, 3., RED);
+        } else if let Some((name, health)) = orders.counterattack {
+            self.panel(cx - 153., 124., 306., 35., RED);
+            self.text(cx - 139., 139., Align2::LEFT_CENTER, name, 14., WHITE);
+            self.text(
+                cx + 139.,
+                139.,
+                Align2::RIGHT_CENTER,
+                format!("CORE  {:.0}%", health * 100.),
+                13.,
+                RED,
+            );
+            self.bar(cx - 144., 153., 288. * health, 3., RED);
+        }
+        let Some(target) = orders.marker else { return };
+        let hero = hud.active_frame.map_or(hud.snap.position, |f| f.position);
+        let metres = (target - hero).with_y(0.).length().round();
+        let col = if orders.escorting {
+            CYAN
+        } else if (orders.step == 3 || orders.counterattack.is_some()) && hud.active_frame.is_some()
+        {
+            RED
+        } else {
+            GOLD
+        };
+        let clip = hud.view_proj * target.extend(1.);
+        let projected = self.project(hud, target);
+        let (mut px, mut py) =
+            projected.unwrap_or((if clip.x < 0. { 0. } else { self.w }, self.h * 0.5));
+        let dx = px.clamp(63., self.w - 63.);
+        let dy = py.clamp(188., self.h - 164.);
+        let edge = px != dx || py != dy || projected.is_none();
+        let dir = vec2(px - dx, py - dy).normalized();
+        px = dx;
+        py = dy;
+        let center = self.pos(px, py);
+        if edge {
+            let side = vec2(-dir.y, dir.x);
+            self.p.add(Shape::convex_polygon(
+                vec![
+                    center + dir * (13. * self.scale),
+                    center + (side - dir) * (8. * self.scale),
+                    center - (side + dir) * (8. * self.scale),
+                ],
+                col,
+                Stroke::new(1.5 * self.scale, INK),
+            ));
+        } else if orders.escorting {
+            for sign in [-1., 1.] {
+                self.line((px + sign * 7., py - 6.), (px, py), 3.5, INK);
+                self.line((px + sign * 7., py - 6.), (px, py), 2., CYAN);
+            }
+        } else {
+            let path = [(0., -11.), (11., 0.), (0., 11.), (-11., 0.), (0., -11.)];
+            for pair in path.windows(2) {
+                let (a, b) = (pair[0], pair[1]);
+                let line = ((px + a.0, py + a.1), (px + b.0, py + b.1));
+                self.line(line.0, line.1, 4., INK);
+                self.line(line.0, line.1, 1.9, col);
+            }
+        }
+        // Leave the reticle clear as the cannon settles on the target.
+        let y = py - 28.;
+        self.bar(px - 27., y - 10., 54., 20., INK.gamma_multiply(0.9));
+        self.text(
+            px,
+            y,
+            Align2::CENTER_CENTER,
+            if orders.escorting {
+                "CREW".to_owned()
+            } else {
+                format!("{metres:.0} m")
+            },
+            14.,
+            col,
+        );
+    }
+
     fn navigation(&self, hud: &HudParams<'_>) {
+        if let Some(orders) = &hud.orders {
+            self.operation(hud, orders);
+            return;
+        }
         let cx = self.w * 0.5;
         if let Some(sk) = hud.skirmish
             && !sk.zones.is_empty()
@@ -316,6 +461,26 @@ impl Hud<'_> {
                     egui::StrokeKind::Inside,
                 );
                 self.text(x, 45., Align2::CENTER_CENTER, z.id.label(), 14., col);
+                if hud.solo {
+                    // The chevrons describe live enemy assignments. Losses
+                    // remove the warning until a second squad is available.
+                    let pressure = sk
+                        .infantry
+                        .iter()
+                        .filter(|i| i.alive && i.faction != sk.pilot_faction && i.objective == z.id)
+                        .count();
+                    if pressure > 5 {
+                        let enemy = if sk.pilot_faction == Faction::ContinentalMilitia {
+                            RED
+                        } else {
+                            CYAN
+                        };
+                        for offset in [24., 31.] {
+                            self.line((x + offset, 40.), (x + offset - 5., 45.), 2., enemy);
+                            self.line((x + offset, 50.), (x + offset - 5., 45.), 2., enemy);
+                        }
+                    }
+                }
                 self.text(x, 67., Align2::CENTER_CENTER, &z.title, 12.6, WHITE);
                 let len = z.control.abs() * 80.;
                 self.bar(
@@ -409,6 +574,132 @@ impl Hud<'_> {
         ));
     }
 
+    fn squad(&self, hud: &HudParams<'_>) {
+        let Some(s) = hud.squad.filter(|_| !hud.story && hud.solo) else {
+            return;
+        };
+        let (x, y) = (self.w - 300., 21.);
+        let (state, color) = if !s.ordered {
+            ("PATROL", GREY)
+        } else if s.alive + s.frames == 0 {
+            ("REGROUPING", GOLD)
+        } else if s.in_zone + s.frames_in_zone == 0 {
+            ("MOVING", CYAN)
+        } else if s.hostiles > 0 {
+            ("IN CONTACT", RED)
+        } else {
+            ("ON SITE", CYAN)
+        };
+        let height = if s.action.is_some() { 111. } else { 83. };
+        self.panel(x, y, 278., height, color);
+        let left = Align2::LEFT_CENTER;
+        self.text(x + 13., y + 15., left, "SQUAD", 14., WHITE);
+        self.text(x + 265., y + 15., Align2::RIGHT_CENTER, state, 13., color);
+        for (i, id) in orbital_rebellion_engine::CapturePointId::ALL
+            .into_iter()
+            .enumerate()
+        {
+            let active = s.ordered && id == s.zone;
+            let cell = x + 13. + 86. * i as f32;
+            self.bar(
+                cell,
+                y + 30.,
+                80.,
+                22.,
+                if active {
+                    GOLD
+                } else {
+                    GREY.gamma_multiply(0.18)
+                },
+            );
+            self.text(
+                cell + 40.,
+                y + 41.,
+                Align2::CENTER_CENTER,
+                format!("[{}]    {}", 6 + i, id.label()),
+                13.,
+                if active { INK } else { WHITE },
+            );
+        }
+        let report = if s.ordered {
+            format!(
+                "AT {}     {} / {} INFANTRY      {} / {} FRAMES",
+                s.zone.label(),
+                s.in_zone,
+                s.alive,
+                s.frames_in_zone,
+                s.frames
+            )
+        } else {
+            format!(
+                "{} INFANTRY      {} FRAMES      /      ORDER 6–8",
+                s.alive, s.frames
+            )
+        };
+        self.text(x + 13., y + 67., left, report, 12., GREY);
+        if let Some(action) = s.action {
+            use orbital_rebellion_engine::{FrameModelKind, SquadAction};
+            let name =
+                |kind: FrameModelKind| kind.display_name().split_whitespace().next().unwrap_or("");
+            let (label, accent) = match action {
+                SquadAction::Supporting { cover, flank } => (
+                    format!("{} COVERS  /  {} FLANKS", name(cover), name(flank)),
+                    CYAN,
+                ),
+                SquadAction::Withdraw(kind) => (format!("{} PULLING BACK", name(kind)), GOLD),
+                SquadAction::Melee(kind) => (format!("{} IN CLOSE COMBAT", name(kind)), GOLD),
+                SquadAction::Escort(kind) => (format!("{} LEADS INFANTRY", name(kind)), CYAN),
+            };
+            self.bar(x + 13., y + 82., 252., 1., accent.gamma_multiply(0.5));
+            self.text(x + 13., y + 96., left, label, 12.5, accent);
+        }
+    }
+
+    fn knox_contact(&self, hud: &HudParams<'_>, x: f32, y: f32) {
+        let priority = hud.knox.priority_target;
+        let accent = if priority { GOLD } else { CYAN };
+        let mode = if priority { "MARKED" } else { "TRACKING" };
+        let name = hud.knox.target_name;
+        self.panel(x, y, 302., 31., accent);
+        if let Some(name) = name {
+            self.text(
+                x + 12.,
+                y + 15.,
+                Align2::LEFT_CENTER,
+                format!("{mode}   /   {name}"),
+                12.,
+                accent,
+            );
+        } else {
+            self.text(x + 12., y + 15., Align2::LEFT_CENTER, "SCANNING", 12., GREY);
+        }
+        self.text(
+            x + 290.,
+            y + 15.,
+            Align2::RIGHT_CENTER,
+            "[V]  MARK",
+            12.,
+            WHITE,
+        );
+        if let Some(target) = hud.knox.target_pos
+            && let Some((px, py)) = self.project(hud, target)
+            && py > 150.
+            && py < self.h - 126.
+            && px > 32.
+            && px < self.w - 32.
+        {
+            for a in [-1., 1.] {
+                for b in [-1., 1.] {
+                    let corner = (px + 18. * a, py + 18. * b);
+                    for to in [(px + 10. * a, corner.1), (corner.0, py + 10. * b)] {
+                        self.line(corner, to, 3.6, INK);
+                        self.line(corner, to, 1.8, accent);
+                    }
+                }
+            }
+        }
+    }
+
     fn knox(&self, hud: &HudParams<'_>) {
         let frame_id = match hud.local_player.map(|p| p.core_state) {
             Some(NetCoreOwnership::AutonomousFrame(id)) => Some(id),
@@ -470,6 +761,13 @@ impl Hud<'_> {
             .as_ref()
             .map_or(68., |s| (s.size().y / self.scale + 41.).max(68.));
         self.panel(left, top, 302., height, CYAN);
+        if frame_id.is_some()
+            && hud.solo
+            && hud.skirmish.is_some()
+            && hud.knox.posture != orbital_rebellion_engine::KnoxPosture::Embark
+        {
+            self.knox_contact(hud, left, top + height + 4.);
+        }
         self.bar(
             left + 68.,
             top + 2.,
@@ -832,9 +1130,9 @@ impl Hud<'_> {
             x + 90.,
             y + 117.,
             text,
-            "DASH",
+            if f.boosting() { "BOOST" } else { "DASH" },
             11.,
-            if f.dash_cooldown <= 0. {
+            if f.boosting() || f.dash_ready() {
                 CYAN
             } else {
                 GREY.gamma_multiply(0.5)
@@ -844,9 +1142,9 @@ impl Hud<'_> {
             x + 134.,
             y + 117.,
             text,
-            "HOP",
+            if f.flying() { "FLY" } else { "HOP" },
             11.,
-            if f.hop_cooldown <= 0. {
+            if f.flying() || f.hop_cooldown <= 0. {
                 CYAN
             } else {
                 GREY.gamma_multiply(0.5)
@@ -1021,9 +1319,9 @@ impl Hud<'_> {
             x + 58.,
             y + 110.,
             left,
-            "DASH",
+            if f.boosting() { "BOOST" } else { "DASH" },
             10.7,
-            if f.dash_cooldown <= 0. {
+            if f.boosting() || f.dash_ready() {
                 WHITE
             } else {
                 GREY.gamma_multiply(0.5)
@@ -1033,9 +1331,9 @@ impl Hud<'_> {
             x + 99.,
             y + 110.,
             left,
-            "HOP",
+            if f.flying() { "FLY" } else { "HOP" },
             10.7,
-            if f.hop_cooldown <= 0. {
+            if f.flying() || f.hop_cooldown <= 0. {
                 WHITE
             } else {
                 GREY.gamma_multiply(0.5)
@@ -1063,6 +1361,43 @@ impl Hud<'_> {
             self.instrument_panel(hud, f, c);
         } else {
             self.damage_display(f, c);
+        }
+        if hud.solo && !hud.show_help {
+            let x = self.w * 0.5;
+            let mut y = self.h - 135.;
+            if f.kind == orbital_rebellion_engine::FrameModelKind::Spectre {
+                let status = if f.flying() {
+                    let mode = if f.velocity.y > 0.5 {
+                        "CLIMB"
+                    } else if f.velocity.y < -0.5 {
+                        "DESCENT"
+                    } else {
+                        "HOVER"
+                    };
+                    format!(
+                        "{mode}    ALT {:.0} M    [SPACE] UP    [CTRL] DOWN",
+                        f.position.y
+                    )
+                } else {
+                    "HOLD [SPACE] FOR FLIGHT".to_string()
+                };
+                self.shade(x - 156., y - 13., 312., 26., 0.12, 0.82);
+                self.text(x, y, Align2::CENTER_CENTER, status, 12., CYAN);
+                y -= 28.;
+            }
+            if !f.grounded {
+                let (label, color) = if f.air_dashing() {
+                    ("AIR DASH    /    ACTIVE".to_owned(), GOLD)
+                } else if f.dash_ready() {
+                    ("[SHIFT]    AIR DASH READY".to_owned(), CYAN)
+                } else if f.flying() {
+                    (format!("AIR DASH    /    {:.1} S", f.dash_cooldown), WHITE)
+                } else {
+                    ("AIR DASH    /    LAND TO RESET".to_owned(), GREY)
+                };
+                self.shade(x - 111., y - 12., 222., 24., 0.18, 0.84);
+                self.text(x, y, Align2::CENTER_CENTER, label, 12., color);
+            }
         }
         let mut line = if hud.skirmish.is_some() { 142. } else { 82. };
         if f.critical_eject_warning {
@@ -1280,9 +1615,10 @@ impl Hud<'_> {
     }
 
     fn controls(&self, hud: &HudParams<'_>) {
-        let (x, y) = (self.w * 0.5 - 246., self.h * 0.5 - 109.);
-        self.panel(x, y, 492., 218., GOLD);
         let frame = hud.active_frame.is_some();
+        let height = if frame && hud.solo { 284. } else { 242. };
+        let (x, y) = (self.w * 0.5 - 246., (self.h - height) * 0.5);
+        self.panel(x, y, 492., height, GOLD);
         self.text(
             x + 24.,
             y + 26.,
@@ -1293,22 +1629,41 @@ impl Hud<'_> {
         );
         let mut lines = if frame {
             vec![
-                "WASD   Walk     SHIFT   Dash     SPACE   Hop     V   Camera",
+                "WASD   Move     Hold SHIFT   Boost     SPACE   Hop     V   Camera",
                 "LMB   Fire     RMB / CTRL   Shield     E   Pick up weapon",
                 "H   Field Grafting     J   Jettison arm     X   Eject",
             ]
         } else {
             vec![
                 "WASD   Move     SHIFT   Sprint     SPACE   Jump     CTRL / C   Slide",
-                "LMB   Fire     R   Reload     F / RMB   Grapple     BACKSPACE   Respawn",
+                if hud.orders.is_some() {
+                    "LMB   Fire     R   Reload     F / RMB   Grapple"
+                } else {
+                    "LMB   Fire     R   Reload     F / RMB   Grapple     BACKSPACE   Respawn"
+                },
                 "E   Swap weapon / Embark     G   Extract Lantern Core",
             ]
         };
         lines.push(
             "Q   Cycle     1   Follow     2   Guard     3   Suppress     4   Hold     5   Embark",
         );
-        lines.push("TAB   Tactical map     F5   Reload assets     ESC   Pause");
+        lines.push(if hud.squad.is_some() {
+            "TAB   Tactical map     6 / 7 / 8   Squad to A / B / C     ESC   Pause"
+        } else {
+            "TAB   Tactical map     F5   Reload assets     ESC   Pause"
+        });
+        if !frame && hud.solo && hud.skirmish.is_some() {
+            lines.push("V   Mark a visible enemy for Knox after ejection");
+        }
         if frame && hud.solo {
+            lines.push("In air   Tap SHIFT to dash along your aim or steer with WASD");
+            lines.push("Add SPACE for up or CTRL / C for down, including diagonals");
+            if hud
+                .active_frame
+                .is_some_and(|f| f.kind == orbital_rebellion_engine::FrameModelKind::Spectre)
+            {
+                lines.push("Hold SPACE   Climb     Release   Hover     CTRL / C   Descend");
+            }
             lines.push("F / MMB   Strike or charge     SHIFT + F   Lunge     RMB + F   Bash");
             lines.push("SPACE then F   Plunge     Tap F in recovery to chain attacks");
         } else if frame && cfg!(debug_assertions) {
@@ -1327,7 +1682,7 @@ impl Hud<'_> {
         let pos = hud.snap.position;
         self.text(
             x + 24.,
-            y + 195.,
+            y + height - 23.,
             Align2::LEFT_CENTER,
             format!(
                 "{:.0} FPS       POSITION   {:+.1}   {:+.1}   {:+.1}",
@@ -1359,8 +1714,14 @@ pub(super) fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
     {
         hud.cockpit(f);
     }
+    if params.squad_camera {
+        hud.navigation(params);
+        hud.squad(params);
+        return;
+    }
     hud.reticle(params);
     hud.navigation(params);
+    hud.squad(params);
     if !params.show_help {
         hud.melee(params);
     }

@@ -8,7 +8,11 @@ struct FrameUniforms {
     sun_dir_reflect: vec4f,
     fog_color: vec4f,
     lighting: vec4f,
+    mist: vec4f,
     shadows: array<mat4x4f,2>,
+    fires: array<vec4f,10>,
+    beacon: vec4f,
+    beam: vec4f,
     lights: array<PulseLight,8>,
     contacts: array<vec4f,8>,
     weather: vec4f,
@@ -20,8 +24,8 @@ struct FrameUniforms {
 struct ObjectUniforms {
     model: mat4x4f,
     tint: vec4f,
-    legs: array<mat4x4f, 6>,
     gait: vec4f,
+    joints: array<mat4x4f, 56>,
 };
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(1) @binding(0) var<uniform> object: ObjectUniforms;
@@ -53,29 +57,6 @@ struct ReflectionOut {
     @location(4) @interpolate(flat) material: u32,
 };
 
-// Keep the feet in contact with their reflections through the stride.
-fn posed(in: VertexIn, v: vec4f) -> vec4f {
-    if object.gait.x < 0.5 { return v; }
-    if in.material >= 30u && in.material <= 37u {
-        let w = in.outline_normal;
-        let total = w.x + w.y + w.z;
-        if total == 0.0 { return v; }
-        let first = select(0u, 3u, in.position.x > 0.0);
-        return v * (1.0-total) + (object.legs[first] * v) * w.x
-            + (object.legs[first+1u] * v) * w.y + (object.legs[first+2u] * v) * w.z;
-    }
-    if in.position.y > 4.08 { return v; }
-    let side = select(0u, 3u, in.position.x > 0.0);
-    let y = in.position.y * select(1.0, 1.11, in.material == 12u);
-    let thigh = object.legs[side] * v;
-    let shin = object.legs[side+1u] * v;
-    let foot = object.legs[side+2u] * v;
-    let lower = mix(foot, shin, smoothstep(0.52, 0.91, y));
-    let leg = mix(lower, thigh, smoothstep(2.08, 2.61, y));
-    let hip = smoothstep(3.28, 3.98, y);
-    return mix(v, leg, (1.0-hip) * smoothstep(0.14, 0.39, abs(in.position.x)));
-}
-
 @vertex
 fn vs_reflection(in: VertexIn) -> ReflectionOut {
     var out: ReflectionOut;
@@ -85,18 +66,11 @@ fn vs_reflection(in: VertexIn) -> ReflectionOut {
         out.clip_pos = vec4f(0, 0, 2, 1);
         return out;
     }
-    var p = (object.model * posed(in,vec4f(in.position,1))).xyz;
-    if mat == 10u {
-        let t = frame.camera_pos_time.w;
-        let phase = dot(p.xz,vec2f(0.71,0.82));
-        let gust = sin(t*1.7+phase)+0.24*sin(t*3.3+p.y*3.0-p.z)
-             +0.13*sin(t*5.4+phase*4.8+p.y*7.);
-        p += vec3f(1.0, 0.12, 0.38) * gust * 0.067;
-    }
+    let p = wind_position(in, (object.model * posed(in,vec4f(in.position,1))).xyz);
     out.world_pos = p;
     out.clip_pos = frame.view_proj * vec4f(p, 1);
     out.world_normal = (object.model * posed(in,vec4f(in.normal, 0))).xyz;
-    out.color = in.color.rgb * object.tint.rgb;
+    out.color = vertex_tint(in).rgb * object.tint.rgb;
     if mat >= 30u && mat < 38u {
         let mask = in.color.b;
         out.color = vec3f(max(mask,0.),max(-mask,0.),1.) * object.tint.rgb;
@@ -226,6 +200,18 @@ fn fs_reflection(in: ReflectionOut) -> @location(0) vec4f {
                 let incidence = saturate(dot(n,d)*inverseSqrt(max(d2,0.001)));
                 c += albedo*vec3f(1.94,0.82,0.24)*(0.09+incidence)*f*f/(0.63+d2);
             }
+        }
+    }
+    if frame.lighting.y>1.5 {
+        for(var i=0u;i<10u;i++) {
+            let fire = frame.fires[i];
+            if fire.w<=0. { break; }
+            let d = fire.xyz-p;
+            let r2 = dot(d,d);
+            let d2 = r2/(fire.w*fire.w);
+            let edge = saturate(1.-d2/60.);
+            let incidence = saturate(dot(n,d)*inverseSqrt(max(r2,0.0001)));
+            c += vec3f(9.4,2.76,0.41)*albedo*(0.08+incidence)*edge*edge/(1.+d2);
         }
     }
     // The same transient muzzle and booster lights appear in the mirror.

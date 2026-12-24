@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 use glam::{Quat, Vec3};
 use orbital_rebellion_engine::{SceneVertex, WeaponKind, traversal::look_direction};
 
-use super::{DynamicMeshes, ViewmodelState, append_oriented_box};
+use super::{DynamicMeshes, ViewmodelState, append_oriented_box, recoil::PilotRecoil};
 
 mod traversal;
 
@@ -30,6 +30,36 @@ pub(crate) struct Part {
 fn p(x: i32, y: i32, z: i32) -> Vec3 {
     Vec3::new(x as f32, y as f32, z as f32)
 }
+
+// Receiver-local contacts in millimetres. The three weapons use the same
+// trigger group and post. A longer barrel moves the support hand forward.
+struct RifleFit {
+    fore_end: Vec3,
+    trigger: Vec3,
+    sight: Vec3,
+    muzzle: Vec3,
+}
+
+impl RifleFit {
+    fn for_weapon(kind: WeaponKind) -> Self {
+        let (hold, end) = match kind {
+            WeaponKind::M76MinutemanRifle => (-214, -415),
+            WeaponKind::CrownCoilCarbine => (-184, -400),
+            WeaponKind::PilotRailMusket => (-228, -493),
+        };
+        Self {
+            fore_end: p(0, -46, hold),
+            trigger: TRIGGER,
+            sight: p(0, 87, -258),
+            muzzle: p(0, 20, end),
+        }
+    }
+}
+
+const RIGHT_WRIST: Vec3 = Vec3::new(43., -103., 74.);
+const TRIGGER: Vec3 = Vec3::new(0., -64., 22.);
+const FORE_END: Vec3 = Vec3::new(0., -46., -214.);
+const MAGAZINE_BASE: Vec3 = Vec3::new(0., -118., -80.);
 
 impl Part {
     // Project along the barrel and diagonally across its section so grain
@@ -135,6 +165,7 @@ impl Part {
 
     fn weapon(kind: WeaponKind) -> Self {
         let mut gun = Part::default();
+        let fit = RifleFit::for_weapon(kind);
         let crown = kind == WeaponKind::CrownCoilCarbine;
         let rail = kind == WeaponKind::PilotRailMusket;
         let stock = if crown {
@@ -152,6 +183,9 @@ impl Part {
         // Receiver, ejection port, stepped bolt and shoulder stock.
         gun.block(p(0, -14, 1), p(36, 33, 155), BLUED);
         gun.block(p(0, -48, 72), p(29, 45, 24), LEATHER);
+        gun.rod(fit.trigger + p(0, 19, 6), fit.trigger, 5., STEEL);
+        gun.block(p(0, -82, 20), p(8, 3, 31), BLUED);
+        gun.block(p(0, -64, -9), p(8, 19, 3), BLUED);
         gun.rod(p(0, 20, -141), p(0, 20, 170), 33.0, BLUED);
         gun.rod(p(0, 20, -80), p(0, 20, 112), 34.0, INK);
         gun.rod(p(0, 20, -72), p(0, 20, 104), 35.0, BRASS);
@@ -252,7 +286,7 @@ impl Part {
         for x in [-13, 13] {
             gun.block(p(x, 83, -258), p(3, 12, 7), STEEL);
         }
-        gun.block(p(0, 87, -258), p(2, 13, 3), light);
+        gun.block(fit.sight, p(2, 13, 3), light);
         // Retaining collar, butt plate ferrule, screw heads and safety lever.
         gun.rod(p(0, 20, 75), p(0, 20, 81), 37.0, STEEL);
         gun.rod(p(0, -4, 162), p(0, -4, 166), 44.5, GRAIN);
@@ -284,11 +318,26 @@ impl Part {
     fn magazine() -> Self {
         let mut mag = Self::default();
         mag.block(p(0, -57, -80), p(30, 61, 33), INK);
+        // A recessed follower between steel feed lips.
+        mag.block(p(0, 4, -80), p(19, 2, 27), BLUED);
+        for side in [-1, 1] {
+            mag.block(p(side * 22, 8, -80), p(5, 7, 29), STEEL);
+            mag.block(p(side * 16, 15, -74), p(4, 2, 22), BLUED);
+        }
         mag.block(p(0, -89, -80), p(31, 3, 34), STEEL);
         for z in [-100, -80, -60] {
             mag.block(p(0, -74, z), p(32, 27, 3), BLUED);
         }
         mag.finish(false)
+    }
+
+    fn cartridge() -> Self {
+        let mut round = Self::default();
+        round.rod(p(0, 13, -53), p(0, 13, -87), 9., BRASS);
+        round.rod(p(0, 13, -51), p(0, 13, -55), 10., BUFF);
+        round.taper(p(0, 13, -87), p(0, 13, -92), 9., 6., BUFF);
+        round.taper(p(0, 13, -92), p(0, 13, -108), 6., 1., STEEL);
+        round.finish(false)
     }
 
     // A blue wool cuff and two leather straps lead into each glove.
@@ -308,12 +357,25 @@ impl Part {
 
     fn grip() -> Self {
         let mut hand = Part::default();
-        hand.sleeve(p(203, -299, 138), p(43, -103, 74));
-        hand.rod(p(30, -93, 74), p(26, -52, 76), 37.0, LEATHER);
-        for i in 0..4 {
-            let finger = p(-30, -52 - i * 18, 72 + i * 2);
-            hand.rod(finger, finger + p(8, 0, -24), 10.0, LEATHER);
-            hand.rod(finger + p(8, 0, -24), finger + p(50, 0, -24), 11.0, LEATHER);
+        hand.taper(RIGHT_WRIST, p(31, -52, 76), 37., 30., LEATHER);
+        // The thumb hooks around the backstrap. Only the index reaches
+        // through the trigger guard, with the other fingers below it.
+        hand.rod(p(32, -57, 89), p(-23, -55, 106), 16., LEATHER);
+        hand.taper(p(-23, -55, 106), p(-41, -51, 57), 16., 12., LEATHER);
+        let knuckle = TRIGGER + p(39, 1, -5);
+        hand.rod(p(43, -58, 68), knuckle, 11., LEATHER);
+        hand.taper(knuckle, TRIGGER + p(-8, 0, -13), 11., 9., LEATHER);
+        for i in 0..3 {
+            let finger = p(32, -74 - i * 18, 39 + i * 3);
+            hand.rod(finger + p(9, 0, 26), finger, 11., LEATHER);
+            hand.rod(finger, finger + p(-61, 0, 0), 10., LEATHER);
+            hand.taper(
+                finger + p(-61, 0, 0),
+                finger + p(-69, 3, 32),
+                10.,
+                8.,
+                LEATHER,
+            );
         }
         hand.finish(true)
     }
@@ -350,46 +412,86 @@ impl Part {
     }
 }
 
+// A glove follows its contact exactly. Aim the sleeve back towards the
+// Pilot's elbow independently so it doesn't orbit with a canted receiver.
+fn sleeve(out: &mut DynamicMeshes, wrist: Vec3, elbow: Vec3, camera: Quat, scale: f32) {
+    static ARM: OnceLock<Part> = OnceLock::new();
+    let axis = camera.inverse() * (elbow - wrist).normalize_or(camera * Vec3::Z);
+    let rotation = camera * Quat::from_rotation_arc(Vec3::Z, axis);
+    ARM.get_or_init(|| {
+        let mut arm = Part::default();
+        arm.sleeve(p(0, 0, 420), Vec3::ZERO);
+        arm.finish(true)
+    })
+    .place(out, wrist, rotation, scale);
+}
+
 /// Presentation-only motion. Input and shot direction always use the original
 /// camera. The weapon responds with a small lag when turning or landing.
 #[derive(Default, Clone, Copy)]
 pub(super) struct Motion {
-    last_look: Option<(f32, f32)>,
+    last_look: Option<(Vec3, f32, f32)>,
     turn: f32,
     tilt: f32,
     speed: f32,
+    strafe: f32,
     phase: f32,
     fall: f32,
     landing: f32,
     core_reach: f32,
+    recoil: PilotRecoil,
     traversal: traversal::Handling,
 }
 
 impl Motion {
     fn advance(&mut self, vm: &ViewmodelState<'_>, camera: Quat) {
+        let eye = vm.camera.eye;
+        if vm.dt > 0.25
+            || self
+                .last_look
+                .is_some_and(|(pos, _, _)| eye.distance_squared(pos) > 16.)
+        {
+            *self = Self::default();
+        }
         let dt = vm.dt.clamp(0., 0.1);
         self.traversal.advance(vm, camera, dt);
-        let look = (vm.camera.yaw, vm.camera.pitch);
-        if let Some((yaw, pitch)) = self.last_look {
-            let dy = look.0 - yaw;
-            let dx = look.1 - pitch;
-            self.turn = (self.turn * (-13. * dt).exp() + dy.sin() * 0.21).clamp(-0.055, 0.055);
-            self.tilt = (self.tilt * (-13. * dt).exp() + dx * 0.17).clamp(-0.042, 0.042);
+        let yaw = vm.camera.yaw;
+        let pitch = vm.camera.pitch;
+        if let Some((_, prev_yaw, prev_pitch)) = self.last_look
+            && dt > 0.
+        {
+            // Integrate a constant angular velocity over this draw, taking
+            // the short turn through the yaw wrap.
+            let (sin, cos) = (yaw - prev_yaw).sin_cos();
+            let response = -(-13. * dt).exp_m1();
+            let gain = response / (13. * dt);
+            self.turn =
+                (self.turn * (1. - response) + sin.atan2(cos) * gain * 0.21).clamp(-0.055, 0.055);
+            self.tilt = (self.tilt * (1. - response) + (pitch - prev_pitch) * gain * 0.17)
+                .clamp(-0.042, 0.042);
         }
-        self.last_look = Some(look);
-        let target =
+        self.last_look = Some((eye, yaw, pitch));
+        let walk =
             if vm.grounded && vm.traversal == orbital_rebellion_engine::TraversalState::Grounded {
-                vm.move_speed.min(12.)
+                vm.velocity.with_y(0.).clamp_length_max(12.)
             } else {
-                0.
+                Vec3::ZERO
             };
-        self.speed += (target - self.speed) * (1. - (-14. * dt).exp());
-        self.phase = (self.phase + dt * self.speed * 1.65) % std::f32::consts::TAU;
+        let target = walk.length();
+        let right = Quat::from_rotation_y(yaw) * Vec3::X;
+        let lateral = (walk.dot(right) / 7.).clamp(-1., 1.);
+        let response = -(-14. * dt).exp_m1();
+        self.strafe += (lateral - self.strafe) * response;
+        let delta = (target - self.speed) * response;
+        self.speed += delta;
+        // Integrate filtered speed exactly so footfalls keep their phase.
+        let distance = target * dt - delta / 14.;
+        self.phase = (self.phase + distance * 1.65).rem_euclid(std::f32::consts::TAU);
         self.landing *= (-13. * dt).exp();
         if vm.grounded && self.fall < -1.5 {
             self.landing = (-self.fall * 0.003).min(0.039);
         }
-        self.fall = if vm.grounded { 0. } else { vm.vertical_speed };
+        self.fall = if vm.grounded { 0. } else { vm.velocity.y };
         let reach =
             if vm.core_in_hand && vm.weapon.reload_remaining <= 0. && !traversal::using_hand(vm) {
                 1.
@@ -416,7 +518,7 @@ struct Reload {
 }
 
 impl Reload {
-    fn at(t: f32) -> Self {
+    fn at(t: f32, fore_end: Vec3) -> Self {
         let enter = smooth((t - 0.065) / 0.19);
         let release = smooth((t - 0.805) / 0.17);
         let grasp = enter - release;
@@ -427,14 +529,21 @@ impl Reload {
         let pull = smooth((t - 0.27) / 0.095) * smooth((0.765 - t) / 0.085);
         let out = smooth((t - 0.35) / 0.14) * smooth((0.69 - t) / 0.15);
         let turn = out * (1. - 2. * smooth((t - 0.445) / 0.13));
+        // Dip below the frame for the exchange. The fresh magazine
+        // rises from farther left, then swings in under the receiver.
+        let dip = smooth((t - 0.424) / 0.076) * smooth((0.616 - t) / 0.076);
+        let incoming = out * smooth((t - 0.47) / 0.10);
         let tilt = Quat::from_rotation_z(-0.37 * out) * Quat::from_rotation_x(turn * 0.33);
         let pivot = p(0, -57, -80);
         let seat = smooth((t - 0.728) / 0.038) * smooth((0.82 - t) / 0.054);
         let magazine = pivot - tilt * pivot
             + p(0, -107, 0) * pull
-            + p(-201, -268, 37) * out
-            + p(0, 0, 110) * turn;
-        let hand = magazine + tilt * (p(5, -42, 134) * grasp + p(-47, -54, 0) * clear);
+            + p(-128, -6, -46) * out
+            + p(-192, -300, 80) * dip
+            + p(-124, 105, 0) * incoming
+            + p(0, 0, 56) * turn;
+        let hand = magazine
+            + tilt * (fore_end.lerp(MAGAZINE_BASE, grasp) - FORE_END + p(-47, -54, 0) * clear);
         Self {
             raise: smooth(t / 0.28) * smooth((1. - t) / 0.23),
             seat,
@@ -443,28 +552,6 @@ impl Reload {
             hand,
         }
     }
-}
-
-// The simulation supplies an exponentially decaying kick. Recover its
-// normalized age so that the shoulder takes the initial impulse, the barrel
-// rises a beat later and the wrist checks that rise on the return stroke.
-fn recoil(kind: WeaponKind, kick: f32, peak: f32) -> (f32, f32) {
-    if kick <= 0.00001 || peak <= 0. {
-        return (0., 0.);
-    }
-    // The carbine settles early. The rail-musket loads the shoulder
-    // for longer before its nose dips. Never change the simulated ray.
-    let rate = match kind {
-        WeaponKind::CrownCoilCarbine => 1.24,
-        WeaponKind::M76MinutemanRifle => 1.,
-        WeaponKind::PilotRailMusket => 0.84,
-    };
-    let age = (peak / kick).ln().max(0.);
-    let t = age * rate;
-    let impulse = kick * (age - t).exp();
-    let rise = impulse * (0.32 + t * (2.57 - 0.91 * t));
-    let travel = impulse * (0.56 + 0.79 * t);
-    (rise, travel)
 }
 
 fn bolt_travel(kick: f32, peak: f32, empty: bool, progress: f32) -> f32 {
@@ -482,16 +569,16 @@ fn bolt_travel(kick: f32, peak: f32, empty: bool, progress: f32) -> f32 {
 static BOLT: OnceLock<Part> = OnceLock::new();
 static MAGAZINE: OnceLock<Part> = OnceLock::new();
 
-fn rifle(kind: WeaponKind) -> (&'static Part, i32) {
+fn rifle(kind: WeaponKind) -> &'static Part {
     static M76: OnceLock<Part> = OnceLock::new();
     static CARBINE: OnceLock<Part> = OnceLock::new();
     static RAIL: OnceLock<Part> = OnceLock::new();
-    let (cache, end) = match kind {
-        WeaponKind::M76MinutemanRifle => (&M76, -415),
-        WeaponKind::CrownCoilCarbine => (&CARBINE, -400),
-        WeaponKind::PilotRailMusket => (&RAIL, -493),
+    let cache = match kind {
+        WeaponKind::M76MinutemanRifle => &M76,
+        WeaponKind::CrownCoilCarbine => &CARBINE,
+        WeaponKind::PilotRailMusket => &RAIL,
     };
-    (cache.get_or_init(|| Part::weapon(kind)), end)
+    cache.get_or_init(|| Part::weapon(kind))
 }
 
 /// The simulation swaps the weapon at a persistent pickup position. Keep
@@ -522,7 +609,7 @@ pub(super) fn pickup(out: &mut DynamicMeshes, kind: WeaponKind, pos: Vec3) {
     let rot = Quat::from_rotation_y(1.39);
     rack.place(out, pos, rot, 0.001);
     let receiver = pos + Vec3::Y * 0.17;
-    rifle(kind).0.place(out, receiver, rot, 0.00115);
+    rifle(kind).place(out, receiver, rot, 0.00115);
     BOLT.get_or_init(Part::bolt)
         .place(out, receiver, rot, 0.00115);
     MAGAZINE
@@ -533,6 +620,7 @@ pub(super) fn pickup(out: &mut DynamicMeshes, kind: WeaponKind, pos: Vec3) {
 pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
     static GRIP: OnceLock<Part> = OnceLock::new();
     static LANTERN: OnceLock<Part> = OnceLock::new();
+    static CARTRIDGE: OnceLock<Part> = OnceLock::new();
 
     let forward = look_direction(vm.camera.yaw, vm.camera.pitch);
     let base_up = Quat::from_axis_angle(forward, vm.camera.roll) * Vec3::Y;
@@ -541,6 +629,11 @@ pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
     let camera = Quat::from_mat3(&glam::Mat3::from_cols(right, up, -forward));
 
     out.motion.advance(vm, camera);
+    let [travel, rise] = out
+        .motion
+        .recoil
+        .sample(vm.weapon, vm.spec.recoil_kick, vm.tick, vm.subtick)
+        .to_array();
     let m = out.motion;
     let stride = (m.speed / 9.2).clamp(0., 1.);
     let sway = m.phase.cos() * stride * 0.013 + m.turn * 0.31;
@@ -550,9 +643,10 @@ pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
         + m.landing;
     let progress =
         1. - (vm.weapon.reload_remaining / vm.spec.reload_duration.max(0.01)).clamp(0., 1.);
-    let reload = Reload::at(progress);
+    let fit = RifleFit::for_weapon(vm.weapon.kind);
+    let reload = Reload::at(progress, fit.fore_end);
+    let strafe = m.strafe * (1. - reload.raise);
     let (shift, cant) = m.traversal.carry(reload.raise);
-    let (rise, travel) = recoil(vm.weapon.kind, vm.weapon.recoil_kick, vm.spec.recoil_kick);
 
     // Compress the viewmodel toward the camera so the muzzle stays close in tight quarters.
     let depth = 0.73;
@@ -560,7 +654,7 @@ pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
         + camera
             * (shift
                 + Vec3::new(
-                    0.211 + sway + 0.022 * m.core_reach - 0.059 * reload.raise,
+                    0.211 + sway - 0.024 * strafe + 0.022 * m.core_reach - 0.059 * reload.raise,
                     -0.193 - bob - 0.025 * stride + 0.059 * reload.raise + 0.013 * reload.seat,
                     -0.456 + travel - 0.042 * reload.raise,
                 ))
@@ -571,12 +665,15 @@ pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
         * Quat::from_rotation_x(
             0.108 + rise - m.tilt - m.landing + 0.15 * reload.raise + 0.022 * reload.seat,
         )
-        * Quat::from_rotation_z(-0.048 + reload.raise * 0.62 + m.turn * 0.95 - sway - 0.26 * rise);
+        * Quat::from_rotation_z(
+            -0.048 + reload.raise * 0.62 + m.turn * 0.95 - sway - 0.26 * rise
+                + 0.084 * strafe
+                + m.phase.sin() * stride * 0.022,
+        );
     let scale = depth * 0.001;
-    let (weapon, end) = rifle(vm.weapon.kind);
-    weapon.place(out, grip, angle, scale);
+    rifle(vm.weapon.kind).place(out, grip, angle, scale);
     let bolt = bolt_travel(
-        vm.weapon.recoil_kick,
+        vm.weapon.recoil_kick * (-18. * vm.subtick).exp(),
         vm.spec.recoil_kick,
         vm.weapon.ammo_in_mag == 0,
         if vm.weapon.reload_remaining > 0. {
@@ -587,14 +684,25 @@ pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
     );
     BOLT.get_or_init(Part::bolt)
         .place(out, grip + angle * Vec3::Z * bolt * scale, angle, scale);
-    GRIP.get_or_init(Part::grip).place(out, grip, angle, scale);
-    let magazine_angle = angle * reload.tilt;
-    MAGAZINE.get_or_init(Part::magazine).place(
+    let hand = grip + angle * (fit.trigger - TRIGGER) * scale;
+    GRIP.get_or_init(Part::grip).place(out, hand, angle, scale);
+    sleeve(
         out,
-        grip + angle * reload.magazine * scale,
-        magazine_angle,
+        hand + angle * RIGHT_WRIST * scale,
+        vm.camera.eye + camera * Vec3::new(0.32, -0.34, -0.10),
+        camera,
         scale,
     );
+    let magazine_angle = angle * reload.tilt;
+    let magazine = grip + angle * reload.magazine * scale;
+    MAGAZINE
+        .get_or_init(Part::magazine)
+        .place(out, magazine, magazine_angle, scale);
+    if vm.weapon.reload_remaining > 0. && (vm.weapon.ammo_in_mag > 0 || progress >= 0.52) {
+        CARTRIDGE
+            .get_or_init(Part::cartridge)
+            .place(out, magazine, magazine_angle, scale);
+    }
 
     if m.core_reach > 0.5 {
         let lift = smooth((1. - m.core_reach) * 2.);
@@ -615,7 +723,7 @@ pub(super) fn append(out: &mut DynamicMeshes, vm: &ViewmodelState<'_>) -> Vec3 {
         };
         m.traversal.support(out, vm, support);
     }
-    grip + angle * p(0, 20, end) * scale
+    grip + angle * fit.muzzle * scale
 }
 
 #[cfg(test)]
@@ -624,21 +732,46 @@ mod tests {
 
     #[test]
     fn magazine_and_support_hand_share_one_grasp_until_seated() {
-        for i in 0..=100 {
-            let r = Reload::at(i as f32 * 0.01);
-            if (26..=80).contains(&i) {
-                let held = r.tilt.inverse() * (r.hand - r.magazine);
-                assert!(held.distance(p(5, -42, 134)) < 0.001);
-            }
-            if i <= 27 || i >= 77 {
-                assert_eq!(r.magazine, Vec3::ZERO);
-                assert_eq!(r.tilt, Quat::IDENTITY);
-            }
-            if i == 0 || i == 100 {
-                assert_eq!(r.hand, Vec3::ZERO);
-                assert_eq!(r.raise + r.seat, 0.);
+        for spec in &orbital_rebellion_engine::WeaponCatalog::default().weapons {
+            let fit = RifleFit::for_weapon(spec.kind);
+            for i in 0..=100 {
+                let r = Reload::at(i as f32 * 0.01, fit.fore_end);
+                if (26..=80).contains(&i) {
+                    let held = r.tilt.inverse() * (r.hand - r.magazine);
+                    assert!((held + FORE_END).distance(MAGAZINE_BASE) < 0.001);
+                }
+                if i <= 27 || i >= 77 {
+                    assert_eq!(r.magazine, Vec3::ZERO);
+                    assert_eq!(r.tilt, Quat::IDENTITY);
+                }
+                if i == 0 || i == 100 {
+                    assert_eq!(r.hand + FORE_END, fit.fore_end);
+                    assert_eq!(r.raise + r.seat, 0.);
+                }
             }
         }
+    }
+
+    #[test]
+    fn reload_hides_the_exchange_and_lifts_the_replacement_from_the_left() {
+        // At full raise with the Pilot standing still, the lower screen
+        // edge is 36 degrees below the camera's forward direction.
+        let receiver = p(152, -134, -498);
+        let angle = Quat::from_rotation_y(0.366)
+            * Quat::from_rotation_x(0.258)
+            * Quat::from_rotation_z(0.572);
+        let height = |t: f32| {
+            let r = Reload::at(t, FORE_END);
+            let top = receiver + angle * (r.magazine + r.tilt * p(30, 23, -113));
+            top.y - top.z * 36_f32.to_radians().tan()
+        };
+        assert!(height(0.41) > 0.);
+        for tick in 49..=55 {
+            assert!(height(tick as f32 * 0.01) < 0.);
+        }
+        assert!(height(0.61) > 0.);
+        let horizontal = |t| (angle * Reload::at(t, FORE_END).magazine).x;
+        assert!(horizontal(0.61) < horizontal(0.41) - 75.);
     }
 
     #[test]
@@ -648,19 +781,5 @@ mod tests {
         assert_eq!(bolt_travel(0., 0.06, false, 0.), 0.);
         assert_eq!(bolt_travel(0., 0.06, true, 0.76), 69.);
         assert_eq!(bolt_travel(0., 0.06, true, 0.86), 0.);
-    }
-
-    #[test]
-    fn recoil_rises_after_initial_impulse_and_returns_to_zero() {
-        for peak in [0.045, 0.06, 0.11] {
-            let at = |t: f32| recoil(WeaponKind::M76MinutemanRifle, peak * (-18. * t).exp(), peak);
-            let settle = |kind| recoil(kind, peak * (-18_f32 * 0.11).exp(), peak).1;
-            assert!(settle(WeaponKind::CrownCoilCarbine) < at(0.11).1);
-            assert!(at(0.11).1 < settle(WeaponKind::PilotRailMusket));
-            let (rise, travel) = at(0.);
-            assert!(travel > 0. && at(0.04).0 > rise);
-            assert!(at(0.19).0 < 0. && at(0.19).1 < travel);
-            assert_eq!(at(1.), (0., 0.));
-        }
     }
 }

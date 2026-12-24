@@ -8,7 +8,11 @@ struct FrameUniforms {
     sun_dir_reflect: vec4<f32>,
     fog_color: vec4<f32>,
     lighting: vec4<f32>,
+    mist: vec4f,
     shadows: array<mat4x4<f32>, 2>,
+    fires: array<vec4f,10>,
+    beacon: vec4f,
+    beam: vec4f,
     lights: array<PulseLight,8>,
     contacts: array<vec4f,8>,
     weather: vec4f,
@@ -18,12 +22,14 @@ struct FrameUniforms {
     sconces: array<vec4f,12>,
     ultra: vec4f,
     volume: vec4f,
+    // World XZ, seconds since entry, signed strength (negative on paving).
+    impacts: array<vec4f,12>,
 };
 struct ObjectUniforms {
     model: mat4x4<f32>,
     tint: vec4<f32>,
-    legs: array<mat4x4<f32>,6>,
     gait: vec4f,
+    joints: array<mat4x4f, 56>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
@@ -41,6 +47,9 @@ struct ObjectUniforms {
 @group(2) @binding(9) var field_coat: texture_2d<f32>;
 @group(2) @binding(10) var flight_suit: texture_2d<f32>;
 @group(2) @binding(11) var chassis: texture_2d_array<f32>;
+@group(2) @binding(12) var air_grid: texture_3d<f32>;
+@group(2) @binding(13) var air_sampler: sampler;
+@group(2) @binding(14) var air_noise: texture_3d<f32>;
 
 @group(3) @binding(0) var mirror: texture_2d<f32>;
 @group(3) @binding(1) var radiance: texture_3d<f32>;
@@ -64,28 +73,6 @@ struct SurfaceOut {
     @location(4) @interpolate(flat) material: u32,
     @location(5) optic: vec2f,
 };
-
-fn posed(in: VertexIn, v: vec4f) -> vec4f {
-    if object.gait.x < 0.5 { return v; }
-    if in.material >= 30u && in.material <= 37u {
-        let w = in.outline_normal;
-        let total = w.x + w.y + w.z;
-        if total == 0.0 { return v; }
-        let first = select(0u, 3u, in.position.x > 0.0);
-        return v * (1.0-total) + (object.legs[first] * v) * w.x
-            + (object.legs[first+1u] * v) * w.y + (object.legs[first+2u] * v) * w.z;
-    }
-    if in.position.y > 4.08 { return v; }
-    let side = select(0u,3u,in.position.x>0.0);
-    let y = in.position.y * select(1.0,1.11,in.material==12u);
-    let thigh = object.legs[side]*v;
-    let shin = object.legs[side+1u]*v;
-    let foot = object.legs[side+2u]*v;
-    let lower = mix(foot,shin,smoothstep(0.52,0.91,y));
-    let leg = mix(lower,thigh,smoothstep(2.08,2.61,y));
-    let hip = smoothstep(3.28,3.98,y);
-    return mix(v,leg,(1.0-hip)*smoothstep(0.14,0.39,abs(in.position.x)));
-}
 
 // Height and exact horizontal gradient for each component. Vertex displacement
 // and shading use the same phases. Smaller capillary waves live in the fragment.
@@ -113,15 +100,7 @@ fn world_point(in: VertexIn) -> vec3f {
     if in.material == 9u && p.y < 0.0 {
         p.y += water_motion(in.uv, frame.camera_pos_time.w, p.y < -1.0).x;
     }
-    if in.material == 10u || in.material == 13u {
-        let t = frame.camera_pos_time.w;
-        let bend = select(0.067, 0.028, in.material == 13u);
-        let phase = dot(p.xz,vec2f(0.71,0.82));
-        let gust = sin(t*1.7+phase)+0.24*sin(t*3.3+p.y*3.0-p.z)
-             +0.13*sin(t*5.4+phase*4.8+p.y*7.);
-        p += vec3f(1.0, 0.12, 0.38) * gust * bend;
-    }
-    return p;
+    return wind_position(in, p);
 }
 
 @vertex
@@ -130,8 +109,8 @@ fn vs_surface(in: VertexIn) -> SurfaceOut {
     out.world_pos = world_point(in);
     out.clip_pos = frame.view_proj * vec4f(out.world_pos, 1);
     out.world_normal = (object.model * posed(in,vec4f(in.normal,0))).xyz;
-    out.base_color = in.color * object.tint;
-    out.optic = in.color.xy;
+    out.base_color = vertex_tint(in) * object.tint;
+    out.optic = vertex_tint(in).xy;
     if in.material>=30u && in.material<38u {
         let m = in.color.b;
         out.base_color = vec4f(max(m,0.),max(-m,0.),1.,in.color.a) * object.tint;
@@ -402,23 +381,33 @@ fn rain_slope(p: vec2f,t: f32,dist: f32) -> vec3f {
     return vec3f(wave.x,0,wave.y)*(0.102*(1.0-smoothstep(4.0,19.0,dist)));
 }
 
-// Expanding rings originate at the visible Chassis contacts. Solve falloff
-// in metres so a jump or a nearby bridge deck does not disturb the river.
-fn wakes(p:vec3f,t:f32) -> vec3f {
+// Differentiate a travelling, Gaussian-windowed cosine in metres. The packet
+// dies behind the crest and the last ripple expires even on a planted foot.
+fn impact_slope(p:vec2f, footprint:f32, puddle:bool) -> vec3f {
+    if frame.impacts[0].w == 0. || footprint >= 0.175 { return vec3f(0.); }
+    let speed = select(2.75,1.92,puddle);
+    let k = select(10.5,15.5,puddle);
+    let width = select(4.8,10.0,puddle);
+    let lifetime = select(1.68,1.10,puddle);
+    let resolved = 1.-smoothstep(0.045,select(0.175,0.125,puddle),footprint);
     var result = vec2f(0);
-    for(var i=0u; i<8u; i++){
-        let contact = frame.contacts[i];
-        if contact.w == 0.0 { break; }
-        let delta = p-contact.xyz;
-        let d2 = dot(delta.xz,delta.xz);
-        if d2 < 28.0 && abs(delta.y)<0.58 {
-            let r = sqrt(d2);
-            let phase = r*8.7 - 13.6*t + f32(i);
-            let w = (1.0-smoothstep(0.6,5.2,r))*(1.0-smoothstep(0.37,0.58,abs(delta.y)));
-            result += delta.xz * (w * (sin(phase)+0.58*sin(phase*1.92)) / (r+0.1));
-        }
+    for(var i=0u; i<12u; i++){
+        let hit = frame.impacts[i];
+        if hit.w == 0. { break; }
+        if (hit.w < 0.) != puddle { continue; }
+        let delta = p-hit.xy;
+        let radius = 0.29 + hit.z*speed;
+        let d2 = dot(delta,delta);
+        if d2 > (radius+1.1)*(radius+1.1) { continue; }
+        let r = sqrt(d2+0.004);
+        let x = r-radius;
+        if abs(x)>1.1 { continue; }
+        let fade = smoothstep(0.,0.04,hit.z)*(1.-smoothstep(0.,lifetime,hit.z));
+        let amplitude = abs(hit.w)*fade*exp(-width*x*x)/(1.+0.48*hit.z);
+        let derivative = k*sin(k*x) + 2.*width*x*cos(k*x);
+        result -= delta * (amplitude * derivative / r);
     }
-    return vec3f(result.x,0,result.y)*0.093;
+    return vec3f(result.x,0,result.y)*(resolved*select(0.024,0.014,puddle));
 }
 
 // The six slabs store radiance leaving along +/- X,Y,Z. Our cones point
@@ -723,7 +712,7 @@ fn foundry(p: vec3f,n: vec3f, v: vec3f, base: vec3f, key: f32, armor: bool) -> v
 // Low-frequency light leaking out of windows and from bright fixtures
 // scatters in the same wet air as the directional sun. Use fixed samples
 // before the first visible surface, never a time-varying screen pattern.
-fn local_mist(eye:vec3f,dir:vec3f,dist:f32)->vec3f {
+fn fixture_mist(eye:vec3f,dir:vec3f,dist:f32)->vec3f {
     let span=min(dist,22.);
     let dim=FIELD_SIZE;
     let stride=span/8.;
@@ -737,27 +726,35 @@ fn local_mist(eye:vec3f,dir:vec3f,dist:f32)->vec3f {
         let excess=max(field.rgb-vec3f(0.31,0.32,0.34)*field.a,vec3f(0.));
         light+=visible*excess/(1.+luminance(excess)*1.3);
     }
-    var scattering=light*(0.023*stride);
-    // Integrate the inverse square falloff through the part of a flash
-    // volume actually in front of the visible surface. A soft source
-    // radius keeps the result finite when the beam crosses the lens.
-    for(var j=0u;j<8u;j++){
+    return light*(0.023*stride);
+}
+
+// Interleaved flash and engine slots. Both can light the air on High
+// without requiring the voxel field or filtering short pulses over time.
+fn pulse_mist(eye:vec3f,dir:vec3f,dist:f32)->vec3f {
+    var scattering=vec3f(0.);
+    for(var j=0u;j<select(2u,8u,frame.ultra.y>0.5);j++){
         let lamp=frame.lights[j];
         let radius=lamp.origin_radius.w*0.72;
         if radius<=0. {continue;}
         let delta=lamp.origin_radius.xyz-eye;
         let along=dot(delta,dir);
-        if along<=0. || along>dist+0.18 {continue;}
+        if along<=0. || along>=dist {continue;}
         let lateral=delta-dir*along;
         let r2=dot(lateral,lateral);
-        if r2>=radius*radius {continue;}
-        let extent=sqrt(radius*radius-r2);
-        let soft=sqrt(0.27+r2);
-        let start=max(-along,-extent);
-        let end=min(dist-along,extent);
-        let integral=max(0.,atan(end/soft)-atan(start/soft))/soft;
-        let falloff=1.-r2/(radius*radius);
-        scattering+=lamp.radiance.rgb*(0.009*integral*falloff*falloff*smoothstep(-0.18,0.35,dist-along));
+        let radius2=radius*radius;
+        if r2>=radius2 {continue;}
+        // Clip the two halves of the chord at the eye and the first hit.
+        // Integral of (1-u²)² from the midpoint to each normalized end.
+        let extent=sqrt(radius2-r2);
+        let u=min(vec2f(along,dist-along)/max(extent,0.0001),vec2f(1.));
+        let area=u*(vec2f(1.)-u*u*(vec2f(2./3.)-u*u*0.2));
+        let edge=1.-r2/radius2;
+        let integral=(area.x+area.y)*extent*edge*edge;
+        // Soften the core and limit close muzzle glare on the Pilot's hands.
+        let falloff=inverseSqrt((1.+radius2)*(1.+2.5*r2));
+        let gate=smoothstep(0.14,1.2,along)*smoothstep(0.,0.35,dist-along);
+        scattering+=lamp.radiance.rgb*(0.052*integral*falloff*gate);
     }
     return scattering;
 }
@@ -778,6 +775,15 @@ fn mist_visibility(p:vec3f, center:vec3f) -> f32 {
     let uv = q.xy*vec2f(0.5,-0.5)+0.5;
     let near = textureSampleCompareLevel(near_depth,shadow_sampler,uv,q.z-0.00016);
     return mix(near,sun,smoothstep(27.,31.,d));
+}
+
+// RGB is accumulated in-scattering and alpha is remaining transmission.
+// The field ends at the far shadow fade, with clear air at slice zero.
+fn integrated_air(pixel:vec2f,dist:f32) -> vec4f {
+    let slices = f32(textureDimensions(air_grid).z);
+    let u = sqrt(saturate(dist/frame.mist.z));
+    let z = (u*(slices-1.)+0.5)/slices;
+    return textureSampleLevel(air_grid,air_sampler,vec3f(pixel*frame.mist.xy,z),0.);
 }
 
 fn atmosphere(p:vec3f,ray_length:f32,dir:vec3f,pixel:vec2f,c:vec3f) -> vec3f {
@@ -802,15 +808,26 @@ fn atmosphere(p:vec3f,ray_length:f32,dir:vec3f,pixel:vec2f,c:vec3f) -> vec3f {
     let dh = abs(heights.x-heights.y);
     let density0 = exp(-min(heights.x,heights.y));
     let wet_air = density0*select((1.-exp(-dh))/max(dh,0.001),1.-0.5*dh,dh<0.001);
+    var local = vec3f(0.);
+    if frame.ultra.y>0.5 && dist>0.5 {
+        local = fixture_mist(eye,dir,dist)*(0.68+0.54*wet_air);
+    }
+    if frame.ultra.y>0.5 || (frame.lighting.y>1.5 && frame.weather.w>0.5) {
+        local += pulse_mist(eye,dir,dist)*(0.69+0.6*wet_air);
+    }
+    if frame.mist.z>0. {
+        let air = integrated_air(pixel,dist);
+        let beyond = max(0.,dist-frame.mist.z);
+        let tail = exp(-beyond*(0.00338+0.0038*wet_air)*(1.+0.73*storm));
+        let distant = mix(frame.fog_color.rgb*vec3f(0.82,0.89,0.95),c,tail);
+        return air.rgb+air.a*distant+local;
+    }
     let density = (0.00338+0.0038*wet_air)*(1.0+0.73*storm);
     let depth = max(dist-6.0,0.0)*density;
     let fog = 1.0-exp(-depth*(0.70+0.44*smoothstep(15.,89.,dist)));
     let sunlight = pow(forward,6.0);
     let mist = mix(frame.fog_color.rgb*vec3f(0.813,0.873,0.94),frame.fog_color.rgb*vec3f(1.18,1.068,0.901),sunlight);
-    var result = mix(c,mist,min(fog,0.94));
-    if frame.ultra.y>0.5 && dist>0.5 {
-        result+=local_mist(eye,dir,dist)*(0.68+0.54*wet_air);
-    }
+    var result = mix(c,mist,min(fog,0.94))+local;
     if frame.lighting.y > 1.5 && frame.weather.w > 0.5 && dist > 4.0 && storm < 1. {
         let jitter = fract(52.982 * fract(dot(pixel,vec2f(0.06711,0.005837))));
         if frame.lighting.y>2.5 {
@@ -1068,7 +1085,7 @@ fn fs_surface(in: SurfaceOut) -> @location(0) vec4f {
                 wet = max(0.27,wet-0.21*smoothstep(0.38,0.77,relief_height)*(1.-puddle));
             }
             if puddle>0.01 {
-                let ripple = rain_slope(p.xz,t,dist)*rain_detail;
+                let ripple = rain_slope(p.xz,t,dist)*rain_detail - impact_slope(p.xz,footprint,true);
                 // Thin films retain the slope of each stone. Only deeper
                 // pools resolve a clear image of the windows above them.
                 let thin = frame.ultra.x*(1.-smoothstep(0.02,0.26,depth))*puddle;
@@ -1273,8 +1290,12 @@ fn fs_surface(in: SurfaceOut) -> @location(0) vec4f {
             slope += vec3f(fine,0,capillary)*rain_detail*0.085*(1.-smoothstep(0.012,0.067,span));
         }
         if !sea && !creek { slope *= 0.24; }
-        let trail = wakes(p,t)*(1.-smoothstep(0.055,0.17,footprint));
-        n = normalize(geom-slope+rain_slope(p.xz,t,dist)*0.65*rain_detail+trail);
+        var trail = vec3f(0.);
+        if sea || creek {
+            // Refract the front across the short waves already on the surface.
+            trail = impact_slope(p.xz+vec2f(ripple,chop)*0.136,footprint,false);
+        }
+        n = normalize(geom-slope+rain_slope(p.xz,t,dist)*0.65*rain_detail-trail);
         wet = 1.0;
         spec = 0.0204;
         roughness = mix(select(0.146,0.184,sea),0.32,1.0-attenuation);
@@ -1286,7 +1307,7 @@ fn fs_surface(in: SurfaceOut) -> @location(0) vec4f {
             let surf = 1.0-smoothstep(0.0,7.8,abs(shore)+3.2*chop);
             let crest = smoothstep(0.28,0.61,swell_data.x+ripple*0.30);
             let wash = smoothstep(0.38,0.66,streaks + chop*0.38+0.29*(breakers-0.5));
-            foam = saturate((0.46*crest+0.78*surf)*wash);
+            foam = saturate((0.46*crest+0.78*surf+0.72*smoothstep(0.08,0.25,length(trail)))*wash);
             albedo = mix(vec3f(0.009,0.024,0.039),vec3f(0.043,0.118,0.135),saturate(0.14+0.41*swell_data.x+surf*0.54+0.39*streaks));
         } else if creek {
             // The slower water over the gravel banks is shallower and warmer.
@@ -1297,8 +1318,9 @@ fn fs_surface(in: SurfaceOut) -> @location(0) vec4f {
             let caustic = smoothstep(0.76,1.01,0.42+4.3*crosswave.z+chop*0.44)*attenuation;
             albedo = mix(sediment,gravel*vec3f(0.79,0.78,0.55)*(0.86+caustic*0.67),bank*0.91);
             let eddy = smoothstep(0.54,0.86,streaks + 0.39*chop);
-            let wake = smoothstep(0.068,0.143,length(trail));
-            foam = saturate((eddy*(0.063+0.72*bank)+wake*0.59)*smoothstep(0.20,0.73,breakers+0.29*ripple));
+            let wake = smoothstep(0.044,0.334,length(trail));
+            let froth = 0.18+0.82*smoothstep(0.34,0.81,breakers+0.56*chop);
+            foam = saturate(eddy*(0.063+0.72*bank)*smoothstep(0.20,0.73,breakers+0.29*ripple)+wake*0.31*froth);
         }
         albedo = mix(albedo,vec3f(0.647,0.748,0.771),foam);
         roughness = mix(roughness,0.65,foam);
@@ -1475,6 +1497,23 @@ fn fs_surface(in: SurfaceOut) -> @location(0) vec4f {
             }
         }
     }
+    // Keep persistent fires independent of the transient combat light slots.
+    if frame.lighting.y>1.5 {
+        for(var i=0u;i<10u;i++) {
+            let fire = frame.fires[i];
+            if fire.w<=0. { break; }
+            let delta = fire.xyz-p;
+            let r2 = dot(delta,delta);
+            let d2 = r2/(fire.w*fire.w);
+            if d2<60. {
+                let f = delta*inverseSqrt(max(r2,0.0001));
+                let edge = 1.-d2/60.;
+                let diffuse = albedo*(0.08+saturate(dot(n,f)));
+                let sheen = pow(saturate(dot(reflect(-v,n),f)),18.)*spec*(1.+5.*wet);
+                c += vec3f(9.4,2.76,0.41)*(edge*edge/(1.+d2))*(diffuse+sheen);
+            }
+        }
+    }
     // Light spill from a nearby muzzle flash or engine, with a smooth cutoff.
     for (var j=0u;j<select(2u,8u,frame.ultra.y>0.5);j++) {
         let pulse=frame.lights[j];
@@ -1496,13 +1535,30 @@ fn fs_particle(in: SurfaceOut) -> @location(0) vec4f {
     if frame.ultra.z>0.5 && (in.world_pos.y<frame.weather.y+0.008 || (in.material>=48u && in.material<=50u)) {discard;}
     let offset = in.uv*2.0-1.0;
     let r2 = dot(offset,offset);
+    if in.material==51u {
+        // The chipped edge follows the surface. Sample world space so that
+        // adjacent hits have different rims and stay still during a pan.
+        let p = in.world_pos;
+        let q = p.xy+vec2f(0.71,-0.84)*p.z;
+        let grit = noise(q*97.)*0.63+noise(q*261.)*0.37;
+        let r = sqrt(r2)+0.46*(grit-0.5);
+        let edge = 1.-smoothstep(0.49,0.81,r);
+        let chip = smoothstep(0.16,0.53,r)*(0.24+0.76*grit);
+        return vec4f(mix(vec3f(0.009,0.006,0.004),in.base_color.rgb,chip),in.base_color.a*edge);
+    }
     if in.material==47u {
+        var far_beam = 1.;
+        if frame.mist.z>0. {
+            let d = distance(in.world_pos,frame.camera_pos_time.xyz);
+            far_beam = smoothstep(frame.mist.z-12.,frame.mist.z,d);
+            if far_beam==0. { discard; }
+        }
         let s = in.uv.x;
         let d = offset.y/(0.19+0.80*s);
         let fade = (1.-smoothstep(0.,1.,s))*exp(-4.2*d*d);
         let p = in.world_pos;
         let haze = 0.79+0.34*noise(0.31*p.xz+p.y*0.72-0.55*frame.camera_pos_time.w);
-        return vec4f(in.base_color.rgb,in.base_color.a*fade*haze);
+        return vec4f(in.base_color.rgb,in.base_color.a*fade*haze*far_beam);
     }
     if in.material==48u {
         let rim = 1.-smoothstep(0.05,1.,abs(offset.x));
@@ -1590,7 +1646,16 @@ fn fs_particle(in: SurfaceOut) -> @location(0) vec4f {
         let detail = noise(axis*2.74+vec2f(large,t*0.43));
         var billow = 0.61*large+0.39*detail;
         if frame.weather.z > 1.5 {
-            billow = 0.84*billow+0.16*noise(axis*6.18+detail);
+            // A moving volume ties neighbouring smoke puffs together even
+            // when they overlap or the view rotates around a fire.
+            if in.material==40u {
+                let speed = select(vec3f(1.42,1.81,0.68),vec3f(2.79,1.81,1.61),frame.weather.x < -1.);
+                let q = (p-speed*t)*vec3f(0.063,0.072,0.063);
+                let body = textureSampleLevel(air_noise,volume_sampler,q,0.).r;
+                billow = 0.68*billow+0.32*body;
+            } else {
+                billow = 0.84*billow+0.16*noise(axis*6.18+detail);
+            }
         }
         let radius = saturate(1.0-r2);
         let edge = smoothstep(0.035,0.86, radius+billow*1.13-0.59);
@@ -1615,14 +1680,19 @@ fn fs_particle(in: SurfaceOut) -> @location(0) vec4f {
             let shadow = visibility(p,vec3f(0.,1.,0.),dist);
             let transmission = (0.19+0.81*phase)*(1.15-0.71*billow);
             light *= vec3f(0.58,0.67,0.79)+vec3f(0.83,0.61,0.39)*shadow*(0.42+transmission);
-            for(var j=0u;j<select(1u,8u,frame.ultra.y>0.5);j++){
+            for(var j=0u;j<select(2u,8u,frame.ultra.y>0.5);j++){
                 let flash = frame.lights[j];
+                if flash.origin_radius.w<=0. {continue;}
                 let d = p-flash.origin_radius.xyz;
                 let attenuation = saturate(1.-dot(d,d)/max(0.001,flash.origin_radius.w*flash.origin_radius.w));
                 light += flash.radiance.rgb * (0.19*attenuation*attenuation);
             }
         }
-        let rgb = in.base_color.rgb * light;
+        var rgb = in.base_color.rgb * light;
+        if frame.mist.z>0. {
+            let air = integrated_air(in.clip_pos.xy,dist);
+            rgb = air.rgb+air.a*rgb;
+        }
         return vec4f(rgb,alpha*select(1.0,0.62,fog));
     }
     let alpha = select(1.0,pow(max(1.0-r2,0.0),2.2),in.material==20u);

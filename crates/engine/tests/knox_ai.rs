@@ -372,6 +372,44 @@ fn contextual_knox_barks_trigger_on_flanks_heavy_damage_weapon_swaps_and_chassis
 }
 
 #[test]
+fn destroying_a_different_powered_chassis_cannot_recall_its_core_to_the_pilot() {
+    let mut sim = load_knox_sim();
+    let pad = Vec3::new(-6., 0.05, 8.);
+    let id = sim.spawn_frame(FrameModelKind::IronwallSapper, pad, 0.);
+    sim.set_pilot_pose(pad + 1.5 * Vec3::Z, 0., 0.);
+    sim.step(
+        PilotInput {
+            interact: true,
+            ..Default::default()
+        },
+        FIXED_DT,
+    );
+    let before = sim.knox_snapshot().state;
+    assert!(matches!(before, KnoxCoreState::PilotedByPlayer { frame_id, .. } if frame_id == id));
+    let hostile = sim.spawn_frame(FrameModelKind::Arbalest, Vec3::new(8., 0.1, 2.), 0.);
+    sim.set_frame_power(
+        hostile,
+        ChassisPowerState::Powered {
+            core: orbital_rebellion_engine::LanternCoreId(100 + hostile),
+        },
+    );
+    sim.damage_frame(hostile, 5000.);
+    assert!(sim.frame_combat_snapshot(hostile).unwrap().downed);
+    assert_eq!(sim.knox_snapshot().state, before);
+    assert!(!sim.snapshot().has_lantern_core);
+    assert!(
+        !sim.drain_knox_events()
+            .iter()
+            .any(|event| matches!(event, KnoxEvent::CoreAutoRecalled { .. }))
+    );
+    assert!(
+        !sim.drain_knox_barks()
+            .iter()
+            .any(|b| b.trigger == KnoxBarkTrigger::ChassisDestroyedRecall)
+    );
+}
+
+#[test]
 fn destroying_unmanned_chassis_auto_recalls_lantern_core_intact_to_pilot_to_boot_another_chassis() {
     let mut sim = load_knox_sim();
     let minuteman_id = sim

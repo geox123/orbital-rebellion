@@ -204,6 +204,7 @@ impl Cascade {
 
 pub(super) struct Lighting {
     pub cascades: [Cascade; 2],
+    pub mist: super::mist::Mist,
     pub sky_sh: SkyIrradiance,
     pub layout: wgpu::BindGroupLayout,
     pub group: wgpu::BindGroup,
@@ -214,8 +215,8 @@ impl Lighting {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame_layout: &wgpu::BindGroupLayout,
-        militia: &FramePrototype,
-        crown: &FramePrototype,
+        camera: Option<&wgpu::Buffer>,
+        [militia, crown]: [&FramePrototype; 2],
         textures: &Path,
         bodies: &[crate::chassis::Body],
     ) -> Result<Self, String> {
@@ -235,6 +236,11 @@ impl Lighting {
             view_dimension: wgpu::TextureViewDimension::D2Array,
             multisampled: false,
         };
+        let volume = BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D3,
+            multisampled: false,
+        };
         let bindings = [
             atlas,
             atlas,
@@ -248,10 +254,13 @@ impl Lighting {
             atlas,
             atlas,
             layers,
+            volume,
+            BindingType::Sampler(SamplerBindingType::Filtering),
+            volume,
         ];
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Armor and shadow layout"),
-            entries: &std::array::from_fn::<_, 12, _>(|i| wgpu::BindGroupLayoutEntry {
+            entries: &std::array::from_fn::<_, 15, _>(|i| wgpu::BindGroupLayoutEntry {
                 binding: i as u32,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: bindings[i],
@@ -290,6 +299,13 @@ impl Lighting {
         )?;
         let pilot = upload_rgba(device, queue, pilot);
         let frames = upload_bodies(device, queue, bodies);
+        let mist = super::mist::Mist::new(
+            device,
+            queue,
+            camera,
+            [&cascades[0].depth, &cascades[1].depth],
+            &depth_sampler,
+        )?;
         let resources = [
             BindingResource::TextureView(&militia),
             BindingResource::TextureView(&crown),
@@ -303,17 +319,21 @@ impl Lighting {
             BindingResource::TextureView(&field),
             BindingResource::TextureView(&pilot),
             BindingResource::TextureView(&frames),
+            BindingResource::TextureView(&mist.field),
+            BindingResource::Sampler(&mist.clamp),
+            BindingResource::TextureView(&mist.noise),
         ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Armor and shadow samplers"),
             layout: &layout,
-            entries: &std::array::from_fn::<_, 12, _>(|i| wgpu::BindGroupEntry {
+            entries: &std::array::from_fn::<_, 15, _>(|i| wgpu::BindGroupEntry {
                 binding: i as u32,
                 resource: resources[i].clone(),
             }),
         });
         Ok(Self {
             cascades,
+            mist,
             sky_sh,
             layout,
             group,

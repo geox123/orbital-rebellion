@@ -7,6 +7,8 @@ use crate::frame::{Faction, FrameModelKind};
 use crate::knox::KnoxPosture;
 use crate::scene::{CapturePointId, SectorScene, SpawnerUnitKind};
 
+mod fire;
+
 pub const DEFAULT_STARTING_TICKETS: f32 = 300.0;
 pub const PILOT_MAX_HEALTH: f32 = 100.0;
 pub const PILOT_RESPAWN_DURATION_SEC: f32 = 4.0;
@@ -56,10 +58,27 @@ pub struct CaptureZoneState {
     pub owner: Option<Faction>,
 }
 
+impl CaptureZoneState {
+    pub(crate) fn contains(&self, position: Vec3) -> bool {
+        horiz_dist(position, self.position) <= self.radius
+    }
+
+    pub(crate) fn capture_ceiling(&self) -> f32 {
+        self.position.y + 8.
+    }
+
+    pub(crate) fn within_capture_height(&self, position: Vec3) -> bool {
+        // Allow the mill balcony and short hops. A high flyover cannot take a ground objective.
+        position.y <= self.capture_ceiling()
+    }
+}
+
 /// Lightweight single-capsule Infantry bot fighting alongside Pilots and hero Frames.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InfantryBotSnapshot {
     pub id: u32,
+    /// World point to face while shouldering a rifle. This is a pose cue only.
+    pub rifle_sight: Option<Vec3>,
     pub faction: Faction,
     pub position: Vec3,
     pub yaw: f32,
@@ -73,10 +92,36 @@ pub struct InfantryBotSnapshot {
 pub(crate) struct InfantryRuntime {
     pub snap: InfantryBotSnapshot,
     pub home: Vec3,
+    pub formation_slot: Option<usize>,
     pub fire_cooldown: f32,
     pub path: Vec<Vec3>,
     pub path_timer: f32,
     pub scatter: Option<Scatter>,
+    pub rejoin_distance: f32,
+    pub velocity: Vec3,
+    pub holding_aim: bool,
+    pub rifle_contact: Option<RifleContact>,
+    pub watch: Option<Vec3>,
+    pub blocked_volleys: u8,
+    pub firing_post: Option<FiringPost>,
+    pub flank: Option<crate::sim::Flank>,
+    pub detour: Option<crate::sim::Detour>,
+}
+
+// Keep the last clear shot on its shooter. A respawn starts with no report.
+#[derive(Clone, Copy)]
+pub(crate) struct RifleContact {
+    pub tick: u64,
+    pub muzzle: Vec3,
+    pub victim: Vec3,
+    pub objective: CapturePointId,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct FiringPost {
+    pub position: Vec3,
+    pub target: usize,
+    pub until: u64,
 }
 
 pub(crate) struct Scatter {
@@ -86,9 +131,20 @@ pub(crate) struct Scatter {
 }
 
 impl InfantryRuntime {
+    pub(crate) fn squad_id(&self) -> Option<usize> {
+        self.formation_slot.map(|slot| slot / 5)
+    }
+
     pub fn reset_route(&mut self) {
         self.path.clear();
         self.path_timer = 0.0;
+        self.rejoin_distance = 0.;
+        self.velocity = Vec3::ZERO;
+        self.holding_aim = false;
+        self.snap.rifle_sight = None;
+        self.watch = None;
+        self.blocked_volleys = 0;
+        self.firing_post = None;
     }
 }
 
@@ -102,6 +158,11 @@ pub struct BotFrameState {
     pub fire_cooldown: f32,
     pub path: Vec<Vec3>,
     pub path_timer: f32,
+    pub(crate) evasion: crate::sim::Evasion,
+    pub(crate) overwatch: Option<crate::sim::Overwatch>,
+    pub(crate) escort: crate::sim::Escort,
+    pub(crate) reassigned: Option<u64>,
+    pub(crate) coordination: crate::sim::Formation,
 }
 
 /// Tracer emitted by a lightweight Infantry bot shot.
@@ -194,11 +255,19 @@ pub(crate) struct SectorDirector {
     pub pilot_respawn_timer: f32,
     pub selected_respawn: RespawnSectorChoice,
     pub ordered_objective: CapturePointId,
+    /// The default B selection does not commit the Pilot's opening patrols.
+    pub squad_ordered: bool,
+    pub mill_stalled: bool,
+    // Which factions have actual capture weight on A, B and C this tick.
+    presence: [(bool, bool); 3],
+
     pub combat_intensity: f32,
     pub home_spawn: Vec3,
     pub ai_tick_counter: u64,
     pub extra_pilots: Vec<(Vec3, Faction)>,
     pub multiplayer_managed: bool,
+    /// A solo mission can take over enemy deployment at objective transitions.
+    pub scripted_objective: Option<CapturePointId>,
     pub frame_owner_factions: HashMap<u32, Faction>,
 }
 
@@ -217,17 +286,31 @@ impl SectorDirector {
             })
             .collect();
 
+        // Concord's numbered pads are four rows of five per faction. Keep
+        // detached soldiers on their original orders if no squad is present.
+        let has_squad = |faction| {
+            scene
+                .unit_spawners
+                .iter()
+                .filter(|sp| sp.faction == faction && sp.unit == SpawnerUnitKind::Infantry)
+                .nth(4)
+                .is_some()
+        };
+        let crown = has_squad(Faction::OrbitalCrown);
+        let militia = has_squad(Faction::ContinentalMilitia);
         let mut infantry = Vec::new();
         let mut next_inf_id = 1u32;
         for sp in &scene.unit_spawners {
             if matches!(sp.unit, SpawnerUnitKind::Infantry) {
-                let objective = CapturePointId::ALL[(next_inf_id as usize) % CapturePointId::ALL.len()];
+                let objective =
+                    CapturePointId::ALL[(next_inf_id as usize) % CapturePointId::ALL.len()];
                 infantry.push(InfantryRuntime {
                     snap: InfantryBotSnapshot {
                         id: next_inf_id,
                         faction: sp.faction,
                         position: sp.position,
                         yaw: sp.yaw,
+                        rifle_sight: None,
                         health: INFANTRY_MAX_HEALTH,
                         max_health: INFANTRY_MAX_HEALTH,
                         alive: true,
@@ -235,10 +318,28 @@ impl SectorDirector {
                         respawn_timer: 0.0,
                     },
                     home: sp.position,
+                    formation_slot: match sp.faction {
+                        Faction::OrbitalCrown if crown => sp.name.strip_prefix("Spawner_CrownInf_"),
+                        Faction::ContinentalMilitia if militia => {
+                            sp.name.strip_prefix("Spawner_MilitiaInf_")
+                        }
+                        _ => None,
+                    }
+                    .and_then(|number| number.parse().ok())
+                    .filter(|&slot| slot < 20),
                     fire_cooldown: 0.4 + (next_inf_id % 7) as f32 * 0.12,
                     path: Vec::new(),
                     path_timer: 0.0,
                     scatter: None,
+                    rejoin_distance: 0.,
+                    velocity: Vec3::ZERO,
+                    holding_aim: false,
+                    rifle_contact: None,
+                    watch: None,
+                    blocked_volleys: 0,
+                    firing_post: None,
+                    flank: None,
+                    detour: None,
                 });
                 next_inf_id += 1;
             }
@@ -257,11 +358,16 @@ impl SectorDirector {
             pilot_respawn_timer: 0.0,
             selected_respawn: RespawnSectorChoice::HomeBase,
             ordered_objective: CapturePointId::B,
+            squad_ordered: false,
+            mill_stalled: false,
+            presence: [(false, false); 3],
+
             combat_intensity: 0.25,
             home_spawn: scene.pilot_spawn,
             ai_tick_counter: 0,
             extra_pilots: Vec::new(),
             multiplayer_managed: false,
+            scripted_objective: None,
             frame_owner_factions: HashMap::new(),
         }
     }
@@ -295,6 +401,10 @@ impl SectorDirector {
         bot.snap.health = (bot.snap.health - damage.max(0.0)).max(0.0);
         if bot.snap.health <= 0.0 {
             bot.snap.alive = false;
+            bot.snap.rifle_sight = None;
+            bot.flank = None;
+            bot.detour = None;
+            bot.rifle_contact = None;
             bot.snap.respawn_timer = INFANTRY_RESPAWN_SEC;
             let faction = bot.snap.faction;
             self.deduct_tickets(faction, INFANTRY_TICKET_COST);
@@ -338,6 +448,14 @@ impl SectorDirector {
         }
     }
 
+    pub(super) fn enemy_present(&self, id: CapturePointId, faction: Faction) -> bool {
+        let (militia, crown) = self.presence[id as usize];
+        match faction {
+            Faction::ContinentalMilitia => crown,
+            Faction::OrbitalCrown => militia,
+        }
+    }
+
     pub fn step_zones_and_tickets(
         &mut self,
         pilot_pos: Vec3,
@@ -357,14 +475,17 @@ impl SectorDirector {
             let mut crown_weight = 0.0_f32;
 
             let mut add_weight = |faction: Faction, pos: Vec3, weight: f32| {
-                if horiz_dist(pos, zone.position) <= zone.radius {
+                if zone.contains(pos) {
                     match faction {
                         Faction::ContinentalMilitia => militia_weight += weight,
                         Faction::OrbitalCrown => crown_weight += weight,
                     }
                 }
             };
-            if !self.multiplayer_managed && !self.pilot_downed {
+            if !self.multiplayer_managed
+                && !self.pilot_downed
+                && zone.within_capture_height(pilot_pos)
+            {
                 add_weight(self.config.pilot_faction, pilot_pos, 1.5);
             }
             for &(p_pos, p_faction) in &self.extra_pilots {
@@ -376,9 +497,12 @@ impl SectorDirector {
                 }
             }
             for &(faction, pos) in frame_positions {
-                add_weight(faction, pos, 2.0);
+                if self.multiplayer_managed || zone.within_capture_height(pos) {
+                    add_weight(faction, pos, 2.0);
+                }
             }
 
+            self.presence[zone.id as usize] = (militia_weight > 0., crown_weight > 0.);
             if militia_weight > 0.0 && crown_weight > 0.0 {
                 contested_count += 1;
             }
@@ -447,81 +571,59 @@ impl SectorDirector {
         &mut self,
         dt: f32,
         mut advance: impl FnMut(&mut InfantryRuntime, &CaptureZoneState),
+        clear: impl Fn(Vec3, Vec3) -> bool,
     ) -> Vec<InfantryTracer> {
         self.ai_tick_counter += 1;
-        let mut tracers = Vec::new();
-        let count = self.infantry.len();
-
-        let alive_snap: Vec<(u32, Faction, Vec3)> = self
-            .infantry
-            .iter()
-            .filter(|i| i.snap.alive)
-            .map(|i| (i.snap.id, i.snap.faction, i.snap.position))
-            .collect();
-
-        let mut pending_damage: Vec<(usize, f32)> = Vec::new();
-
-        for idx in 0..count {
-            if !self.infantry[idx].snap.alive {
-                self.infantry[idx].snap.respawn_timer =
-                    (self.infantry[idx].snap.respawn_timer - dt).max(0.0);
-                if self.infantry[idx].snap.respawn_timer == 0.0
-                    && self.outcome == MatchOutcome::InProgress
-                {
-                    self.infantry[idx].snap.alive = true;
-                    self.infantry[idx].snap.health = INFANTRY_MAX_HEALTH;
-                    self.infantry[idx].snap.position = self.infantry[idx].home;
-                    self.infantry[idx].scatter = None;
-                    self.infantry[idx].reset_route();
+        let active = self.outcome == MatchOutcome::InProgress;
+        let mut ready = Vec::new();
+        for idx in 0..self.infantry.len() {
+            if let Some(post) = self.infantry[idx].firing_post
+                && (self.multiplayer_managed
+                    || self.scripted_objective.is_some()
+                    || self.ai_tick_counter >= post.until
+                    || !self.infantry[idx].snap.alive
+                    || self.infantry[idx].scatter.is_some()
+                    || self.infantry.get(post.target).is_none_or(|b| !b.snap.alive))
+            {
+                self.infantry[idx].reset_route();
+            }
+            let bot = &mut self.infantry[idx];
+            if !bot.snap.alive {
+                bot.snap.respawn_timer = (bot.snap.respawn_timer - dt).max(0.0);
+                if bot.snap.respawn_timer == 0.0 && active {
+                    let Some(position) = self.infantry_respawn(idx, dt) else {
+                        continue;
+                    };
+                    let bot = &mut self.infantry[idx];
+                    bot.snap.alive = true;
+                    bot.snap.health = INFANTRY_MAX_HEALTH;
+                    bot.snap.position = position;
+                    bot.scatter = None;
+                    bot.reset_route();
                 }
                 continue;
             }
 
-            let bot = &mut self.infantry[idx];
-            if self.outcome == MatchOutcome::InProgress
-                && let Some(zone) = self.zones.iter().find(|zone| zone.id == bot.snap.objective)
-            {
+            if !active {
+                continue;
+            }
+            if let Some(zone) = self.zones.iter().find(|zone| zone.id == bot.snap.objective) {
                 advance(bot, zone);
             }
 
             if !self.multiplayer_managed {
-                self.infantry[idx].fire_cooldown = (self.infantry[idx].fire_cooldown - dt).max(0.0);
-                if self.infantry[idx].fire_cooldown <= 0.0
+                bot.fire_cooldown = (bot.fire_cooldown - dt).max(0.0);
+                if bot.fire_cooldown == 0.0
+                    && bot.scatter.is_none()
                     && (self.ai_tick_counter + idx as u64).is_multiple_of(3)
-                    && self.outcome == MatchOutcome::InProgress
                 {
-                    let my_pos = self.infantry[idx].snap.position;
-                    let my_faction = self.infantry[idx].snap.faction;
-                    if let Some(&(target_id, _, target_pos)) = alive_snap
-                        .iter()
-                        .filter(|(_, f, p)| {
-                            *f != my_faction && horiz_dist(my_pos, *p) <= INFANTRY_FIRE_RANGE
-                        })
-                        .min_by(|a, b| {
-                            (a.2 - my_pos)
-                                .length_squared()
-                                .total_cmp(&(b.2 - my_pos).length_squared())
-                        })
-                    {
-                        self.infantry[idx].fire_cooldown = 0.85;
-                        if let Some(t_idx) = self.infantry.iter().position(|i| i.snap.id == target_id)
-                        {
-                            pending_damage.push((t_idx, 9.0));
-                        }
-                        tracers.push(InfantryTracer {
-                            start: my_pos + Vec3::Y * 1.25,
-                            end: target_pos + Vec3::Y * 1.15,
-                            faction: my_faction,
-                        });
-                    }
+                    ready.push(idx);
                 }
             }
         }
 
-        for (t_idx, dmg) in pending_damage {
-            self.damage_infantry(t_idx, dmg);
-        }
-        tracers
+        // Resolve the volley after everyone moves, including potential blockers.
+        fire::volley(self, ready, clear)
     }
 }
 

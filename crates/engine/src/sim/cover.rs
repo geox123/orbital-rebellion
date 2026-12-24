@@ -339,27 +339,16 @@ impl HeadlessSimulation {
 
     pub(super) fn frame_shot_breaks_cover(
         &mut self,
-        muzzle: Vec3,
+        handle: ColliderHandle,
+        impact: Vec3,
         direction: Vec3,
-        distance: f32,
         weapon: FrameWeaponKind,
     ) -> bool {
         if !self.cover_enabled() {
             return false;
         }
-        // Resolve only the first solid on the shot's actual trajectory.
-        let dispatcher = DefaultQueryDispatcher;
-        let ray = Ray::new(
-            Vector::new(muzzle.x, muzzle.y, muzzle.z),
-            Vector::new(direction.x, direction.y, direction.z),
-        );
-        let contact = self
-            .query_pipeline(&dispatcher)
-            .cast_ray(&ray, distance + 0.001, true);
+        // Use the first solid already selected by the firing ray.
         let previous = self.cover.rail_hits.take();
-        let Some((handle, time)) = contact else {
-            return false;
-        };
         if !self
             .cover
             .can_break(handle, weapon == FrameWeaponKind::FoundryBreachCannon)
@@ -382,6 +371,6 @@ impl HeadlessSimulation {
                 return true;
             }
         }
-        self.break_cover(handle, muzzle + direction * time, direction, false)
+        self.break_cover(handle, impact, direction, false)
     }
 }

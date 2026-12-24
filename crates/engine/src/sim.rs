@@ -9,8 +9,8 @@ use rapier3d::prelude::*;
 use crate::EngineError;
 use crate::combat::{
     CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
-    TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
-    ray_aabb_toi,
+    ShotContact, TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec,
+    WeaponState, ray_aabb_toi,
 };
 use crate::frame::{
     CameraMode, ChassisPowerState, Faction, FrameCameraSnapshot, FrameEvent, FrameModelKind,
@@ -42,10 +42,18 @@ use crate::traversal::{
 use crate::variants::FrameVariantCatalog;
 use crate::{ColliderSpec, GrappleAnchor, PilotTuning, SectorScene};
 
+mod companion;
+mod drive;
+pub(crate) use companion::KnoxContact;
 mod cover;
 mod infantry;
+pub(crate) use infantry::{Detour, Escort, Flank};
 mod melee;
+mod orders;
+pub use orders::{SquadAction, SquadReport};
 mod routing;
+mod tactics;
+pub(crate) use tactics::{Evasion, Formation, Overwatch};
 
 pub use cover::BrokenCover;
 pub use melee::{MeleeHit, MeleeKind, MeleePose};
@@ -64,6 +72,8 @@ pub struct PilotInput {
     pub move_forward: f32,
     pub move_right: f32,
     pub sprint: bool,
+    /// Latches a fresh Frame dash press between fixed ticks, even if Shift is released.
+    pub dash_pressed: bool,
     pub jump: bool,
     pub crouch: bool,
     pub grapple: bool,
@@ -402,6 +412,10 @@ impl HeadlessSimulation {
             critical_eject_warning: false,
             dash_cooldown: 0.0,
             dash_remaining: 0.0,
+            ground_boost: false,
+            boost_held: false,
+            air_dash: crate::frame::AirDash::Ready,
+            lift_hold: 0.,
             hop_cooldown: 0.0,
             occupied_by_pilot: false,
             mobility: crate::frame::MobilityMultipliers::default(),
@@ -713,6 +727,11 @@ impl HeadlessSimulation {
                     kind,
                     objective,
                     fire_cooldown: 0.5,
+                    evasion: Evasion::default(),
+                    overwatch: None,
+                    escort: Escort::default(),
+                    reassigned: None,
+                    coordination: Formation::default(),
                     path: Vec::new(),
                     path_timer: 0.0,
                 });
@@ -775,6 +794,11 @@ impl HeadlessSimulation {
 
     pub fn frame_owner_faction(&self, frame_id: u32) -> Option<Faction> {
         let director = self.skirmish.as_ref()?;
+        // A captured Chassis follows its current Pilot or Knox, even while
+        // the original spawner still reserves its place in the formation.
+        if !director.multiplayer_managed && self.knox_controls_frame(frame_id) {
+            return Some(director.config.pilot_faction);
+        }
         director
             .frame_owner_factions
             .get(&frame_id)
@@ -862,7 +886,8 @@ impl HeadlessSimulation {
             .iter()
             .filter_map(|bf| {
                 let fi = self.frames.iter().position(|f| f.id == bf.frame_id)?;
-                (!self.frame_combats[fi].downed && !self.frames[fi].occupied_by_pilot).then_some((
+                (!self.frame_combats[fi].downed && !self.frames[fi].occupied_by_pilot
+                    && (director.multiplayer_managed || !self.knox_controls_frame(bf.frame_id))).then_some((
                     bf.frame_id,
                     bf.faction,
                     bf.kind,
@@ -915,7 +940,9 @@ impl HeadlessSimulation {
         self.events.push(CombatEvent::WeaponFired {
             weapon,
             origin,
+            muzzle: origin,
             end,
+            contact: None,
             hit_target,
         });
     }
@@ -1004,21 +1031,7 @@ impl HeadlessSimulation {
             }
             TacticalCommand::OrderSquadObjective(zone) => {
                 if let Some(director) = &mut self.skirmish {
-                    let ally = director.config.pilot_faction;
-                    director.ordered_objective = zone;
-                    for inf in &mut director.infantry {
-                        if inf.snap.faction == ally {
-                            inf.snap.objective = zone;
-                            inf.reset_route();
-                        }
-                    }
-                    for bf in &mut director.bot_frames {
-                        if bf.faction == ally {
-                            bf.objective = zone;
-                            bf.path.clear();
-                            bf.path_timer = 0.0;
-                        }
-                    }
+                    director.order_squad(zone);
                     self.skirmish_events
                         .push(SkirmishEvent::SquadObjectiveOrdered { zone });
                 }
@@ -1066,77 +1079,98 @@ impl HeadlessSimulation {
             }
         }
 
-        // Move hero Frames toward reachable ground at their assigned objective.
-        struct FrameFireJob {
-            dst_frame_id: u32,
-            start: Vec3,
-            end: Vec3,
-            weapon: FrameWeaponKind,
-            damage: f32,
-        }
-        let mut frame_positions: Vec<(Faction, Vec3)> = Vec::new();
-        let mut frame_fire_jobs: Vec<FrameFireJob> = Vec::new();
-        let bot_snapshot: Vec<(usize, u32, Faction, Vec3)> = director
-            .bot_frames
-            .iter()
-            .enumerate()
-            .filter_map(|(i, bf)| {
-                let fi = self.frames.iter().position(|f| f.id == bf.frame_id)?;
-                (!self.frame_combats[fi].downed).then_some((i, bf.frame_id, bf.faction, self.frames[fi].position))
-            })
-            .collect();
-
+        director.plan_assault(self, pilot_pos);
+        director.advance_flank();
+        director.advance_patrol();
+        self.plan_formations(&mut director);
+        let mut frame_positions = Vec::new();
+        let free_battle = !director.multiplayer_managed && director.scripted_objective.is_none();
         if director.outcome == MatchOutcome::InProgress {
             for idx in 0..director.bot_frames.len() {
                 let bf_id = director.bot_frames[idx].frame_id;
                 let bf_faction = director.bot_frames[idx].faction;
                 let bf_kind = director.bot_frames[idx].kind;
-                let goal_opt = director.zone_pos(director.bot_frames[idx].objective);
+                let goal_opt = director.frame_post(idx);
                 let Some(f_idx) = self.frames.iter().position(|f| f.id == bf_id) else {
                     continue;
                 };
-                if self.frame_combats[f_idx].downed || self.frames[f_idx].occupied_by_pilot {
+                if self.frame_combats[f_idx].downed || self.frames[f_idx].occupied_by_pilot
+                    || (!director.multiplayer_managed
+                        && (self.knox_controls_frame(bf_id)
+                            || self.frames[f_idx].power == ChassisPowerState::Inert))
+                {
+                    self.cancel_bot_melee(bf_id);
+                    director.bot_frames[idx].escort = Escort::default();
+                    director.bot_frames[idx].evasion = Evasion::default();
+                    director.bot_frames[idx].overwatch = None;
                     continue;
                 }
+                if (!free_battle || self.stagger(bf_id) > 0.)
+                    && self.frames[f_idx].lift_hold > 0.
+                    && !director.bot_frames[idx].evasion.maneuvering()
+                {
+                    let frame = &mut self.frames[f_idx];
+                    frame.velocity.y = frame.velocity.y.min(0.);
+                    frame.reset_drive();
+                }
                 if self.stagger(bf_id) > 0.0 {
+                    self.cancel_bot_melee(bf_id);
+                    director.bot_frames[idx].escort = Escort::default();
+                    self.cancel_evasion(f_idx, &mut director.bot_frames[idx]);
+                    director.bot_frames[idx].overwatch = None;
                     // Keep gravity and capture presence, but interrupt pathing and fire.
+                    if free_battle {
+                        self.frames[f_idx].reset_drive();
+                        self.set_frame_shield_raised(bf_id, false);
+                    }
                     self.advance_autonomous_frame(f_idx, Vec3::ZERO, dt);
                     frame_positions.push((bf_faction, self.frames[f_idx].position));
                     continue;
                 }
                 let bf = &mut director.bot_frames[idx];
                 bf.path_timer = (bf.path_timer - dt).max(0.0);
-                if let Some(goal) = goal_opt {
-                    let pos = self.frames[f_idx].position;
-                    if bf.path_timer <= 0.0 && (goal - pos).with_y(0.0).length() > 6.5 {
-                        bf.path_timer = BOT_FRAME_REPATH_SEC;
-                        bf.path = self.frame_path(pos, goal);
+                let pos = self.frames[f_idx].position;
+                if let Some((goal, standoff)) = goal_opt
+                    && bf.path_timer <= 0.0 && !bf.evasion.maneuvering()
+                    && (goal - pos).with_y(0.0).length() > standoff
+                {
+                    bf.path_timer = BOT_FRAME_REPATH_SEC;
+                    bf.path = self.frame_path(pos, goal);
+                }
+                let escort = if free_battle && !bf.evasion.maneuvering()
+                    && !bf.coordination.busy() && self.bot_melee_pose(bf_id).is_none()
+                {
+                    self.escort_guard(&director, idx, dt)
+                } else {
+                    None
+                };
+                if !free_battle || director.recall_overwatch(idx) {
+                    director.bot_frames[idx].overwatch = None;
+                }
+                let bf = &mut director.bot_frames[idx];
+                bf.escort = escort.unwrap_or_default();
+                if free_battle {
+                    if bf.escort.active() || bf.coordination.withdrawing() {
+                        self.set_frame_shield_raised(bf_id, true);
+                    } else {
+                        self.update_bot_guard(f_idx, bf.fire_cooldown);
                     }
-                    let speed = self.frame_variants.spec(bf_kind).walk_speed * 0.65;
-                    let motion = routing::follow(&mut bf.path, pos, goal, 6.5, speed, dt);
-                    self.advance_autonomous_frame(f_idx, motion, dt);
+                } else {
+                    self.cancel_bot_melee(bf_id);
+                    self.cancel_evasion(f_idx, bf);
+                }
+                if let Some((goal, standoff)) = goal_opt {
+                    if free_battle {
+                        self.advance_tactical_frame(f_idx, bf, goal, standoff, dt);
+                    } else {
+                        let speed = self.frame_variants.spec(bf_kind).walk_speed * 0.65;
+                        let motion = routing::follow(&mut bf.path, pos, goal, standoff, speed, dt);
+                        self.advance_autonomous_frame(f_idx, motion, dt);
+                    }
                 }
                 let my_pos = self.frames[f_idx].position;
                 frame_positions.push((bf_faction, my_pos));
-
                 bf.fire_cooldown = (bf.fire_cooldown - dt).max(0.0);
-                if !director.multiplayer_managed
-                    && bf.fire_cooldown <= 0.0
-                    && let Some(wpn) = self.frame_combats[f_idx].primary_weapon
-                    && let Some(&(_, enemy_id, _, enemy_pos)) = bot_snapshot
-                        .iter()
-                        .find(|&&(_, _, f, p)| f != bf_faction && (p - my_pos).length() <= 45.0)
-                {
-                    bf.fire_cooldown = BOT_FRAME_FIRE_INTERVAL_SEC;
-                    let dmg = self.frame_tuning.weapon_spec(wpn).damage * 0.25;
-                    frame_fire_jobs.push(FrameFireJob {
-                        dst_frame_id: enemy_id,
-                        start: my_pos + Vec3::Y * 4.6,
-                        end: enemy_pos + Vec3::Y * 4.2,
-                        weapon: wpn,
-                        damage: dmg,
-                    });
-                }
             }
         }
 
@@ -1149,24 +1183,49 @@ impl HeadlessSimulation {
 
         let dispatcher = DefaultQueryDispatcher;
         let queries = self.environment_query_pipeline(&dispatcher);
-        let inf_tracers = director.step_infantry(dt, |bot, zone| {
-            self.advance_infantry(&queries, bot, zone, dt);
-        });
+        let formations = !director.multiplayer_managed;
+        let on_foot = !director.pilot_downed && self.active_frame().is_none();
+        let escort = self.escort_plan(&director);
+        let mut traffic = infantry::Traffic::snapshot(self, &director);
+        let tick = director.ai_tick_counter;
+        let pilot_team = director.config.pilot_faction;
+        let inf_tracers = director.step_infantry(
+            dt,
+            |bot, zone| {
+                let start = bot.snap.position;
+                if !free_battle {
+                    bot.rejoin_distance = 0.;
+                }
+                if !escort.advance(&queries, bot, zone, dt) {
+                    self.advance_infantry(&queries, bot, zone, dt, formations, &mut traffic);
+                }
+                bot.velocity = if dt > 0. && free_battle {
+                    (bot.snap.position - start).with_y(0.) / dt
+                } else {
+                    Vec3::ZERO
+                };
+                if free_battle {
+                    infantry::face_approach(bot, zone, dt, tick, |guard, a, b| {
+                        let pilot = (on_foot && guard.snap.faction == pilot_team).then_some(pilot_pos);
+                        traffic.clear_lane(guard, a, b) && !self.legs_block_shot(a, b)
+                            && self.clear_infantry_shot(a, b, pilot)
+                    });
+                }
+            },
+            |start, end| {
+                (!free_battle || !self.legs_block_shot(start, end))
+                    && self.clear_infantry_shot(start, end, on_foot.then_some(pilot_pos))
+            },
+        );
         director.step_zones_and_tickets(pilot_pos, &frame_positions, dt, &mut self.skirmish_events);
 
+        // Restore the director before tracing Frame shots so Infantry can block
+        // them and a downed Chassis is charged to its controlling faction.
         self.skirmish = Some(director);
-
-        for job in frame_fire_jobs {
-            self.damage_frame_limb(job.dst_frame_id, LimbSocket::Core, job.damage);
-            self.tracers.push(TracerSnapshot {
-                start: job.start,
-                end: job.end,
-                age: 0.0,
-                lifetime: TRACER_LIFETIME_SEC,
-                hit_target: true,
-                weapon: frame_weapon_tracer(job.weapon),
-            });
+        if free_battle {
+            self.resolve_bot_melee();
         }
+        self.fire_bot_frames();
         for tracer in inf_tracers {
             let weapon = match tracer.faction {
                 Faction::ContinentalMilitia => WeaponKind::M76MinutemanRifle,
@@ -1408,7 +1467,7 @@ impl HeadlessSimulation {
         frame.position = pos;
         frame.velocity = Vec3::ZERO;
         frame.yaw = yaw;
-        frame.dash_remaining = 0.0;
+        frame.reset_drive();
         self.frame_combats[frame_idx].position = pos;
         self.frame_combats[frame_idx].yaw = yaw;
         let (forward, _) = yaw_basis(yaw);
@@ -1465,10 +1524,7 @@ impl HeadlessSimulation {
         }
 
         // Raised off-hand shield mitigates frontal damage according to the shield limb's variant.
-        let mitigated_by_shield = frontal
-            && self.frame_combats[frame_idx].shield_raised
-            && self.frame_combats[frame_idx].has_offhand_shield
-            && !self.frame_combats[frame_idx].limb(LimbSocket::LeftArm).severed;
+        let mitigated_by_shield = frontal && raised_shield(&self.frame_combats[frame_idx]);
         let mut effective_damage = if mitigated_by_shield {
             raw_damage * shield_mult
         } else {
@@ -1658,6 +1714,7 @@ impl HeadlessSimulation {
             ChassisPowerState::Inert => None,
         };
         self.frame_combats[frame_idx].downed = true;
+        self.frames[frame_idx].reset_drive();
         self.frame_combats[frame_idx].shield_raised = false;
         self.frames[frame_idx].occupied_by_pilot = false;
         self.frame_combat_events
@@ -1665,22 +1722,10 @@ impl HeadlessSimulation {
 
         // Deduct tickets when a controlled/powered Frame (player-owned, AI bot, or Knox-controlled) is downed.
         let knox_controls = self.knox_controls_frame(frame_id);
-        if let Some(director) = &mut self.skirmish {
-            let controlling_faction = director
-                .frame_owner_factions
-                .get(&frame_id)
-                .copied()
-                .or_else(|| {
-                    director
-                        .bot_frames
-                        .iter()
-                        .find(|bf| bf.frame_id == frame_id)
-                        .map(|bf| bf.faction)
-                })
-                .or_else(|| knox_controls.then_some(director.config.pilot_faction));
-            if let Some(faction) = controlling_faction {
-                director.deduct_tickets(faction, FRAME_TICKET_COST);
-            }
+        if let Some(faction) = self.frame_owner_faction(frame_id)
+            && let Some(director) = &mut self.skirmish
+        {
+            director.deduct_tickets(faction, FRAME_TICKET_COST);
         }
 
         // Auto-eject Pilot if still seated inside the downed Chassis.
@@ -1716,24 +1761,28 @@ impl HeadlessSimulation {
                 frame_id,
                 launch_velocity,
             });
-        } else if !is_irreplaceable_loss
+        }
+        if !is_irreplaceable_loss
             && !self.finale_sacrifice_protected
-            && !was_occupied
+            && (!was_occupied || knox_controls)
             && let Some(core) = docked_core
         {
-            // Unmanned Chassis destruction wirelessly auto-recalls the Lantern Core intact to the Pilot.
             self.frames[frame_idx].power = ChassisPowerState::Inert;
-            pilot.carried_core = Some(core);
-            *self
-                .ecs
-                .get::<&mut PilotComponent>(self.pilot_entity)
-                .expect("pilot entity exists") = pilot;
-            self.knox.transition_to_carried(core);
-            self.knox_events.push(KnoxEvent::CoreAutoRecalled {
-                core,
-                destroyed_frame_id: frame_id,
-            });
-            self.emit_knox_bark(KnoxBarkTrigger::ChassisDestroyedRecall);
+            // Both seated and autonomous losses return Knox. An unrelated
+            // powered Chassis must never deposit its Core in this harness.
+            if knox_controls {
+                pilot.carried_core = Some(core);
+                *self
+                    .ecs
+                    .get::<&mut PilotComponent>(self.pilot_entity)
+                    .expect("pilot entity exists") = pilot;
+                self.knox.transition_to_carried(core);
+                self.knox_events.push(KnoxEvent::CoreAutoRecalled {
+                    core,
+                    destroyed_frame_id: frame_id,
+                });
+                self.emit_knox_bark(KnoxBarkTrigger::ChassisDestroyedRecall);
+            }
         }
 
         // Shed any surviving arms as salvageable debris carrying their remaining armor and mounted gear.
@@ -2265,7 +2314,7 @@ impl HeadlessSimulation {
         }
 
         if let Some(frame_id) = pilot.active_frame_id {
-            self.step_active_frame(&mut pilot, frame_id, input, wish, has_move, forward, dt);
+            self.step_active_frame(&mut pilot, frame_id, input, wish, forward, dt);
             if !self.cover.broken.is_empty() {
                 self.step_unoccupied_frames(dt);
             }
@@ -2275,11 +2324,12 @@ impl HeadlessSimulation {
                 .find(|f| f.id == frame_id)
                 .map(|f| f.position)
                 .unwrap_or(pilot.feet_pos);
-            self.step_skirmish(active_pos, dt);
+            // Publish the seat change before incoming fire can eject the Pilot.
             *self
                 .ecs
                 .get::<&mut PilotComponent>(self.pilot_entity)
                 .expect("pilot entity exists") = pilot;
+            self.step_skirmish(active_pos, dt);
             self.step_finale(dt);
             self.tick += 1;
             return;
@@ -2299,6 +2349,13 @@ impl HeadlessSimulation {
         self.step_unoccupied_frames(dt);
         self.step_knox_autonomous(pilot.feet_pos, pilot.grounded, dt);
         self.step_skirmish(pilot.feet_pos, dt);
+        // A squad volley can destroy Knox's Chassis while the Pilot is on foot.
+        // Carry that recall into this tick's movement and interaction update.
+        if let KnoxCoreState::CarriedByPilot { core } = self.knox.state()
+            && self.ecs.get::<&PilotComponent>(self.pilot_entity).expect("pilot entity exists").carried_core == Some(core)
+        {
+            pilot.carried_core = Some(core);
+        }
         self.step_finale(dt);
 
         // Handle Lantern Core extraction or Frame embark before weapon pickup if closer/no pickup.
@@ -2761,6 +2818,7 @@ impl HeadlessSimulation {
         let frame_id = frame.id;
         let frame_kind = frame.kind;
         frame.occupied_by_pilot = true;
+        frame.reset_drive();
         pilot.active_frame_id = Some(frame_id);
         pilot.yaw = frame.yaw;
         pilot.velocity = Vec3::ZERO;
@@ -2783,14 +2841,12 @@ impl HeadlessSimulation {
         true
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn step_active_frame(
         &mut self,
         pilot: &mut PilotComponent,
         frame_id: u32,
         input: PilotInput,
         wish: Vec3,
-        has_move: bool,
         forward: Vec3,
         dt: f32,
     ) {
@@ -2812,7 +2868,7 @@ impl HeadlessSimulation {
             frame.occupied_by_pilot = false;
             frame.velocity.x = 0.0;
             frame.velocity.z = 0.0;
-            frame.dash_remaining = 0.0;
+            frame.reset_drive();
             if let ChassisPowerState::Powered { core } = frame.power {
                 self.knox.transition_to_autonomous(core, frame_id, frame_pos);
             }
@@ -2834,8 +2890,7 @@ impl HeadlessSimulation {
         let ft = self.frame_tuning.clone();
         let mut frame = self.frames[frame_idx];
         let variant = self.frame_variants.spec(frame.kind).clone();
-        frame.dash_cooldown = (frame.dash_cooldown - dt).max(0.0);
-        frame.dash_remaining = (frame.dash_remaining - dt).max(0.0);
+        frame.update_lift(input, dt);
         frame.hop_cooldown = (frame.hop_cooldown - dt).max(0.0);
         frame.yaw = pilot.yaw;
 
@@ -2851,36 +2906,16 @@ impl HeadlessSimulation {
                     .push(FrameEvent::OverdriveCooled { frame_id }),
             }
         }
-        let walk_spd = variant.walk_speed * frame.mobility.walk * frame.overdrive.speed_mult();
-        let dash_spd = variant.dash_speed * frame.mobility.dash * frame.overdrive.speed_mult();
-        let dash_cd = variant.dash_cooldown
-            * frame.mobility.dash_cooldown
-            * frame.overdrive.dash_cooldown_mult();
-
-        if input.sprint && frame.dash_cooldown <= 0.0 && frame.dash_remaining <= 0.0 {
-            let dash_dir = if has_move { wish } else { forward };
-            frame.velocity.x = dash_dir.x * dash_spd;
-            frame.velocity.z = dash_dir.z * dash_spd;
-            frame.dash_remaining = variant.dash_duration;
-            frame.dash_cooldown = dash_cd;
-            self.frame_events
-                .push(FrameEvent::BoostDashed { frame_id });
-        } else if frame.dash_remaining > 0.0 {
-            let horiz = Vec3::new(frame.velocity.x, 0.0, frame.velocity.z);
-            let dir = if horiz.length_squared() > 1e-4 {
-                horiz.normalize()
-            } else {
-                forward
-            };
-            frame.velocity.x = dir.x * dash_spd;
-            frame.velocity.z = dir.z * dash_spd;
-        } else {
-            frame.velocity.x = wish.x * walk_spd;
-            frame.velocity.z = wish.z * walk_spd;
+        if frame.drive(&variant, input, wish, pilot.pitch, dt) {
+            self.frame_events.push(FrameEvent::BoostDashed { frame_id });
         }
 
         let mut hopped_this_tick = false;
-        if input.jump && frame.grounded && frame.hop_cooldown <= 0.0 {
+        if frame.air_dashing() {
+            self.limit_airspace(&mut frame, dt);
+        } else if frame.flying() {
+            self.fly_spectre(&mut frame, input, dt);
+        } else if input.jump && frame.grounded && frame.hop_cooldown <= 0.0 {
             frame.velocity.y = variant.hop_velocity;
             frame.hop_cooldown = ft.hop_cooldown;
             frame.grounded = false;
@@ -2944,7 +2979,12 @@ impl HeadlessSimulation {
         };
         let applied = Vec3::new(moved.translation.x, moved.translation.y, moved.translation.z);
         frame.position += applied;
+        let was_grounded = frame.grounded;
         frame.grounded = moved.grounded && !hopped_this_tick;
+        frame.resolve_air_dash(applied, dt, was_grounded);
+        if frame.grounded && frame.flying() && frame.velocity.y <= 0. {
+            frame.lift_hold = 0.;
+        }
         if (frame.grounded && frame.velocity.y < 0.0)
             || (frame.velocity.y > 0.0 && applied.y < desired.y * 0.25)
         {
@@ -2976,7 +3016,7 @@ impl HeadlessSimulation {
         pilot.velocity = frame.velocity;
         pilot.grounded = frame.grounded;
         pilot.roll = 0.0;
-        pilot.sprinting = frame.dash_remaining > 0.0;
+        pilot.sprinting = frame.boosting();
 
         // Healthy Frame arms pick up dropped handheld weapons directly without replacing the limb.
         if input.interact
@@ -3036,15 +3076,18 @@ impl HeadlessSimulation {
                     .compute_frame_camera(frame_id, pilot.yaw, pilot.pitch, pilot.camera_mode)
                     .map(|c| c.weapon_aim_dir)
                     .unwrap_or(self.frame_combats[frame_idx].right_arm_pose.aim_dir);
-                let (dist, hit) =
-                    self.raycast_combat_targets(muzzle, aim_dir, spec.max_range, Some(frame_id));
-                let hit_target = if hit.is_none() && dist < spec.max_range {
-                    self.frame_shot_breaks_cover(muzzle, aim_dir, dist, spec.kind)
+                let trace =
+                    self.trace_combat_targets(muzzle, aim_dir, spec.max_range, Some(frame_id));
+                let end = muzzle + aim_dir * trace.distance;
+                let contact = self.shot_contact(&trace);
+                let hit_target = if let Some((handle, _)) = trace.scenery
+                    && trace.distance < spec.max_range
+                {
+                    self.frame_shot_breaks_cover(handle, end, aim_dir, spec.kind)
                 } else {
                     self.cover.rail_hits = None;
-                    self.apply_combat_hit(hit, spec.damage)
+                    self.apply_ranged_hit(trace.target, spec.damage, muzzle, None)
                 };
-                let end = muzzle + aim_dir * dist;
                 let tracer_weapon = frame_weapon_tracer(spec.kind);
                 self.tracers.push(TracerSnapshot {
                     start: muzzle,
@@ -3057,7 +3100,9 @@ impl HeadlessSimulation {
                 self.events.push(CombatEvent::WeaponFired {
                     weapon: tracer_weapon,
                     origin: muzzle,
+                    muzzle,
                     end,
+                    contact,
                     hit_target,
                 });
             }
@@ -3163,23 +3208,19 @@ impl HeadlessSimulation {
         if pilot_grounded && pilot_pos.y >= KNOX_FLANK_MIN_Y {
             self.emit_knox_bark(KnoxBarkTrigger::PilotFlank);
         }
-        let target_dummy = self
-            .dummies
-            .iter()
-            .filter(|d| !d.destroyed)
-            .min_by(|a, b| {
-                (a.position - frame.position)
-                    .length_squared()
-                    .total_cmp(&(b.position - frame.position).length_squared())
-            })
-            .map(|d| (d.id, d.position + Vec3::Y * 1.0));
-        let target_pos = target_dummy.map(|(_, p)| p);
-        self.knox.set_target_pos(target_pos);
+        self.knox.contact = self.choose_knox_contact(frame, pilot_pos, posture);
+        let target_pos = self.knox.contact.map(|contact| contact.point);
 
         // Determine navigation goal and steer on the 7.0m Frame navmap.
-        let (raw_goal, standoff) =
-            self.knox
-                .navigation_goal(posture, frame.position, pilot_pos, target_pos);
+        let (raw_goal, standoff) = if posture == KnoxPosture::Suppress
+            && target_pos.is_none()
+            && let Some(d) = self.skirmish.as_ref().filter(|d|
+                !d.multiplayer_managed && d.outcome == MatchOutcome::InProgress && d.squad_ordered)
+        {
+            (d.zone_pos(d.ordered_objective), 8.)
+        } else {
+            self.knox.navigation_goal(posture, frame.position, pilot_pos, target_pos)
+        };
 
         // Raise off-hand shield in Guard when Chassis armor damage accumulates.
         self.frame_combats[frame_idx].shield_raised = posture == KnoxPosture::Guard
@@ -3189,11 +3230,25 @@ impl HeadlessSimulation {
 
         // Some Sector maps have disconnected walkable islands. Keep following
         // the detour until arrival so a partial baked path cannot undo it.
-        let move_speed = self.frame_variants.spec(frame.kind).walk_speed * 0.9;
+        let spec = self.frame_variants.spec(frame.kind);
+        let walk = spec.walk_speed * frame.mobility.walk * 0.9;
         let mut motion = Vec3::ZERO;
+        frame.ground_boost = false;
         if let Some(goal) = raw_goal
             && (goal - frame.position).with_y(0.0).length() > standoff
         {
+            let gap = (goal - frame.position).with_y(0.).length() - standoff;
+            let can_close = frame.grounded
+                && matches!(posture, KnoxPosture::Follow | KnoxPosture::Embark)
+                && self.stagger(frame_id) <= 0.
+                && self.skirmish.as_ref().is_some_and(|d|
+                    d.concord() && d.scripted_objective.is_none() && d.outcome == MatchOutcome::InProgress);
+            let move_speed = if can_close {
+                let boost = spec.dash_speed * frame.mobility.dash;
+                walk + (boost - walk) * ((gap - 4.) / 7.).clamp(0., 1.)
+            } else {
+                walk
+            };
             if self.nav_maps.is_some() && !self.autonomous_routes.contains_key(&frame_id) {
                 motion = self.knox.steer_toward(
                     frame.position,
@@ -3209,6 +3264,8 @@ impl HeadlessSimulation {
             self.autonomous_routes.remove(&frame_id);
         }
         self.sweep_frame(&mut frame, motion, dt);
+        frame.ground_boost = frame.grounded && motion.length() > walk + 0.1
+            && frame.velocity.with_y(0.).length() > walk + 0.1;
         if frame.velocity.with_y(0.0).length() < motion.length() * 0.25 {
             self.autonomous_routes.entry(frame_id).or_default();
         }
@@ -3225,12 +3282,12 @@ impl HeadlessSimulation {
 
         // Rotate Chassis yaw toward threat (when engaging) or travel direction.
         let look_target = match posture {
-            KnoxPosture::Suppress | KnoxPosture::Hold | KnoxPosture::Guard => target_dummy
-                .map(|(_, p)| p - frame.position)
+            KnoxPosture::Suppress | KnoxPosture::Hold | KnoxPosture::Guard => target_pos
+                .map(|p| p - frame.position)
                 .or_else(|| (wish_horiz.length_squared() > 0.01).then_some(wish_horiz)),
             KnoxPosture::Follow | KnoxPosture::Embark => (wish_horiz.length_squared() > 0.01)
                 .then_some(wish_horiz)
-                .or_else(|| target_dummy.map(|(_, p)| p - frame.position)),
+                .or_else(|| target_pos.map(|p| p - frame.position)),
         };
         if let Some(dir) = look_target {
             let horiz = Vec3::new(dir.x, 0.0, dir.z);
@@ -3249,44 +3306,9 @@ impl HeadlessSimulation {
         self.frame_combats[frame_idx].yaw = frame.yaw;
 
         let (forward, _) = yaw_basis(frame.yaw);
-        let aim_point = target_dummy
-            .map(|(_, p)| p)
-            .unwrap_or_else(|| frame.position + Vec3::Y * 5.0 + forward * 30.0);
+        let aim_point = target_pos.unwrap_or_else(|| frame.position + Vec3::Y * 5.0 + forward * 30.0);
         self.step_frame_ik(frame_idx, aim_point, dt);
-
-        // Engage visible living target dummies from intact primary weapon.
-        let can_fire = !matches!(posture, KnoxPosture::Embark)
-            && !self.frame_combats[frame_idx].limb(LimbSocket::RightArm).severed
-            && self.knox_fire_cooldown <= 0.0;
-        if can_fire
-            && let Some((_dummy_id, t_pos)) = target_dummy
-            && let Some(wpn) = self.frame_combats[frame_idx].primary_weapon
-        {
-            let muzzle = self.frame_combats[frame_idx].right_arm_pose.wrist;
-            let to_target = t_pos - muzzle;
-            let dist = to_target.length();
-            if dist > 1.0 && dist <= KNOX_FIRE_RANGE {
-                let aim_dir = to_target / dist;
-                let (hit_dist, hit) =
-                    self.raycast_combat_targets(muzzle, aim_dir, dist + 1.0, Some(frame_id));
-                if matches!(hit, Some(CombatHitTarget::Dummy(_))) {
-                    let spec = ft.weapon_spec(wpn);
-                    self.knox_fire_cooldown = spec.fire_interval.max(KNOX_MIN_FIRE_INTERVAL);
-                    let hit_target =
-                        self.apply_combat_hit(hit, spec.damage * KNOX_DAMAGE_MULTIPLIER);
-                    let end = muzzle + aim_dir * hit_dist;
-                    let tracer_weapon = frame_weapon_tracer(wpn);
-                    self.tracers.push(TracerSnapshot {
-                        start: muzzle,
-                        end,
-                        age: 0.0,
-                        lifetime: TRACER_LIFETIME_SEC,
-                        hit_target,
-                        weapon: tracer_weapon,
-                    });
-                }
-            }
-        }
+        self.fire_knox_weapon(frame_idx, pilot_pos);
     }
 
     fn step_frame_ik(&mut self, frame_idx: usize, aim_point: Vec3, dt: f32) {
@@ -3550,10 +3572,18 @@ impl HeadlessSimulation {
         max_range: f32,
         exclude_frame_id: Option<u32>,
     ) -> (f32, Option<CombatHitTarget>) {
-        let (world_or_dummy_dist, dummy_idx) =
-            self.raycast_world_and_dummies(origin, dir, max_range);
-        let mut best_dist = world_or_dummy_dist;
-        let mut best_hit = dummy_idx.map(CombatHitTarget::Dummy);
+        let trace = self.trace_combat_targets(origin, dir, max_range, exclude_frame_id);
+        (trace.distance, trace.target)
+    }
+
+    fn trace_combat_targets(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_range: f32,
+        exclude_frame_id: Option<u32>,
+    ) -> CombatTrace {
+        let mut trace = self.raycast_world_and_dummies(origin, dir, max_range);
 
         // Also test per-limb local OBBs on all non-downed Tactical Frames except the shooter.
         for combat in &self.frame_combats {
@@ -3568,10 +3598,15 @@ impl HeadlessSimulation {
                     continue;
                 }
                 let (center, half) = limb_local_bounds(combat.kind, socket);
-                if let Some(toi) = ray_aabb_toi(local_o, local_d, center - half, center + half, best_dist)
-                {
-                    best_dist = toi;
-                    best_hit = Some(CombatHitTarget::FrameLimb {
+                if let Some(toi) = ray_aabb_toi(
+                    local_o,
+                    local_d,
+                    center - half,
+                    center + half,
+                    trace.distance,
+                ) {
+                    trace.distance = toi;
+                    trace.target = Some(CombatHitTarget::FrameLimb {
                         frame_id: combat.frame_id,
                         socket,
                     });
@@ -3586,13 +3621,39 @@ impl HeadlessSimulation {
                 }
                 let min = inf.snap.position + Vec3::new(-0.42, 0.0, -0.42);
                 let max = inf.snap.position + Vec3::new(0.42, 1.80, 0.42);
-                if let Some(toi) = ray_aabb_toi(origin, dir, min, max, best_dist) {
-                    best_dist = toi;
-                    best_hit = Some(CombatHitTarget::Infantry(idx));
+                if let Some(toi) = ray_aabb_toi(origin, dir, min, max, trace.distance) {
+                    trace.distance = toi;
+                    trace.target = Some(CombatHitTarget::Infantry(idx));
                 }
             }
         }
-        (best_dist, best_hit)
+        if trace.target.is_some() {
+            trace.scenery = None;
+        }
+        trace
+    }
+
+    fn shot_contact(&self, trace: &CombatTrace) -> Option<ShotContact> {
+        match trace.target {
+            Some(CombatHitTarget::Dummy(_)) => Some(ShotContact::Dummy),
+            Some(CombatHitTarget::Infantry(_)) => Some(ShotContact::Infantry),
+            Some(CombatHitTarget::FrameLimb { frame_id, .. }) => {
+                let frame = self.frame_combats.iter().find(|c| c.frame_id == frame_id)?;
+                Some(if raised_shield(frame) {
+                    ShotContact::Shield
+                } else {
+                    ShotContact::Armor
+                })
+            }
+            None => {
+                let (handle, normal) = trace.scenery?;
+                let index = self.physics.colliders[handle].user_data;
+                Some(ShotContact::Scenery {
+                    collider: usize::try_from(index.checked_sub(1)?).ok()?,
+                    normal: normal.try_normalize()?,
+                })
+            }
+        }
     }
 
     fn apply_combat_hit(&mut self, hit: Option<CombatHitTarget>, damage: f32) -> bool {
@@ -3610,22 +3671,17 @@ impl HeadlessSimulation {
         }
     }
 
-    fn raycast_world_and_dummies(
-        &self,
-        origin: Vec3,
-        dir: Vec3,
-        max_range: f32,
-    ) -> (f32, Option<usize>) {
+    fn raycast_world_and_dummies(&self, origin: Vec3, dir: Vec3, max_range: f32) -> CombatTrace {
         let ray = Ray::new(
             Vector::new(origin.x, origin.y, origin.z),
             Vector::new(dir.x, dir.y, dir.z),
         );
         let dispatcher = DefaultQueryDispatcher;
         let queries = self.query_pipeline(&dispatcher);
-        let world_dist = queries
-            .cast_ray(&ray, max_range, true)
-            .map(|(_, toi)| toi)
-            .unwrap_or(max_range);
+        let world = queries.cast_ray_and_get_normal(&ray, max_range, true);
+        let world_dist = world
+            .as_ref()
+            .map_or(max_range, |(_, hit)| hit.time_of_impact);
 
         let mut closest_dummy: Option<(usize, f32)> = None;
         for (idx, dummy) in self.dummies.iter().enumerate() {
@@ -3648,9 +3704,13 @@ impl HeadlessSimulation {
                 closest_dummy = Some((idx, toi));
             }
         }
-        match closest_dummy {
-            Some((idx, toi)) => (toi, Some(idx)),
-            None => (world_dist, None),
+        CombatTrace {
+            distance: closest_dummy.map_or(world_dist, |(_, toi)| toi),
+            target: closest_dummy.map(|(idx, _)| CombatHitTarget::Dummy(idx)),
+            scenery: world.map(|(handle, hit)| {
+                let n = hit.normal;
+                (handle, Vec3::new(n.x, n.y, n.z))
+            }),
         }
     }
 
@@ -3775,10 +3835,11 @@ impl HeadlessSimulation {
             let up = right.cross(dir).normalize_or(Vec3::Y);
             let muzzle = eye + dir * 0.60 + right * 0.20 + up * -0.15;
 
-            let (dist, hit) = self.raycast_combat_targets(eye, dir, spec.max_range, None);
-            let hit_target = self.apply_combat_hit(hit, spec.damage);
+            let trace = self.trace_combat_targets(eye, dir, spec.max_range, None);
+            let contact = self.shot_contact(&trace);
+            let hit_target = self.apply_ranged_hit(trace.target, spec.damage, eye, None);
 
-            let end = eye + dir * dist;
+            let end = eye + dir * trace.distance;
             self.tracers.push(TracerSnapshot {
                 start: muzzle,
                 end,
@@ -3790,7 +3851,9 @@ impl HeadlessSimulation {
             self.events.push(CombatEvent::WeaponFired {
                 weapon: pilot.weapon.kind,
                 origin: eye,
+                muzzle,
                 end,
+                contact,
                 hit_target,
             });
         }
@@ -3810,13 +3873,13 @@ impl HeadlessSimulation {
         }
 
         let has_mill = scene.colliders.iter().any(|c| c.name == "FoundryNorthBay0");
-        for sc in &scene.colliders {
+        for (index, sc) in scene.colliders.iter().enumerate() {
             let env_groups = InteractionGroups::new(
                 GROUP_ENVIRONMENT,
                 Group::ALL,
                 InteractionTestMode::And,
             );
-            let collider = match &sc.spec {
+            let mut collider = match &sc.spec {
                 ColliderSpec::Cuboid {
                     center,
                     rotation,
@@ -3848,6 +3911,9 @@ impl HeadlessSimulation {
                     }
                 }
             };
+            // Preserve the authored index even when an invalid hull is skipped.
+            // Zero is reserved for colliders with no Sector surface.
+            collider.user_data = index as u128 + 1;
             let handle = self.physics.colliders.insert(collider);
             self.static_colliders.push(handle);
             self.cover.register(sc, handle, has_mill);
@@ -3899,6 +3965,16 @@ pub enum CombatHitTarget {
     Dummy(usize),
     FrameLimb { frame_id: u32, socket: LimbSocket },
     Infantry(usize),
+}
+
+struct CombatTrace {
+    distance: f32,
+    target: Option<CombatHitTarget>,
+    scenery: Option<(ColliderHandle, Vec3)>,
+}
+
+fn raised_shield(frame: &FrameCombatSnapshot) -> bool {
+    frame.shield_raised && frame.has_offhand_shield && !frame.limb(LimbSocket::LeftArm).severed
 }
 
 struct SeverSocketParams {

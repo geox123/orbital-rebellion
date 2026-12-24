@@ -13,14 +13,14 @@ fn vs_inject(in:VertexIn, @builtin(instance_index) axis:u32) -> SurfaceOut {
     out.clip_pos=vec4f(pixel*vec2f(1./128.,-1./64.)+vec2f(-1.,1.),0.5,1.);
     out.world_pos=p;
     out.world_normal=(object.model*posed(in,vec4f(in.normal,0.))).xyz;
-    out.base_color=in.color*object.tint;
+    out.base_color=vertex_tint(in)*object.tint;
     out.uv=in.uv;
     if in.material==10u {
         let q=in.position;
         out.uv=vec2f(q.x-0.57*q.z,q.y+0.48*q.z+0.17*q.x);
     }
     out.material=in.material;
-    out.optic=in.color.xy;
+    out.optic=vertex_tint(in).xy;
     return out;
 }
 

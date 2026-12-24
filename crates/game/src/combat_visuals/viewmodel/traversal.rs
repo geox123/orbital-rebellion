@@ -2,15 +2,14 @@
 //! winch and can leave the fore-end independently of the magazine animation.
 
 use super::{
-    BLUED, BRASS, BUFF, DynamicMeshes, INK, LEATHER, OnceLock, Part, Quat, STEEL, Vec3,
-    ViewmodelState, append_oriented_box, p, smooth,
+    BLUED, BRASS, BUFF, DynamicMeshes, GRAIN, INK, LEATHER, OnceLock, Part, Quat, STEEL, Vec3,
+    ViewmodelState, append_oriented_box, p, sleeve, smooth,
 };
 use orbital_rebellion_engine::{TraversalState, traversal::MantleMotion};
 
 // Glove landmarks in receiver-local millimetres.
 const WRIST: Vec3 = Vec3::new(-57., -101., -188.);
-const ELBOW: Vec3 = Vec3::new(-337., -323., 39.);
-const GUIDE: Vec3 = Vec3::new(-116., -73., -280.);
+const GUIDE: Vec3 = Vec3::new(-103., -69., -256.);
 
 pub(super) struct Support {
     pub receiver: Vec3,
@@ -104,7 +103,6 @@ impl Handling {
 
     pub(super) fn support(self, out: &mut DynamicMeshes, vm: &ViewmodelState<'_>, mount: Support) {
         static GLOVE: OnceLock<Part> = OnceLock::new();
-        static ARM: OnceLock<Part> = OnceLock::new();
         static TIPS: OnceLock<Part> = OnceLock::new();
         let Support {
             receiver,
@@ -120,26 +118,17 @@ impl Handling {
             + camera * Vec3::new(-0.10, -0.079, 0.01) * (4. * weight * (1. - weight));
         let palm = rotation.slerp(camera * self.palm, weight);
         let origin = wrist - palm * WRIST * scale;
-        let axis = (ELBOW - WRIST).normalize();
         let elbow = vm.camera.eye + camera * Vec3::new(-0.25, -0.33, -0.095);
-        let lower = (elbow - wrist).normalize_or(camera * Vec3::Z);
-        let sleeve = rotation.slerp(
-            Quat::from_rotation_arc(rotation * axis, lower) * rotation,
-            weight,
-        );
-        ARM.get_or_init(|| {
-            let mut arm = Part::default();
-            arm.sleeve(ELBOW - WRIST, Vec3::ZERO);
-            arm.finish(true)
-        })
-        .place(out, wrist, sleeve, scale);
+        sleeve(out, wrist, elbow, camera, scale);
         GLOVE.get_or_init(glove).place(out, origin, palm, scale);
 
         let tips = TIPS.get_or_init(|| {
             let mut part = Part::default();
-            for i in 0..4 {
-                let knuckle = p(0, 0, i * 22);
-                part.taper(knuckle, knuckle + p(12, 45, 0), 12., 10., LEATHER);
+            for (i, length) in [41, 46, 42, 32].into_iter().enumerate() {
+                let knuckle = p(0, 0, i as i32 * 22);
+                let middle = knuckle + p(13, length / 2, 0);
+                part.taper(knuckle, middle, 12., 11., LEATHER);
+                part.taper(middle, knuckle + p(11, length, 0), 11., 9., LEATHER);
             }
             part.finish(true)
         });
@@ -184,12 +173,17 @@ fn glove() -> Part {
     hand.taper(p(-65, -58, -192), p(-58, -12, -184), 22., 17., LEATHER);
     hand.rod(p(-58, -14, -184), p(-53, 3, -211), 16., LEATHER);
     hand.rod(p(-73, -72, -167), p(-68, -53, -195), 13., LEATHER);
-    hand.block(p(-103, -84, -201), p(23, 18, 47), BLUED);
-    hand.rod(p(-116, -73, -156), GUIDE, 17., STEEL);
-    for z in [-171, -217, -264] {
-        hand.rod(p(-116, -73, z), p(-116, -73, z - 10), 19., BRASS);
+    // Clamp the cable guide to the leather gauntlet on both sides
+    // of the wrist so the ferrules follow the hand through a reload.
+    hand.block(p(-89, -81, -201), p(19, 15, 42), BLUED);
+    hand.rod(GUIDE + p(0, 0, 103), GUIDE, 15., STEEL);
+    for z in [90, 37] {
+        let clamp = GUIDE + p(0, 0, z);
+        hand.rod(clamp, clamp + p(37, -10, 0), 14., GRAIN);
+        hand.rod(clamp, clamp + p(0, 0, -9), 18., BRASS);
     }
-    hand.rod(p(-116, -73, -277), GUIDE, 13., INK);
+    hand.rod(GUIDE + p(0, 0, 10), GUIDE, 17., BRASS);
+    hand.rod(GUIDE, GUIDE + p(0, 0, -1), 12., INK);
     hand.finish(true)
 }
 
@@ -243,10 +237,11 @@ mod tests {
             cockpit: false,
             weapon: WeaponState::from_spec(spec),
             spec,
-            move_speed: 0.,
+            velocity: Vec3::ZERO,
             dt: 1. / 60.,
+            tick: 0,
+            subtick: 0.,
             particles: 0,
-            vertical_speed: 0.,
             grounded: false,
             traversal: TraversalState::Airborne,
             mantle: None,
@@ -254,6 +249,71 @@ mod tests {
             hide_viewmodel: false,
             core_in_hand: false,
         }
+    }
+
+    #[test]
+    fn strafe_and_gait_follow_the_view_at_30_60_and_240_hz() {
+        let catalog = WeaponCatalog::default();
+        let run = |fps: i32| {
+            let mut vm = pilot(&catalog.weapons[0]);
+            vm.grounded = true;
+            vm.traversal = TraversalState::Grounded;
+            vm.camera.yaw = 3.1;
+            let mut out = DynamicMeshes::default();
+            out.motion.advance(&vm, Quat::IDENTITY);
+            vm.dt = 1. / fps as f32;
+            let mut samples = Vec::new();
+            for i in 1..=fps {
+                let yaw = 3.1 + i as f32 * vm.dt;
+                vm.camera.yaw = yaw.sin().atan2(yaw.cos());
+                let camera = Quat::from_rotation_y(vm.camera.yaw);
+                vm.velocity = camera * Vec3::X * if i <= fps / 2 { 7. } else { -7. };
+                out.motion.advance(&vm, camera);
+                assert!((0. ..0.018).contains(&out.motion.turn));
+                if i == fps / 2 {
+                    assert!(out.motion.strafe > 0.99);
+                }
+                if i % (fps / 30) == 0 {
+                    samples.push(Vec3::new(
+                        out.motion.turn,
+                        out.motion.strafe,
+                        out.motion.phase,
+                    ));
+                }
+            }
+            assert!(out.motion.strafe < -0.99);
+            samples
+        };
+        let reference = run(240);
+        for fps in [30, 60] {
+            for (expected, actual) in reference.iter().zip(run(fps)) {
+                assert!(actual.distance(*expected) < 0.0001);
+            }
+        }
+    }
+
+    #[test]
+    fn teleport_clears_the_previous_turn_fall_and_reach() {
+        let catalog = WeaponCatalog::default();
+        let mut vm = pilot(&catalog.weapons[0]);
+        vm.traversal = TraversalState::Grappling {
+            target: Vec3::new(-3., 12., -9.),
+            kind: GrappleAnchorKind::Chimney,
+        };
+        vm.velocity.y = -9.;
+        let mut out = DynamicMeshes::default();
+        out.motion.advance(&vm, Quat::IDENTITY);
+        assert!(out.motion.traversal.reach > 0.);
+        vm.camera.eye = Vec3::Z * 50.;
+        vm.camera.yaw = 1.5;
+        vm.velocity = Vec3::ZERO;
+        vm.grounded = true;
+        vm.traversal = TraversalState::Grounded;
+        out.motion
+            .advance(&vm, Quat::from_rotation_y(vm.camera.yaw));
+        assert_eq!(out.motion.turn, 0.);
+        assert_eq!(out.motion.landing, 0.);
+        assert_eq!(out.motion.traversal.reach, 0.);
     }
 
     #[test]

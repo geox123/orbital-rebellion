@@ -10,7 +10,93 @@
 2. **Invite or Join a Friend:** Keep Steam open for **Steam Friends** (1-click **Join** & **Invite** via Spacewar dev AppID `480`), or share a **Room Code** (`ORB-XXXX-XXXX-XXXX-XXXX` for Steam P2P relay, or `LOC-127.0.0.1:27015` for local loopback tests). If Steam is closed, Solo Story Mode, **Barn Hangar** Foundry, Practice **Sectors**, and local loopback still run cleanly.
 3. **Staging Lobby (Co-Op or PvP):** Pick **Continental Militia** (Co-Op together — *Minuteman*, *Ranger Courier*, *Ironwall Sapper*, *Longhunter Rifleman*) or **Orbital Crown** (Head-to-Head PvP — *Vanguard*, *Spectre*, *Aegis*, *Arbalest*), toggle **Ready**, and deploy into *Concord Valley*. See the bundled `HOW_TO_PLAY.txt` inside the `.zip` for full **Pilot** and **Tactical Frame** controls (including **Field Grafting** with `H`).
 
-## Local playable preview · `v0.1.15`
+## Local playable preview · `v0.1.38`
+
+Choose **Operation Millrace** from the title screen for a four-minute solo rescue in **Concord Valley**. Press **Enter** to deploy. The clock starts when you take control. You can pause with **Esc**. Your campaign and Barn Hangar loadout stay intact.
+
+1. Press **E** to board the **Ironwall Sapper**. Follow the gold marker into the creek, left of the covered bridge. Use **Shift** to dash across.
+2. Turn toward the mill. Aim above the balcony and click to fire the Foundry Breach Cannon. Any of the five brick bays opens an escape route.
+3. Turn east toward the **Arbalest** near the Crashed Carrier. Aim at its torso or weapon arm and click again when the cannon is ready. Hold the right mouse button to block, or sidestep when the lock warning changes.
+4. Stay inside **Foundry Mill [B]** and hold it for the Militia for ten seconds. When the **Spectre** and **Vanguard** advance, follow the red diamond. Destroy the marked Frame or shoot off its weapon arm.
+
+The cyan marker follows the crew. They stop if an armed Crown Frame enters B, the Militia loses control, you leave or you eject. Clear the threat and return in the Sapper to resume the evacuation.
+
+Losing the Sapper or running out of time ends the operation. Press **Enter** on the report to replay with the mill rebuilt, or **Esc** to return to the title screen.
+
+### Dash in any direction or fly over the mill
+
+In solo **Frame Deployment**, hold **WASD** and tap **Shift** to dash in any ground direction, including backward and diagonally. Keep holding **Shift** to steer under sustained boost. Release it to brake.
+
+Quick taps work even when you release the keys before the next movement update. Try **A + C + Shift** while airborne to cut down and left. You can press Shift first if you complete the combination within the same update.
+
+**Try reversing in midair.** Jump right with **D + Space**, release both keys, then tap **Shift** while holding **A**. The Frame cuts left while you keep your sights on the target. If you were already boosting, release **Shift** and press it again in the air.
+
+- Hold **Space** for upward thrust or **Ctrl** or **C** for a dive when you tap **Shift**. Combine either with **WASD** for a diagonal burst. With all direction keys released, the burst follows your aim.
+- Each Frame gets one air dash per jump. The HUD shows when it’s ready. The **Spectre** can also recharge in flight.
+
+Choose the Orbital Crown **Spectre** in **Concord Valley**. Tap **Space** to hop or hold it to climb. Release after takeoff to hover, steer with **WASD**, and hold **Shift** with movement to accelerate. Hold **Ctrl** or **C** to land. Flight tops out 48 metres above the Sector spawn. A Pilot or Frame more than eight metres above an objective cannot capture it in solo play. The [tactical map study](docs/TACTICAL_MAP_DESIGN.md) covers exposed approaches and proposed high routes.
+
+### Command a squad in Concord Valley
+
+**Draw the Spectre down.** In a solo skirmish, a Spectre guarding its post can rise over cover to fire. Enter the ring to keep it low. If it climbs above the eight-metre capture limit, contesting the post brings it back down. Watch for its landing during the seven seconds between launches. [Record](scripts/record_clips.ps1) `-Clip overwatch -Preset ultra -Silent` to see two Spectres tackle the same Mill wall from different distances. The [flight tests](docs/TACTICAL_MAP_DESIGN.md#spectre-overwatch-in-v0138) show how much height each obstacle costs.
+
+**Check the Mill at close range.** The renderer now animates close-up Infantry uniforms on the GPU and keeps collapsed walls there once every piece stops moving. To see the camera cross the Mill and cut into the crowd, [record](scripts/record_clips.ps1) `-Clip fireteams -Preset high -Silent -KeepFullRun`. The cut is 5.17 seconds into `fireteams-full` and 4.75 seconds into the shorter edit. [Frame measurements](docs/PERFORMANCE_ART.md#close-up-infantry-and-rubble-in-v0137) cover the cut and Operation Millrace.
+
+**Watch both corners of the Mill.** As the Crown, stay at spawn and press **7** after five seconds. Around 1:40, look for wounded Militia guards to cover allies coming up the west road. Under sustained fire, one rifleman at each end of the north wall can step out, shoot and fall back. [Record](scripts/record_clips.ps1) the nine-second sequence with `-Clip crossfire -Preset ultra -Silent`. The [replay comparison](docs/TACTICAL_MAP_DESIGN.md#covering-the-west-road-in-v0136) explains when the guards hold position.
+
+**Follow the reinforcements.** In solo Frame Deployment as the Crown, stay at spawn and press **7** five seconds into the battle. When the Militia hold the bridge and the Carrier, fire into C can draw three wounded riflemen away from the Mill. Watch them come down the hill and open fire on the run. Use `-Clip reinforce -Preset ultra -Silent` with [the recorder](scripts/record_clips.ps1) for the [five-second opening](docs/TACTICAL_MAP_DESIGN.md#reinforcing-the-carrier-in-v0135).
+
+**Look back at the Carrier.** In solo Frame Deployment as the Crown, press **7** at deployment. If Militia patrols keep taking fire from the Mill on their way to C, the next patrol can skirt the north ridge. In the [recorded opening](docs/TACTICAL_MAP_DESIGN.md#two-corners-and-the-carrier-in-v0134) the patrol turns downhill around 58 seconds. Keep an eye on the flag at C. Try pressing **8** to call your squad back at 58 seconds, then **7** five seconds later. In the replay, that short recall saved C and let the Crown recover B. Use `-Clip ridge -Preset ultra -Silent` with [the recorder](scripts/record_clips.ps1) for the patrol's view.
+
+**Watch the north wall.** As the Orbital Crown, press **7** at deployment and stay at spawn. In the [recorded skirmish](docs/TACTICAL_MAP_DESIGN.md#flanking-the-mill-in-v0133), the Militia cross the creek about 41 seconds in. One squad runs along the outside of Foundry Mill while the others keep firing down the road. Watch the corner for a rifleman stepping out, firing and falling back. To follow them across the creek with the camera, use `-Clip north_wall -Preset ultra -Silent` with [the recorder](scripts/record_clips.ps1).
+
+**Watch for a counterattack.** As the Militia, press **7** at deployment and watch the road from the Crashed Carrier into Foundry Mill. If both attacking Crown Frames lose their guns or go down, an armed reserve can join the fight. In the [recorded skirmish](docs/TACTICAL_MAP_DESIGN.md#calling-up-a-reserve-in-v0132), the Arbalest leaves C at 36 seconds while the Aegis stays at the bridge. Putting pressure on the Carrier can keep the guard there. Try `-Clip reserve -Preset ultra -Silent` with [the recorder](scripts/record_clips.ps1).
+
+**Follow the shield.** In solo Frame Deployment, enter Concord Valley and press **7** to send the squad to Foundry Mill. For the first two seconds, look behind the Militia Minuteman or Crown Vanguard. Riflemen keep their side through turns, then run to catch their squad when the Frame pulls ahead. The armored legs can stop low frontal shots. Fire from the side can still get through.
+
+**Watch the column turn.** As the Orbital Crown, press **7** at deployment and look toward the broken wing of the Crashed Carrier. As the Aegis overtakes the column, riflemen can step aside to let it pass. A soldier blocked by a teammate can slip past while the defender holds his post.
+
+**Defend the carrier.** Press **8** as the Crown. Riflemen spread around both wings while the Arbalest holds the rear. Follow the outer file and look back toward the Mill. The soldiers watch the approaches in pairs and turn to another lane if a teammate blocks their view. The Aegis can move through the line while the riflemen make room.
+
+**Cross the valley together.** Keep the Crown at C for about 30 seconds, then press **6** to send the squad west to A. Follow the Aegis toward Foundry Mill. A shield carrier can stay with the riflemen while other Frames race ahead. Frames on the new order can fire back at riflemen who shoot at the squad. Enemy Frames still take priority. Try the reverse crossing as the Militia with **6** followed by **8**. See the [crossing measurements](docs/TACTICAL_MAP_DESIGN.md#return-fire-on-the-march-in-v0130).
+
+**Hold the bridge.** Press **6** as the Militia. The rear ranks stagger across the deck so they can aim between the soldiers ahead. Press **7** to call them forward to the Mill.
+
+**Break out of the bridge.** For a longer Militia push, hold A for about 30 seconds and press **8**. Follow the Minuteman as it passes the riflemen and jumps under fire. Watch for a sidestep as it lands. At the far end, guards can leave their posts briefly to let a friendly Frame through. Record this route with `-Clip breakout -Preset ultra -Silent` in [the clip recorder](scripts/record_clips.ps1).
+
+**Watch a pair attack.** At the mill the squad panel names the Frame providing cover and the one moving to a new firing angle. Which pair you see depends on who has a clear shot. Change orders with **6** or **8** to break off the move.
+
+**Read the windup.** A nearby Minuteman or Vanguard can reach for its belt tool. A breacher can raise its hammer. The attacker commits to a direction before lunging. Dash sideways during the windup or face the attack and block with a working shield. If the attacker misses, use its recovery to return fire.
+
+Choose **Frame Deployment** and enter **Concord Valley** with either faction. In solo play, press **6**, **7** or **8** to send friendly Infantry and Frames to **A**, **B** or **C**. You can also select a **Squad Objective** on the **Tab** or **M** map. The top right panel shows how many surviving allies have reached the objective and when enemies contest it.
+
+**Try a fight at Foundry Mill.** Deploy with the Continental Militia, press **7** and watch the Orbital Crown **Spectre** approaching from the Crashed Carrier. After taking fire it can climb, dash across the firing lane and shoot down at the mill. Track its landing to catch it returning to its post. The Spectre gives up capture presence above eight metres.
+
+Under fire, both factions can evade. A **Vanguard**, **Minuteman** or **Ranger Courier** can hop into a diagonal air dash. Breachers and riflemen sidestep on the ground. Look for a ground dash under low roofs and a pause between evasions. These reactions apply to ordinary solo skirmishes. Knox, scripted operations and multiplayer keep their own orders.
+
+Board a Frame with **E** and eject with **X**. Knox now tracks enemy Frames and Infantry while you fight on foot. Cyan brackets show his current target. Aim at a visible enemy within 70 metres and tap **V** to give it priority for up to six seconds. The brackets turn gold. Knox still needs a clear shot within 40 metres. Press **5** to recall him, then **E** to board when the prompt appears. **V** still switches cameras aboard.
+
+Friendly Infantry move in squads of five. They share targets and hold fire when a teammate blocks the shot. Watch for a duck under incoming fire or a flinch when a round connects. Enemy Frames can hit your occupied Chassis or Knox in the open.
+
+Double chevrons beside a zone on the solo HUD mean more than five living enemy Infantry have orders there. The opposition reassesses its objective every twelve seconds, giving priority to ground you occupy.
+
+### Weather and combat
+
+Choose **High** or **Ultra** and head to the north parapet in **Coastal Star-Fort**. Follow the lighthouse beam through banks of sea mist. Watch the light from the fires flicker across the broken stone. In **Concord Valley**, stand beside the covered bridge and watch the wind bend the grass, turn the falling leaves and carry smoke away from the mill.
+
+For custom graphics settings, choose **Far** or **Ultra** shadows with **Color grading** on for volumetric fog. Set **Particle density** to **High** for the lighthouse sweep. **Medium** and **Low** presets use simpler fog.
+
+In **Frame Deployment**, take the **Vanguard Mk.IV** into **Colonial Courtyard**. In chase view, walk forward, stop and turn a quarter turn. The hips trail the sights, the supporting boot holds its heading and the other foot steps around. Jump in place to see the knees take the landing. Watch the supporting palm under the rifle as the gun kicks.
+
+On foot, strafe past the well, fire a burst and press **R** while moving. The rifle leans with each change of direction. The left glove moves from the handguard to the magazine, seats the replacement and returns to a different grip position on each of the three Pilot weapons.
+
+On foot in **Colonial Courtyard**, fire a burst from the M76 into a crate by the west wall, then into the stone beside it. The stock moves first and the barrel lifts as the next shot arrives. Wood splinters, stone sheds chips, and a raised shield deflects sparks in a cooler flash. Leave **Particle density** on to see these effects. The impact marks fade after four seconds and disappear with broken cover.
+
+In **Concord Valley**, ram the mill with the Ironwall Sapper. Watch the dust spread across the ground as the masonry lands. Stronger collisions throw chips farther. Aim, damage, ammunition costs and the rules for breaking cover are unchanged.
+
+Take the **Ironwall Sapper** into the creek in **Concord Valley**. Jump, land and stop. Watch the spray lift from each boot and the last ripple fade around the planted feet. Break the covered bridge in solo play to see the planks disturb the water as they land. On the **Colonial Courtyard** cobbles, shallow puddles produce smaller splashes.
+
+Turning **Particle density** off hides the spray. The ripples remain visible even with **Ambient occlusion** off. Ultra rain also follows the moving surface of the Atlantic.
 
 In **Coastal Star-Fort**, walk toward the north parapet and watch the lighthouse reflection leave the wet granite as the sea comes into view. **Graphics → Shadows → Ultra** adds softer transitions near the feet of a Frame and carries sunlight and shade through distant mist. Choose **Far** to retain both shadow maps with the lighter filter. Existing saves keep their shadow setting. Select Ultra again to try the new filter.
 
@@ -71,12 +157,16 @@ From the repository root, run `rtk proxy cargo run -p orbital-rebellion-game`. T
 
 | Action | Controls |
 | --- | --- |
-| Move, sprint or dash, jump or hop | `WASD`, `Shift`, `Space` |
+| Move, sprint or dash, jump or hop | `WASD`, `Shift`, `Space`. Hold Shift with movement to sustain boost |
+| Air dash in a solo Frame | Tap `Shift` in the air. Pick a direction with `WASD`, `Space` (up) and `Ctrl` or `C` (down), or release them all to follow your aim |
+| Fly the Spectre in solo play | Hold `Space` to climb, release to hover, press `Ctrl` or `C` to descend |
 | Fire, reload | Left mouse, `R` |
 | Grapple on foot, block in a Frame with a shield | Right mouse. `F` also grapples |
 | Board or interact, eject, extract the Lantern Core | `E`, `X`, `G` |
 | Start Field Grafting near a compatible arm | Hold `H` |
 | Give Knox an order | `Q` cycles orders. `1`–`5` select Follow, Guard, Suppress, Hold or Embark |
+| Mark an enemy for Knox in a solo skirmish | `V` on foot while Knox has the Frame |
+| Direct the squad to A, B or C | `6`, `7`, `8` in solo Concord Valley |
 | View controls, open the Barn Hangar, pause | Hold `F1`, press `F2`, press `Esc` |
 
 **Graphics** is available from the title screen and the `Esc` menu. Select **Low**, **Medium**, **High** or **Ultra**. Reflections have Off, High and Ultra levels. Global illumination, bloom, ambient occlusion, anti-aliasing, armor detail, surface depth and color grading each have their own switch. You can also adjust shadow distance and particle density. Changes apply immediately and save to `saves/graphics.ron`. For the rain, drifting mist and wet street lighting, use **High**. **Medium** keeps nearby shadows and weather while turning off bloom, ambient occlusion and wet reflections.
@@ -103,7 +193,27 @@ Autonomous Frames check clearance around buildings and low roofs. Infantry can p
 
 ### Record a Discord clip
 
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip clearance -Preset ultra -Silent` to watch the Crown defend the carrier. Substitute `-Clip lanes` to follow the riflemen around the wing, `-Clip escort` for the Vanguard leading the column, `-Clip support` for the Militia approach and live squad panel, `-Clip clash` for the bridge melee or `-Clip intercept` for the Spectre’s airborne response at Foundry Mill. Each recording follows a live solo skirmish.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip vector -Preset ultra -Silent` for the Vanguard’s ground and air dashes at Foundry Mill. Substitute `-Clip vector_hud` to follow the same inputs from the player camera with the dash indicator visible.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip skyline -Preset ultra -Silent` for a nine-second flight from the Crashed Carrier over the mill toward the bridge and back.
+
 For the five-second terrace crossing, run `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip parapet -Preset ultra -Silent` after building the release. This silent check is separate from the default reel.
+
+For a close look at the water, run `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip undertow -Preset ultra -Silent`. The 9.3-second clip follows the Minuteman through wet paving, the Ironwall Sapper into the creek and a breach at the covered bridge. Both `parapet` and `undertow` are opt-in silent clips.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip volley -Preset ultra -Silent` to record the M76 bursts, a Rail-Musket discharge and a mill breach. This 720p60 clip is also opt-in and silent.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip momentum -Preset ultra -Silent` for an 8.9-second close look at the Vanguard’s pivot, rifle grip and the Pilot’s moving reload. This optional 720p60 clip uses the normal movement, firing and reload inputs on a cleared street.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip squall -Preset ultra -Silent` for 8.8 seconds of the lighthouse sweep, low mist by the bridge and a Rail-Musket firing across the square. The silent 720p60 clip uses the same three cameras for repeatable comparisons.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip operation -Preset ultra -Silent` for a short cut of **Operation Millrace**. It records a full run with the normal controls before selecting the highlights. Add `-KeepFullRun` to also save the uninterrupted sortie. Allow 11 GB of temporary space. The `operation` shot uses the same briefing, objectives and combat as the title menu.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip fireteams -Preset ultra -Silent` for a close look at the Valley squads. Four cameras follow one live skirmish after the Pilot orders the Militia to B.
+
+Use `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip partner -Preset ultra -Silent` to record the nine-second Pilot view of Knox taking a mark and returning for pickup.
 
 Run the following in PowerShell 7 from the project root. The script needs FFmpeg with libx264 and drawtext, plus Python with NumPy and SciPy for the original scores. Add `-Silent` to skip Python and audio.
 
@@ -122,6 +232,12 @@ rtk proxy python scripts/cut_trailer.py ../orbital-rebellion-releases/Clips
 Select `militia`, `crown`, `infantry`, `sectors`, `combat`, `breach`, `ironwall`, `aftershock`, `shatter`, `deploy`, `melee`, `grip`, `tools`, `maneuvers`, `traverse`, `pauldrons`, `machinery`, `boost`, `rainfall`, `lightfall`, `radiance`, `stormfront` or `afterlight`. Use `stormfront` for the fight at the meetinghouse and `afterlight` for the Vanguard Mk.IV in the rain and a side view of the Rail-Musket firing. Use `radiance` for the Minuteman in the square, a Vanguard close-up, the bridge approach and the lighthouse. Pass `-Preset high` or `-Preset ultra` and separate `-OutDir` folders to compare fixed shots without changing saved settings. Use `lightfall` for the low-angle Minuteman pass, the bridge lamps and the schooner. Use `rainfall` for an unobstructed tour of the wet paving, covered bridge and Atlantic coast. Use `machinery` to see the fittings in motion and `boost` for rear tracking shots of the Ironwall Sapper and Spectre. Use `pauldrons` for close views of the eight shoulder assemblies, `maneuvers` for the Ironwall Sapper and Spectre in motion, and `traverse` for first-person Pilot movement. Use `tools` to watch both handoffs at half speed with the strikes at full speed. Use `grip` for close-ups of both hammer hands followed by the Ironwall breach. Omit `-Clip` to render all twenty-three. The script replaces matching MP4s in `../orbital-rebellion-releases/Clips` or the chosen `-OutDir`. Allow about 3.1 GB of temporary space. The renderer advances at a fixed 60 steps per second and records the final 1600 × 900 image before encoding at 720p60. Playback speed is independent of GPU performance. The camera moves, lower thirds and score are specific to these recordings. The `deploy` clip includes the actual hangar interface and chase HUD. The same models, materials and gameplay effects run in the game.
 
 The recorder uses `ORBITAL_SHOT` and `ORBITAL_MOVIE` only during local smoke runs. It restores the original process environment on exit. No files are posted online.
+
+### CPU workers and movement measurements
+
+The game automatically shares geometry preparation across up to six CPU workers. On small machines it uses the game thread. Set `ORBITAL_THREADS=1` to test sequential preparation. Unset it or use `0` to restore automatic sizing. After a release build, run `rtk proxy pwsh -NoProfile -File scripts/compare_threads.ps1 -Preset high -Runs 3` to alternate both paths through the same battle. The report includes frame times, the slowest frame and the number over 33.33 ms. See the [v0.1.37 measurements](docs/PERFORMANCE_ART.md#close-up-infantry-and-rubble-in-v0137) for the effect of camera cuts.
+
+Run `rtk cargo run --locked -p orbital-rebellion-engine --example mobility` to measure stock Frames over a flat lane at 60 Hz. The [mobility study](docs/IBO_MOBILITY.md) compares those results with the movement design of *Iron-Blooded Orphans*.
 
 ### Capture a camera check
 

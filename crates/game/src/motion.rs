@@ -19,7 +19,7 @@ pub struct Motion {
     tracks: HashMap<u32, Track>,
     fired: HashSet<u32>,
     breach: Option<(u32, f32)>,
-    melee: Option<MeleePose>,
+    melee: Vec<MeleePose>,
 }
 
 #[derive(Default)]
@@ -32,6 +32,7 @@ struct Track {
     running: f32,
     airborne: f32,
     dash: f32,
+    thrust: Vec3,
     compression: f32,
     rebound: f32,
     in_flight: bool,
@@ -48,6 +49,7 @@ struct Track {
     plants: [Option<Vec3>; 2],
     shoe_yaw: [f32; 2],
     previous_feet: [Vec3; 2],
+    previous_toe: [f32; 2],
     footing: terrain::Footing,
     settling: Option<Settling>,
     kind: Option<FrameModelKind>,
@@ -90,6 +92,8 @@ impl Charge {
 
 struct Settling {
     from: [Vec3; 2],
+    yaw: [f32; 2],
+    toe: [f32; 2],
     elapsed: f32,
     first: usize,
 }
@@ -105,7 +109,7 @@ pub struct Stride {
     shoe_yaw: [f32; 2],
     shoulder_swing: f32,
     stride_load: f32,
-    powered: bool,
+    pub(crate) powered: bool,
     swing: f32,
     lateral: f32,
     impact: f32,
@@ -114,6 +118,7 @@ pub struct Stride {
     inertia: Vec3,
     airborne: f32,
     dash: f32,
+    thrust: Vec3,
     running: f32,
     weight: f32,
     elapsed: f32,
@@ -161,7 +166,7 @@ fn leg_pivots(kind: Option<FrameModelKind>, rig: BaseRigLineage) -> crate::chass
 
 impl Motion {
     pub fn melee(&mut self, pose: Option<MeleePose>) {
-        self.melee = pose;
+        self.melee.extend(pose);
     }
 
     pub fn mantle(
@@ -198,7 +203,7 @@ impl Motion {
                 .tracks
                 .entry(frame.id)
                 .or_insert_with(|| Track::new(frame.position));
-            if track.last.distance_squared(frame.position) > 16.0 || track.kind != Some(frame.kind)
+            if !crate::continuous_pose(track.last, frame.position) || track.kind != Some(frame.kind)
             {
                 *track = Track::new(frame.position);
                 track.kind = Some(frame.kind);
@@ -208,7 +213,7 @@ impl Motion {
             if self.fired.contains(&frame.id) {
                 track.fire();
             }
-            let melee = self.melee.filter(|p| p.frame_id == frame.id);
+            let melee = self.melee.iter().find(|p| p.frame_id == frame.id).copied();
             track.charge.advance(
                 self.breach
                     .filter(|(id, _)| *id == frame.id && melee.is_none())
@@ -231,7 +236,7 @@ impl Motion {
                 travel,
                 frame.yaw,
                 frame.grounded,
-                frame.dash_remaining > 0.,
+                frame.boosting().then_some(frame.velocity),
                 dt,
             );
             gait.powered = matches!(frame.power, ChassisPowerState::Powered { .. });
@@ -241,7 +246,7 @@ impl Motion {
         }
         self.fired.clear();
         self.breach = None;
-        self.melee = None;
+        self.melee.clear();
         strides
     }
 }
@@ -266,7 +271,7 @@ impl Track {
         movement: Vec3,
         yaw: f32,
         grounded: bool,
-        boost: bool,
+        boost_velocity: Option<Vec3>,
         dt: f32,
     ) -> Stride {
         let dt = dt.clamp(0., 0.1);
@@ -280,31 +285,40 @@ impl Track {
         self.recoil = (self.recoil + impulse * dt) * decay;
         self.recoil_speed = (self.recoil_speed - 22. * impulse * dt) * decay;
         self.hit *= (-dt * 7.).exp();
-        let angle = yaw - self.yaw.replace(yaw).unwrap_or(yaw);
+        let previous_yaw = self.yaw.replace(yaw).unwrap_or(yaw);
+        let angle = yaw - previous_yaw;
         let angle = angle.sin().atan2(angle.cos());
         let rate = (angle / dt.max(0.001)).clamp(-4., 4.);
         self.turn += (rate - self.turn) * smoothing;
         let rot = Quat::from_rotation_y(yaw);
         let local = rot.inverse() * movement;
         let dist = movement.length();
-        let walk = grounded && !boost;
+        let walk = grounded && boost_velocity.is_none();
         let speed = dist / dt.max(0.001);
         let target = if walk {
             ((speed + rate.abs() * 0.6) / 1.35).min(1.)
         } else {
             0.
         };
+        let starting = self.weight < 0.01 || self.settling.is_some();
         self.weight += (target - self.weight) * smoothing;
         self.running += (ease((speed - 3.35) / 3.55) - self.running) * smoothing;
-        self.dash += ((boost as u8 as f32) - self.dash) * (1. - (-dt * 19.).exp());
-        let velocity = self.last_velocity.lerp(
-            (movement / dt.max(0.001)).clamp_length_max(12.),
-            1. - (-dt * 27.).exp(),
-        );
-        let impulse = (velocity - self.last_velocity) * 0.135;
-        self.lean = (self.lean + impulse).clamp_length_max(1.) * (-dt * 6.).exp();
-        self.last_velocity = velocity;
-        if grounded && self.in_flight {
+        // Use the simulation velocity even on render frames between ticks.
+        // A reversal passes through neutral while the suspension stays loaded.
+        let response = 1. - (-dt * 19.).exp();
+        self.dash += ((boost_velocity.is_some() as u8 as f32) - self.dash) * response;
+        let local_boost = rot.inverse() * boost_velocity.unwrap_or_default();
+        let direction = local_boost / local_boost.length().max(4.);
+        self.thrust = self.thrust.lerp(direction, response);
+        // Integrate the change in filtered velocity throughout the interval.
+        // A launch and a hard stop load the suspension equally at any refresh rate.
+        let dv = (movement / dt.max(0.001)).clamp_length_max(12.) - self.last_velocity;
+        let fast = (-27. * dt).exp();
+        let slow = (-6. * dt).exp();
+        self.lean = self.lean * slow + dv * (0.135 * 27. / 21. * (slow - fast));
+        self.last_velocity += dv * (1. - fast);
+        let touchdown = grounded && self.in_flight;
+        if touchdown {
             let impulse = (self.falling_speed * 0.9).min(12.);
             self.rebound = (self.rebound + impulse * self.airborne).min(12.);
             self.falling_speed = 0.;
@@ -323,7 +337,10 @@ impl Track {
         let length = (4.16 + 1.78 * self.running) * (1. - 0.30 * stride.x.abs());
         let stance = 0.58 - 0.178 * self.running;
         if walk {
-            self.phase = (self.phase + dist / length + angle.abs() * 0.42).fract();
+            // On a tight pivot shorten the step before a planted ankle
+            // runs out of yaw. Walking a broad arc keeps its usual cadence.
+            let advance = (dist / length + angle.abs() * 0.42).max(angle.abs() * 0.86);
+            self.phase = (self.phase + advance).fract();
         }
         // Critically damped shock absorber, integrated analytically.
         let rate = match self.kind.map(FrameModelKind::role) {
@@ -352,8 +369,49 @@ impl Track {
         // Reach down into the landing before the suspension takes the load.
         // In a boost the rear leg trails, freeing the opposite knee to lead.
         let fall = ease(-self.vertical_speed / 9.);
-        let trail = self.dash * (1. - fall);
-        let mut feet = std::array::from_fn(|i| {
+        let thrust = self.thrust;
+        let trail = thrust.with_y(0.).length() * (1. - fall);
+        if walk && target < 0.09 {
+            if (self.weight > 0.1 || touchdown) && self.settling.is_none() {
+                self.settling = Some(Settling {
+                    // A vertical landing takes the load in the split stance
+                    // from flight. Step home only after making contact.
+                    from: if touchdown {
+                        self.previous_feet.map(|foot| foot.with_y(0.))
+                    } else {
+                        self.previous_feet
+                    },
+                    yaw: self.shoe_yaw,
+                    toe: if touchdown {
+                        [0.; 2]
+                    } else {
+                        self.previous_toe
+                    },
+                    elapsed: if touchdown { -0.09 } else { 0. },
+                    first: usize::from(self.previous_feet[1].y > self.previous_feet[0].y),
+                });
+            }
+            if let Some(stop) = &mut self.settling {
+                stop.elapsed += dt;
+            }
+        } else {
+            self.settling = None;
+        }
+        let feet = std::array::from_fn(|i| {
+            if let Some(stop) = &self.settling {
+                // Keep one whole sole down while the other steps home.
+                let delay = if stop.first == i { 0. } else { 0.225 };
+                let step = ((stop.elapsed - delay) / 0.225).clamp(0., 1.);
+                if step > 0. || self.footing.unsupported[i] {
+                    self.plants[i] = None;
+                }
+                let reach = stop.from[i].length() + stop.yaw[i].abs();
+                let lift = 0.24 * reach.min(1.) * (PI * step).sin().powi(2);
+                let remaining = 1. - ease(step);
+                self.shoe_yaw[i] = stop.yaw[i] * remaining;
+                toe[i] = stop.toe[i] * remaining;
+                return stop.from[i] * remaining + Vec3::Y * lift;
+            }
             let phase = (self.phase + 0.5 * i as f32).fract();
             let swing = ((phase - stance) / (1. - stance)).max(0.);
             let side = if i == 0 { -1. } else { 1. };
@@ -378,12 +436,23 @@ impl Track {
                 // yaw about the hip. Release the lock if a rapid pivot would
                 // cross the feet or hyperextend the leg.
                 let from = self.previous_feet[i].with_y(0.);
-                let touchdown = from + (shift - from).clamp_length_max(10. * dt);
-                let contact = self.plants[i].get_or_insert(self.last + rot * (foot + touchdown));
+                let contact = self.plants[i].get_or_insert_with(|| {
+                    if starting && self.previous_feet[i].y < 0.01 {
+                        // First push comes from the foot already on the floor.
+                        self.last - movement + Quat::from_rotation_y(previous_yaw) * (foot + from)
+                    } else {
+                        let touchdown = from + (shift - from).clamp_length_max(10. * dt);
+                        self.last + rot * (foot + touchdown)
+                    }
+                });
                 let locked = (rot.inverse() * (*contact - self.last)).with_y(0.) - foot;
-                if locked.length_squared() < 1.46 * 1.46 && locked.x * side > -0.41 {
+                let heading = self.shoe_yaw[i] - angle;
+                if locked.length_squared() < 1.46 * 1.46
+                    && locked.x * side > -0.41
+                    && heading.abs() < 0.68
+                {
                     shift = locked;
-                    self.shoe_yaw[i] = (self.shoe_yaw[i] - angle).clamp(-0.46, 0.46);
+                    self.shoe_yaw[i] = heading;
                 } else {
                     self.plants[i] = None;
                 }
@@ -391,31 +460,46 @@ impl Track {
                 self.plants[i] = None;
             }
             if self.plants[i].is_none() {
-                let place = -0.29 * stride.x + self.turn * 0.105 - side * 0.065 * self.weight;
+                let place = -0.29 * stride.x + (self.turn * 0.15).clamp(-0.42, 0.42)
+                    - side * 0.065 * self.weight;
                 self.shoe_yaw[i] += (place - self.shoe_yaw[i]) * smoothing;
             }
             let arc = (PI * swing).sin();
             let clearance = arc * arc * (1.28 - 0.56 * swing);
             let lift = self.weight * clearance * (0.54 + 0.57 * self.running);
             // The shin folds first, then the toe rises to lead the heel.
+            let split = side * (1. - thrust.x.abs());
             toe[i] = arc * (swing - 0.61) * (-stride.z) * (1.14 + 0.83 * self.running)
-                - self.airborne * (0.36 - side * 0.19);
-            let tuck = if i == 0 {
-                vec3(-0.045, 0.47 + 0.09 * trail, 0.69 + 0.51 * trail)
-            } else {
-                vec3(0.045, 0.84 + 0.31 * trail, -0.63 - 0.25 * trail)
-            }
+                - self.airborne * (0.36 - split * 0.19);
+            // Raise the leading knee on a sidestep. Leave the unloaded boot
+            // trailing the hips, with both knees extending towards touchdown.
+            let lead = side * thrust.x;
+            let tuck = vec3(
+                side * (0.045 + 0.29 * thrust.x.abs()) - 0.17 * thrust.x,
+                0.655 + 0.185 * split + (0.20 + 0.11 * split) * trail + 0.32 * lead
+                    - 0.21 * thrust.y.max(0.),
+                0.03 - 0.66 * side + (0.38 * side - 0.13) * thrust.z,
+            )
             .lerp(vec3(0.12 * side, 0.08, -side * 0.46), fall);
-            toe[i] += self.airborne * (fall * 0.16 - trail * (0.17 - 0.21 * side));
-            // A pivot or a reversal can release a contact near full
-            // extension. Limit the return velocity, avoiding a snap.
-            // Stay low in a ground dash. Lead with the left foot beneath
-            // the shield and let the right toe trail through the strike.
-            let drive = self.dash * (1. - self.airborne);
-            let lunge = vec3(side * 0.093, 0.15 + 0.095 * side, side * 0.83 + 0.12);
-            let mut target = shift + Vec3::Y * lift + tuck * self.airborne + lunge * drive;
-            toe[i] -= drive * (0.18 + 0.23 * side);
-            if self.plants[i].is_none() {
+            toe[i] += self.airborne
+                * (fall * 0.16 - trail * (0.17 - 0.21 * split) - 0.24 * thrust.y.max(0.)
+                    + 0.23 * lead);
+            // Spread the stance across the line of a strafe. A reverse
+            // changes the fore/aft split without making the feet cross.
+            let ground = 1. - self.airborne;
+            let lunge = vec3(
+                side * (0.093 * self.dash + 0.29 * thrust.x.abs()),
+                0.15 * self.dash + 0.095 * side * thrust.z.abs() - 0.09 * lead,
+                -(side * 0.83 + 0.12) * thrust.z + side * 0.24 * thrust.x.abs(),
+            );
+            let mut target = shift + Vec3::Y * lift + tuck * self.airborne + lunge * ground;
+            toe[i] -= ground * (self.dash * 0.18 + 0.23 * (side * thrust.z.abs() - lead));
+            if self.plants[i].is_some() {
+                // Once loaded, neither the last bit of tuck nor the trailing
+                // dash pose may drag a planted toe across the floor.
+                toe[i] = 0.;
+                target = shift;
+            } else {
                 let from = self.previous_feet[i].with_y(0.);
                 let move_to = target.with_y(0.) - from;
                 target = (from + move_to.clamp_length_max(dt * 16.)).with_y(target.y);
@@ -427,31 +511,14 @@ impl Track {
             }
             target
         });
-        if walk && target < 0.09 {
-            if self.weight > 0.18 && self.settling.is_none() {
-                self.settling = Some(Settling {
-                    from: self.previous_feet,
-                    elapsed: 0.,
-                    first: usize::from(self.previous_feet[1].y > self.previous_feet[0].y),
-                });
-            }
-            if let Some(stop) = &mut self.settling {
-                stop.elapsed += dt;
-                for (i, foot) in feet.iter_mut().enumerate() {
-                    let delay = if stop.first == i { 0. } else { 0.21 };
-                    let step = ((stop.elapsed - delay) / 0.24).clamp(0., 1.);
-                    let lift = 0.24 * stop.from[i].length().min(1.) * (PI * step).sin().powi(2);
-                    *foot = stop.from[i] * (1. - ease(step)) + Vec3::Y * lift;
-                }
-                if stop.elapsed >= 0.45 {
-                    self.phase = if stop.first == 0 { 0.21 } else { 0.71 };
-                    self.settling = None;
-                }
-            }
-        } else {
+        if let Some(stop) = &self.settling
+            && stop.elapsed >= 0.45
+        {
+            self.phase = if stop.first == 0 { 0.21 } else { 0.71 };
             self.settling = None;
         }
         self.previous_feet = feet;
+        self.previous_toe = toe;
         Stride {
             feet,
             drop,
@@ -464,9 +531,10 @@ impl Track {
             impact: self.compression,
             travel: stride,
             turn: self.turn,
-            inertia: rot.inverse() * self.lean,
+            inertia: rot.inverse() * self.lean.clamp_length_max(1.),
             airborne: self.airborne,
             dash: self.dash,
+            thrust: self.thrust,
             running: self.running,
             elapsed: self.elapsed,
             weight: self.weight,
@@ -579,10 +647,16 @@ impl Stride {
         let clock = self.elapsed * (1.92 / mass) + c.kind as u32 as f32;
         let breath = clock.sin() * idle;
         let settle = (clock * 0.39).sin() * idle;
-        let direction = self.travel.z - self.dash;
+        let direction = self.travel.z + self.thrust.z;
         let twist = self.shoulder_swing * (-direction).clamp(-1., 1.);
         let side = self.lateral;
+        // The pelvis lags a push and carries past a braking foot. The
+        // suspension takes that load only when the legs support the Chassis.
+        let support = mass * (1. - self.airborne) * (1. - self.dash);
+        let carry = self.inertia * support;
+        let pivot = self.turn * support;
         self.drop += 0.032 * breath
+            + 0.17 * carry.length()
             + 0.08 * self.hit
             + 0.04 * kick
             + 0.105 * wind
@@ -599,20 +673,24 @@ impl Stride {
                 + self.balance,
             0.,
             -0.17 * strike + 0.062 * kick + 0.078 * wind + 0.048 * self.stride_load,
-        ) + attack.transfer
+        ) - carry * 0.23
+            + attack.transfer
             + vec3(-0.13, 0., 0.23) * stagger;
         self.hips = Quat::from_rotation_y(
-            -0.202 * self.swing * -direction + 0.17 * strike - 0.10 * wind + 0.42 * attack.turn,
+            -0.202 * self.swing * -direction - 0.086 * pivot + 0.17 * strike - 0.10 * wind
+                + 0.42 * attack.turn,
         ) * Quat::from_rotation_z(-0.093 * side + 0.58 * self.balance);
         if self.footing > 0. {
             self.make_room_for_stance(c.kind);
         }
         let uphill = (ground * self.travel).y.max(0.) * self.footing;
-        let pitch = direction * (0.093 + 0.145 * self.running) - self.dash * 0.14
+        let pitch = direction * (0.093 + 0.145 * self.running)
+            + self.thrust.z * 0.14
+            + 0.16 * self.thrust.y
             + direction * uphill * 0.16
             + self.inertia.z * 0.115
             - 0.42 * self.impact
-            - 0.14 * self.airborne
+            - 0.14 * self.airborne * (1. - self.dash)
             + 0.092 * kick
             + 0.15 * self.hit
             + 0.022 * breath
@@ -628,6 +706,7 @@ impl Stride {
             0.211 * twist
         } + 0.031 * settle
             + 0.023 * self.turn
+            - 0.052 * pivot
             - 0.086 * kick
             - 0.46 * wind
             + 0.46 * strike
@@ -635,15 +714,17 @@ impl Stride {
             + 0.07 * self.hit
             + attack.turn
             - 0.26 * stagger;
-        let roll =
-            -hand * dip * 0.18 + 0.072 * side - 0.16 * self.travel.x - 0.117 * self.inertia.x
-                + 0.035 * self.turn
-                - 0.021 * settle
-                + 0.067 * wind
-                - 0.098 * strike
-                + 0.059 * self.hit
-                + attack.bank
-                + 0.19 * stagger;
+        let roll = -hand * dip * 0.18 + 0.072 * side
+            - 0.16 * self.travel.x
+            - 0.117 * self.inertia.x
+            - 0.36 * self.thrust.x
+            + 0.035 * self.turn
+            - 0.021 * settle
+            + 0.067 * wind
+            - 0.098 * strike
+            + 0.059 * self.hit
+            + attack.bank
+            + 0.19 * stagger;
         self.torso = Quat::from_rotation_y(yaw)
             * Quat::from_rotation_z(roll)
             * Quat::from_rotation_x(pitch.clamp(-0.61, 0.36));
@@ -868,6 +949,37 @@ impl Stride {
 mod tests {
     use super::*;
     use orbital_rebellion_engine::MeleeKind;
+
+    #[test]
+    fn concurrent_attacks_are_scoped_to_their_frames_and_expire_per_sample() {
+        use orbital_rebellion_engine::{FIXED_DT, HeadlessSimulation, PilotTuning, SectorScene};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let scene = SectorScene::load_glb(root.join("scenes/colonial_courtyard.glb")).unwrap();
+        let mut sim = HeadlessSimulation::new(
+            &scene,
+            PilotTuning::load_ron(root.join("tuning/pilot.ron")).unwrap(),
+        );
+        let a = sim.spawn_frame(FrameModelKind::Vanguard, Vec3::X * 6., 0.);
+        let b = sim.spawn_frame(FrameModelKind::Aegis, Vec3::ZERO, PI);
+        let mut motion = Motion::default();
+        let attacks = [(a, 0.30), (b, 0.50)].map(|(frame_id, phase)| MeleePose {
+            frame_id,
+            kind: MeleeKind::Swing,
+            phase,
+            charge: 0.,
+            charging: false,
+            boosted: false,
+        });
+        for pose in attacks {
+            motion.melee(Some(pose));
+        }
+        let shown = motion.step(&sim.frames(), FIXED_DT);
+        for pose in attacks {
+            assert_eq!(shown[&pose.frame_id].attack.pose, Some(pose));
+        }
+        let next = motion.step(&sim.frames(), FIXED_DT);
+        assert!(next.values().all(|s| s.attack.pose.is_none()));
+    }
 
     fn attack(
         kind: FrameModelKind,
@@ -1123,7 +1235,7 @@ mod tests {
                 }
                 let motion = vec3(0.02, 0., -0.095);
                 track.last += motion;
-                let mut gait = track.advance(motion, 0., true, false, 1. / 60.);
+                let mut gait = track.advance(motion, 0., true, None, 1. / 60.);
                 gait.powered = true;
                 let mut c = FrameCombatSnapshot::new(3, kind, track.last, 0., &Default::default());
                 let aim = vec3(0., 0.42 * (tick as f32 * 0.12).sin(), -1.).normalize();
@@ -1171,8 +1283,14 @@ mod tests {
     #[test]
     fn a_burst_loads_the_stock_and_a_ground_dash_does_not_fake_a_landing() {
         let mut track = Track::new(Vec3::ZERO);
-        let step = |track: &mut Track, grounded, dash| {
-            track.advance(Vec3::ZERO, 0., grounded, dash, 1. / 60.)
+        let step = |track: &mut Track, grounded, dash: bool| {
+            track.advance(
+                Vec3::ZERO,
+                0.,
+                grounded,
+                dash.then_some(Vec3::NEG_Z),
+                1. / 60.,
+            )
         };
         track.fire();
         let mut peak = 0_f32;
@@ -1191,6 +1309,166 @@ mod tests {
     }
 
     #[test]
+    fn bursts_bank_in_the_local_direction_and_hold_the_weapon_on_target() {
+        for kind in [FrameModelKind::Minuteman, FrameModelKind::Spectre] {
+            for hz in [30, 60, 240] {
+                let pose = |local: Vec3, grounded| {
+                    let yaw = PI * 0.5;
+                    let v = Quat::from_rotation_y(yaw) * local * 24.;
+                    let dt = 1. / hz as f32;
+                    let mut track = Track::new(Vec3::ZERO);
+                    track.kind = Some(kind);
+                    track.vertical_speed = v.y;
+                    let mut gait = Stride::default();
+                    for _ in 0..hz / 5 {
+                        gait = track.advance(v.with_y(0.) * dt, yaw, grounded, Some(v), dt);
+                    }
+                    let mut c =
+                        FrameCombatSnapshot::new(1, kind, Vec3::ZERO, yaw, &Default::default());
+                    crate::frame_visuals::brace_weapon(&mut c, 0.);
+                    let aim = c.right_arm_pose.aim_dir;
+                    gait.powered = true;
+                    gait.brace(&mut c);
+                    assert_eq!(c.right_arm_pose.aim_dir, aim);
+                    for m in gait.matrices(kind.base_rig()) {
+                        assert!((Mat4::from_cols_array_2d(&m).determinant() - 1.).abs() < 0.001);
+                    }
+                    (gait.torso * Vec3::Y, gait.feet)
+                };
+                for side in [-1., 1.] {
+                    let (bank, feet) = pose(Vec3::X * side, false);
+                    assert!(bank.x * side > 0.2);
+                    assert!((feet[1].y - feet[0].y) * side > 0.18);
+                    let (lean, boots) = pose(Vec3::Z * side, true);
+                    assert!(lean.z * side > 0.2);
+                    assert!((boots[0].z - boots[1].z) * side > 1.);
+                }
+                let (up, tuck) = pose(Vec3::Y, false);
+                let (down, reach) = pose(Vec3::NEG_Y, false);
+                assert!(up.z > 0.08 && down.z < -0.08);
+                assert!(reach[0].y < tuck[0].y && reach[1].y < tuck[1].y);
+                let (diagonal, _) = pose(vec3(-1., 1., 1.).normalize(), false);
+                assert!(diagonal.z > 0. && diagonal.x < 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn launch_and_braking_load_the_hips_at_the_same_rate_on_each_display() {
+        let sample = |hz: usize| {
+            let mut track = Track::new(Vec3::ZERO);
+            let dt = 1. / hz as f32;
+            let mut loads = [0.; 2];
+            for n in 1..=2 * hz {
+                let step = if n <= hz {
+                    Vec3::NEG_Z * 6.8 * dt
+                } else {
+                    Vec3::ZERO
+                };
+                track.last += step;
+                let mut stride = track.advance(step, 0., true, None, dt);
+                if n == hz / 10 || n == hz + hz / 10 {
+                    let mut c = FrameCombatSnapshot::new(
+                        1,
+                        FrameModelKind::Minuteman,
+                        track.last,
+                        0.,
+                        &Default::default(),
+                    );
+                    let mut neutral = Stride {
+                        inertia: Vec3::ZERO,
+                        ..stride
+                    };
+                    let mut baseline = c;
+                    neutral.brace(&mut baseline);
+                    stride.brace(&mut c);
+                    assert!(stride.drop > neutral.drop + 0.08);
+                    loads[usize::from(n > hz)] = stride.sway.z - neutral.sway.z;
+                }
+            }
+            assert!(track.lean.length() < 0.004);
+            assert!(loads[0] > 0.11 && loads[1] < -0.11);
+            loads
+        };
+        let baseline = sample(60);
+        for hz in [30, 240] {
+            for (a, b) in baseline.into_iter().zip(sample(hz)) {
+                assert!((a - b).abs() < 0.0001, "{hz} Hz: {a} vs {b}");
+            }
+        }
+    }
+
+    fn boot_contacts(
+        mut stride: Stride,
+        kind: FrameModelKind,
+        position: Vec3,
+        yaw: f32,
+    ) -> [Vec3; 4] {
+        let mut c = FrameCombatSnapshot::new(1, kind, position, yaw, &Default::default());
+        crate::frame_visuals::brace_weapon(&mut c, 0.);
+        let aim = c.right_arm_pose.aim_dir;
+        stride.powered = true;
+        stride.footing = 1.;
+        stride.brace(&mut c);
+        assert_eq!(c.right_arm_pose.aim_dir, aim);
+        let model = Mat4::from_rotation_translation(c.tilt_rotation(), c.position);
+        stride
+            .sole_capsules(kind, model)
+            .map(|[x, y, z, _]| vec3(x, y, z))
+    }
+
+    #[test]
+    fn launch_pushes_from_the_resting_boot_and_stopping_turns_one_sole_at_a_time() {
+        for kind in [FrameModelKind::Minuteman, FrameModelKind::Spectre] {
+            for hz in [30, 60, 240] {
+                let dt = 1. / hz as f32;
+                let mut track = Track::new(Vec3::ZERO);
+                track.kind = Some(kind);
+                let idle = track.advance(Vec3::ZERO, 0., true, None, dt);
+                let rest = boot_contacts(idle, kind, Vec3::ZERO, 0.);
+                let movement = Vec3::NEG_Z * 6.8 * dt;
+                track.last += movement;
+                let start = track.advance(movement, 0., true, None, dt);
+                let loaded = boot_contacts(start, kind, track.last, 0.);
+                for j in 0..2 {
+                    assert!(loaded[j].distance(rest[j]) < 0.002);
+                }
+
+                let mut pivot = Track::new(Vec3::ZERO);
+                pivot.kind = Some(kind);
+                // Start early in stance and stop with the other heel still up.
+                pivot.phase = 0.04;
+                let mut yaw = PI - 0.1;
+                let idle = pivot.advance(Vec3::ZERO, yaw, true, None, dt);
+                let planted = boot_contacts(idle, kind, Vec3::ZERO, yaw);
+                for n in 1..=hz / 5 {
+                    yaw = (yaw + 2.5 * dt + PI).rem_euclid(TAU) - PI;
+                    if n == hz / 10 {
+                        pivot.fire();
+                    }
+                    let turn = pivot.advance(Vec3::ZERO, yaw, true, None, dt);
+                    let contacts = boot_contacts(turn, kind, Vec3::ZERO, yaw);
+                    for j in 0..2 {
+                        assert!(contacts[j].distance(planted[j]) < 0.002);
+                    }
+                }
+                assert!(pivot.shoe_yaw[0] < -0.49);
+                for n in 1..=hz / 2 {
+                    let stop = pivot.advance(Vec3::ZERO, yaw, true, None, dt);
+                    let contacts = boot_contacts(stop, kind, Vec3::ZERO, yaw);
+                    if n <= hz / 5 {
+                        for j in 0..2 {
+                            assert!(contacts[j].distance(planted[j]) < 0.002);
+                        }
+                    }
+                }
+                assert!(pivot.settling.is_none());
+                assert!(pivot.shoe_yaw.iter().all(|y| y.abs() < 0.001));
+            }
+        }
+    }
+
+    #[test]
     fn planted_sole_stays_fixed_while_the_torso_turns_and_fires() {
         let mut track = Track::new(Vec3::ZERO);
         track.kind = Some(FrameModelKind::IronwallSapper);
@@ -1204,7 +1482,7 @@ mod tests {
             let yaw = sample as f32 * 0.008;
             let step = Quat::from_rotation_y(yaw) * vec3(0., 0., -0.097);
             track.last += step;
-            let mut stride = track.advance(step, yaw, true, false, 1. / 60.);
+            let mut stride = track.advance(step, yaw, true, None, 1. / 60.);
             let mut c = FrameCombatSnapshot::new(
                 3,
                 FrameModelKind::IronwallSapper,
@@ -1261,7 +1539,7 @@ mod tests {
             let mut track = Track::new(Vec3::ZERO);
             let dt = 1. / rate as f32;
             let advance =
-                |track: &mut Track, grounded| track.advance(Vec3::ZERO, 0., grounded, false, dt);
+                |track: &mut Track, grounded| track.advance(Vec3::ZERO, 0., grounded, None, dt);
             for _ in 0..rate {
                 advance(&mut track, false);
             }
@@ -1286,7 +1564,7 @@ mod tests {
         let mut walk = Track::new(Vec3::ZERO);
         let mut high = [0.0f32; 2];
         for _ in 0..90 {
-            let s = walk.advance(Vec3::NEG_Z * 0.10, 0., true, false, 1. / 60.);
+            let s = walk.advance(Vec3::NEG_Z * 0.10, 0., true, None, 1. / 60.);
             for (height, offset) in high.iter_mut().zip(s.feet) {
                 *height = height.max(offset.y);
             }
@@ -1298,7 +1576,7 @@ mod tests {
         }
         assert!(high.iter().all(|h| *h > 0.48));
         for _ in 0..60 {
-            walk.advance(Vec3::ZERO, 0., true, false, 1. / 60.);
+            walk.advance(Vec3::ZERO, 0., true, None, 1. / 60.);
         }
         assert!(walk.weight < 0.001);
     }

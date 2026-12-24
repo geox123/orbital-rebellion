@@ -239,7 +239,7 @@ pub(super) fn deploy(
     order: Sortie,
     interactive: bool,
 ) -> Result<(), String> {
-    load_sector(state, paths, order.sector, None, Some(order))?;
+    load_sector(state, paths, order.sector, SectorSetup::Practice(order))?;
     state.story_campaign = None;
     state.game_mode = GameMode::MultiplayerSkirmish;
     state.hangar_ui_open = false;

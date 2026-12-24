@@ -13,6 +13,16 @@ pub(crate) fn load(path: &Path, crown: bool) -> Result<image::RgbaImage, String>
     Ok(image)
 }
 
+pub(crate) fn loaded() -> impl Iterator<Item = (&'static Skin, bool)> {
+    [false, true]
+        .into_iter()
+        .filter_map(|crown| get(crown).map(|skin| (skin, crown)))
+}
+
+pub(super) fn get(crown: bool) -> Option<&'static Skin> {
+    SKIN[crown as usize].get()
+}
+
 fn anchor(source: Vec3, dest: Vec3, q: Quat) -> Affine3A {
     Affine3A::from_rotation_translation(q, dest - q * source)
 }
@@ -32,6 +42,7 @@ fn segment(a: Vec3, b: Vec3, x: Vec3, y: Vec3) -> Affine3A {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn append(
     rig: &mut Rig<'_>,
+    skin: &'static Skin,
     crown: bool,
     hips: Vec3,
     belt: Quat,
@@ -40,10 +51,7 @@ pub(super) fn append(
     stock: Vec3,
     aim: Quat,
     feet: Feet,
-) -> bool {
-    let Some(skin) = SKIN[crown as usize].get() else {
-        return false;
-    };
+) {
     let b = &skin.bind;
     let root = (b[18] + b[23]) * 0.5;
     let origin = hips * 0.01 + Vec3::Y * 0.018;
@@ -83,6 +91,11 @@ pub(super) fn append(
     }
     let world = Affine3A::from_rotation_translation(rig.facing, rig.origin);
     let palette = pose.map(|p| world * p);
+    if let (Some(rifle), Some(soldiers)) = (rig.pose.take(), &mut rig.out.soldiers) {
+        soldiers.push(rifle);
+        soldiers.push(super::Pose::field(skin, crown, &palette));
+        return;
+    }
     let normals = palette.map(|p| p.matrix3.inverse().transpose());
     let start = rig.out.outlined_verts.len() as u32;
     rig.out.outlined_verts.extend(skin.vertices.iter().map(|v| {
@@ -107,7 +120,90 @@ pub(super) fn append(
     rig.out
         .outlined_indices
         .extend(skin.indices.iter().map(|i| i + start));
-    true
+}
+
+#[test]
+fn weighted_field_pose_matches_the_cpu_for_both_uniforms() {
+    use super::{DynamicMeshes, Pose, model};
+    let mut cpu = DynamicMeshes::default();
+    let mut gpu = DynamicMeshes {
+        soldiers: Some(Vec::new()),
+        ..Default::default()
+    };
+    // Keep these fixtures separate from the runtime library. Other tests exercise
+    // the segmented fallback without loading a graphics device.
+    static FIXTURES: [OnceLock<Skin>; 2] = [const { OnceLock::new() }; 2];
+    for (crown, file) in [(false, "militia_field.glb"), (true, "crown_pilot.glb")] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/models")
+            .join(file);
+        let skin = FIXTURES[crown as usize].get_or_init(|| decode(&path).unwrap().0);
+        for turn in [0.0, 0.64, -0.85] {
+            let pose = |out: &mut DynamicMeshes, cached| {
+                out.clear();
+                let mut rig = Rig {
+                    out,
+                    origin: vec3(-8.2, 1.3, 12.5),
+                    facing: Quat::from_rotation_y(1.32),
+                    pose: if cached { Some(Pose::new(0.01)) } else { None },
+                };
+                let stock = vec3(11., 132., -7.);
+                let aim = Quat::from_rotation_y(turn) * Quat::from_rotation_x(0.22);
+                let rifle = if cached {
+                    model::field_rifle(!crown)
+                } else {
+                    &model::get(0, !crown, false, 2).musket
+                };
+                rig.place(rifle, stock, aim);
+                append(
+                    &mut rig,
+                    skin,
+                    crown,
+                    vec3(0., 85., -2.),
+                    Quat::IDENTITY,
+                    Quat::from_rotation_y(turn * 0.48),
+                    Quat::from_rotation_z(-0.12),
+                    stock,
+                    aim,
+                    [
+                        (vec3(10., 3., -21.), Quat::from_rotation_x(turn)),
+                        (vec3(-11., 1., 19.), Quat::IDENTITY),
+                    ],
+                );
+            };
+            pose(&mut cpu, false);
+            pose(&mut gpu, true);
+            assert!(gpu.outlined_verts.is_empty() && gpu.outlined_indices.is_empty());
+            let parts = gpu.soldiers.as_ref().unwrap();
+            assert_eq!(parts.len(), 2);
+            let mut start = 0;
+            let mut first = 0;
+            for part in parts {
+                let (vertices, indices) = part.posed_mesh();
+                let expected = &cpu.outlined_verts[start..start + vertices.len()];
+                for (v, reference) in vertices.iter().zip(expected) {
+                    assert!(Vec3::from(v.position).distance(reference.position.into()) < 0.00001);
+                    assert!(Vec3::from(v.normal).distance(reference.normal.into()) < 0.00001);
+                    assert_eq!(
+                        (v.uv, v.color, v.material_id),
+                        (reference.uv, reference.color, reference.material_id)
+                    );
+                }
+                assert!(
+                    indices
+                        .iter()
+                        .map(|i| i + start as u32)
+                        .eq(cpu.outlined_indices[first..first + indices.len()]
+                            .iter()
+                            .copied())
+                );
+                first += indices.len();
+                start += vertices.len();
+            }
+            assert_eq!(first, cpu.outlined_indices.len());
+            assert_eq!(start, cpu.outlined_verts.len());
+        }
+    }
 }
 
 #[test]

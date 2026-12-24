@@ -170,12 +170,30 @@ pub struct TracerSnapshot {
     pub weapon: WeaponKind,
 }
 
+/// First contact on the firing tick, before damage can remove the surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShotContact {
+    /// Index into the current SectorScene's colliders and the world-space normal.
+    Scenery {
+        collider: usize,
+        normal: Vec3,
+    },
+    Armor,
+    Shield,
+    Dummy,
+    Infantry,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CombatEvent {
     WeaponFired {
         weapon: WeaponKind,
+        /// The ballistic ray starts at the Pilot's eye or the Frame's wrist.
         origin: Vec3,
+        /// Matches TracerSnapshot::start even when the Pilot aims from the eye.
+        muzzle: Vec3,
         end: Vec3,
+        contact: Option<ShotContact>,
         hit_target: bool,
     },
     DummyDamaged {

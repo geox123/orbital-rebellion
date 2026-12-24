@@ -153,9 +153,30 @@ fn bridge_collapse_exposes_the_creek_and_reopens_the_direct_route() {
     assert!(sim.autonomous_routes[&partner_id].path.len() > 1);
     stage(&mut sim, south);
     fire(&mut sim, vec3(-36., 3.2, 5.));
+    let shot = sim.drain_events().into_iter().find_map(|ev| match ev {
+        CombatEvent::WeaponFired {
+            origin,
+            muzzle,
+            end,
+            contact: Some(ShotContact::Scenery { collider, normal }),
+            hit_target: true,
+            ..
+        } => Some((origin, muzzle, end, collider, normal)),
+        _ => None,
+    });
+    let (origin, muzzle, end, collider, normal) = shot.expect("contact before collapse");
     let pieces = sim.broken_cover();
     assert_eq!(pieces.len(), 4, "first trace {:?}", sim.active_tracers());
     assert_eq!(pieces[0].name, "BridgeWallSouth1");
+    assert_eq!(scene.colliders[collider].name, pieces[0].name);
+    assert!(normal.dot(pieces[0].direction) < 0.);
+    assert_eq!(origin, muzzle);
+    assert_eq!(end, pieces[0].impact);
+    assert!(
+        sim.active_tracers()
+            .iter()
+            .any(|t| t.start == muzzle && t.end == end)
+    );
     assert!(pieces.iter().any(|p| p.name == "BridgeDeck1"));
     assert!(pieces.iter().all(|p| p.name.ends_with('1')));
     assert!(
@@ -307,10 +328,12 @@ fn ironwall_boost_breaches_the_first_solid_at_the_predicted_contact() {
 fn rail_hits_must_be_consecutive_and_local_to_one_bay() {
     let (_, mut sim) = sector("concord_valley");
     let shot = |sim: &mut HeadlessSimulation, x| {
+        let muzzle = vec3(x, 5., -4.);
+        let trace = sim.trace_combat_targets(muzzle, Vec3::NEG_Z, 8., None);
         assert!(sim.frame_shot_breaks_cover(
-            vec3(x, 5., -4.),
+            trace.scenery.unwrap().0,
+            muzzle + Vec3::NEG_Z * trace.distance,
             Vec3::NEG_Z,
-            8.,
             FrameWeaponKind::FrameRailMusket
         ));
     };

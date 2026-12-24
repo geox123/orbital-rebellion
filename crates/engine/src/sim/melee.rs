@@ -3,6 +3,8 @@
 
 use super::*;
 
+mod bots;
+
 #[cfg(test)]
 mod tests;
 
@@ -83,6 +85,8 @@ pub(super) struct MeleeState {
     chain: Option<(MeleeKind, f32)>,
     stagger: HashMap<u32, f32>,
     hits: Vec<MeleeHit>,
+    // Independent from the Pilot input, charge and combo clocks.
+    rushes: Vec<bots::Rush>,
 }
 
 impl MeleeState {
@@ -247,7 +251,7 @@ impl HeadlessSimulation {
             state.pose = Some(MeleePose {
                 frame_id: frame.id,
                 kind,
-                boosted: frame.dash_remaining > 0.,
+                boosted: frame.boosting(),
                 phase: 0.,
                 charging: false,
                 charge: 0.,
@@ -257,7 +261,7 @@ impl HeadlessSimulation {
             return;
         };
         let (rise, _, _) = pose.kind.timing();
-        pose.boosted |= frame.dash_remaining > 0. && pose.phase < 0.5;
+        pose.boosted |= frame.boosting() && pose.phase < 0.5;
         pose.charging =
             held && pose.phase <= 0.30 && !matches!(pose.kind, MeleeKind::Bash | MeleeKind::Plunge);
         if pose.charging && state.belt.is_some() {
@@ -272,7 +276,7 @@ impl HeadlessSimulation {
             frame.velocity.y = frame.velocity.y.min(-7.) - 34. * dt;
         }
 
-        if pose.phase < 0.5 || frame.dash_remaining > 0. {
+        if pose.phase < 0.5 || frame.boosting() {
             // A dash supplies the lunge and consumes the normal dash cooldown.
             // Other Frames use limb hitboxes, not world solids. Brake before
             // crossing a target's center so the fist can connect on the way in.
@@ -323,7 +327,7 @@ impl HeadlessSimulation {
                     }
                     pose.phase = 0.50;
                     let strike = *pose;
-                    self.strike(frame, forward, strike);
+                    self.strike(frame, forward, strike, None);
                 }
             }
         } else {
@@ -335,7 +339,13 @@ impl HeadlessSimulation {
         }
     }
 
-    fn strike(&mut self, frame: FrameSnapshot, forward: Vec3, pose: MeleePose) {
+    fn strike(
+        &mut self,
+        frame: FrameSnapshot,
+        forward: Vec3,
+        pose: MeleePose,
+        reserved: Option<u32>,
+    ) {
         use MeleeKind::*;
         let hammer = matches!(
             frame.kind,
@@ -391,11 +401,23 @@ impl HeadlessSimulation {
             if target.is_none() && distance >= reach {
                 continue;
             }
+            // A bot commits to one opponent. A new obstruction or a dodge
+            // can spoil the strike, even after the lunge has begun.
+            if let Some(enemy) = reserved
+                && !matches!(target, Some(CombatHitTarget::FrameLimb { frame_id, .. }) if frame_id == enemy)
+            {
+                return;
+            }
             hit.position = origin + dir * distance;
             hit.direction = dir;
             match target {
                 Some(target) => {
-                    if let Some(faction) = self.skirmish.as_ref().map(|d| d.config.pilot_faction) {
+                    let attacker = if reserved.is_some() {
+                        self.frame_owner_faction(frame.id)
+                    } else {
+                        self.skirmish.as_ref().map(|d| d.config.pilot_faction)
+                    };
+                    if let Some(faction) = attacker {
                         let team = match target {
                             CombatHitTarget::FrameLimb { frame_id, .. } => {
                                 self.frame_owner_faction(frame_id)

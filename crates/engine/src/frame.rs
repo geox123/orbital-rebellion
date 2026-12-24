@@ -670,6 +670,13 @@ impl ReactorOverdriveState {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum AirDash {
+    Ready,
+    Active(Vec3),
+    Spent,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct FrameSnapshot {
     pub id: u32,
     pub kind: FrameModelKind,
@@ -684,6 +691,10 @@ pub struct FrameSnapshot {
     pub critical_eject_warning: bool,
     pub dash_cooldown: f32,
     pub dash_remaining: f32,
+    pub ground_boost: bool,
+    pub(crate) boost_held: bool,
+    pub(crate) air_dash: AirDash,
+    pub(crate) lift_hold: f32,
     pub hop_cooldown: f32,
     pub occupied_by_pilot: bool,
     pub mobility: MobilityMultipliers,

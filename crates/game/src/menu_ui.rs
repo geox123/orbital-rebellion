@@ -12,6 +12,7 @@ use crate::renderer::CameraView;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppScreen {
     TitleMenu,
+    Operation,
     Deployment,
     MultiplayerModal,
     StagingLobby,
@@ -70,6 +71,7 @@ pub enum TitleAction {
     OpenMultiplayerModal,
     OpenBarnHangarFoundry,
     OpenDeployment,
+    OpenMillrace,
     PracticeSector(DeploymentSector),
     Quit,
 }
@@ -407,7 +409,10 @@ pub fn draw_title_menu(ctx: &egui::Context, story_save: Option<StorySaveSummary>
                 .show(ui, |ui| {
                     draw_wordmark(ui, scale);
                     ui.add_space(10.0 * scale);
-                    if title_button(ui, "FRAME DEPLOYMENT", MenuRow::Primary, scale) {
+                    if title_button(ui, "OPERATION MILLRACE", MenuRow::Primary, scale) {
+                        action = TitleAction::OpenMillrace;
+                    }
+                    if title_button(ui, "FRAME DEPLOYMENT", MenuRow::Standard, scale) {
                         action = TitleAction::OpenDeployment;
                     }
                     if let Some(save) = story_save {
@@ -1573,6 +1578,22 @@ mod tests {
             }
         }
         panic!("missing {text}");
+    }
+
+    #[test]
+    fn operation_is_available_with_or_without_campaign_progress() {
+        for save in [None, Some(StorySaveSummary {
+            stage: StoryStage::Mission2ConcordDefense,
+            bond_level: 3,
+        })] {
+            let ctx = egui::Context::default();
+            ctx.set_fonts(crate::fonts::game_fonts());
+            let mut action = TitleAction::None;
+            let mut menu = |ctx: &egui::Context| action = draw_title_menu(ctx, save);
+            let pos = visible_label(&ctx, "OPERATION MILLRACE", &mut menu);
+            click_at(&ctx, pos, &mut menu);
+            assert_eq!(action, TitleAction::OpenMillrace);
+        }
     }
 
     #[test]

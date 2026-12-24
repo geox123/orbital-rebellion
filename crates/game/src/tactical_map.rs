@@ -26,6 +26,7 @@ pub fn draw_tactical_map(
     frames: &[FrameSnapshot],
     pip_texture_id: egui::TextureId,
     current_focus: Vec3,
+    orders: Option<&crate::millrace::Orders>,
 ) -> TacticalMapUiResult {
     let mut commands = Vec::new();
     let mut pip_focus = current_focus;
@@ -41,7 +42,10 @@ pub fn draw_tactical_map(
             ui.horizontal(|ui| {
                 ui.colored_label(
                     egui::Color32::from_rgb(130, 178, 255),
-                    format!("CONTINENTAL MILITIA: {:.0}", skirmish.militia_tickets),
+                    orders.map_or_else(
+                        || format!("CONTINENTAL MILITIA: {:.0}", skirmish.militia_tickets),
+                        |o| format!("MILLRACE   /   {}", o.title),
+                    ),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.button("CLOSE [TAB]").clicked() {
@@ -49,7 +53,10 @@ pub fn draw_tactical_map(
                     }
                     ui.colored_label(
                         egui::Color32::from_rgb(245, 110, 110),
-                        format!("ORBITAL CROWN: {:.0}", skirmish.crown_tickets),
+                        orders.map_or_else(
+                            || format!("ORBITAL CROWN: {:.0}", skirmish.crown_tickets),
+                            |o| format!("{:02}:{:02}", o.seconds / 60, o.seconds % 60),
+                        ),
                     );
                 });
             });

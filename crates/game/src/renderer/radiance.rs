@@ -370,12 +370,8 @@ impl GpuRenderer {
         self.draw_sector_views(&mut pass, 3);
         // Skip the private first-person viewmodel for the same reason we
         // exclude it from the world shadow and planar reflection passes.
-        let world = &self.dynamic_outlined;
-        if self.world_start < world.index_count {
-            pass.set_vertex_buffer(0, world.vb.slice(..));
-            pass.set_index_buffer(world.ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(self.world_start..world.index_count, 0, 0..3);
-        }
+        self.draw_details(&mut pass, self.world_start, 3);
+        self.rigid.draw(&mut pass, 3);
         for (i, draw) in draws.iter().enumerate() {
             let mesh = &self.rig_for(draw.origin_kind).parts[draw.part as usize];
             if mesh.index_count == 0 {

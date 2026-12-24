@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use glam::Vec3;
 use orbital_rebellion_engine::{
-    CombatEvent, FIXED_DT, HeadlessSimulation, PilotInput, PilotTuning, SectorScene,
+    CombatEvent, FIXED_DT, HeadlessSimulation, PilotInput, PilotTuning, SectorScene, ShotContact,
     WeaponCatalog, WeaponKind,
 };
 
@@ -147,6 +147,74 @@ fn aim_pitch(from: Vec3, to: Vec3) -> f32 {
 }
 
 #[test]
+fn pilot_shots_preserve_the_eye_ray_and_distinguish_stone_from_open_sky() {
+    let scene = SectorScene::load_glb(repo_path("assets/scenes/colonial_courtyard.glb")).unwrap();
+    let tuning = PilotTuning::load_ron(repo_path("assets/tuning/pilot.ron")).unwrap();
+    let mut sim = HeadlessSimulation::new(&scene, tuning);
+    for pitch in [-0.22, 1.45] {
+        sim.set_pilot_pose(Vec3::new(-7.8, 0.05, 1.5), 0., pitch);
+        settle(&mut sim, 12);
+        sim.step(
+            PilotInput {
+                fire: true,
+                ..Default::default()
+            },
+            FIXED_DT,
+        );
+        let CombatEvent::WeaponFired {
+            origin,
+            muzzle,
+            end,
+            hit_target,
+            contact,
+            ..
+        } = sim.drain_events().pop().unwrap()
+        else {
+            panic!("missing Pilot shot");
+        };
+        let tracer = sim.active_tracers().last().unwrap();
+        assert_eq!((muzzle, end), (tracer.start, tracer.end));
+        assert!(origin.distance(muzzle) > 0.5);
+        assert!(!hit_target);
+        if pitch < 0. {
+            let Some(ShotContact::Scenery { collider, normal }) = contact else {
+                panic!("missing stone contact");
+            };
+            assert_eq!(scene.colliders[collider].name, "CoverWallWest");
+            assert!(normal.dot(Vec3::Z) > 0.999);
+            assert!((end.z + 2.075).abs() < 0.001);
+        } else {
+            assert_eq!(contact, None);
+        }
+    }
+}
+
+#[test]
+fn pilot_shots_report_only_the_shield_that_mitigated_the_hit() {
+    let mut sim = load_combat_sim();
+    let frame = sim.frames()[0];
+    sim.set_frame_pose(frame.id, frame.position, std::f32::consts::PI);
+    let start = frame.position + Vec3::new(0., 2.7, 5.);
+    for (raised, expected) in [(false, ShotContact::Armor), (true, ShotContact::Shield)] {
+        settle(&mut sim, 12);
+        sim.set_pilot_pose(start, 0., 0.);
+        sim.set_frame_shield_raised(frame.id, raised);
+        sim.step(
+            PilotInput {
+                fire: true,
+                ..Default::default()
+            },
+            FIXED_DT,
+        );
+        assert!(sim.drain_events().iter().any(|event| matches!(
+            event,
+            CombatEvent::WeaponFired { contact: Some(kind), hit_target: true, .. }
+                if *kind == expected
+        )));
+    }
+}
+
+#[test]
 fn armored_dummies_take_damage_blocked_by_walls_and_emit_destroyed_event() {
     let mut sim = load_combat_sim();
     assert_eq!(sim.dummies().len(), 3, "expected 3 armored courtyard dummies");
@@ -179,6 +247,14 @@ fn armored_dummies_take_damage_blocked_by_walls_and_emit_destroyed_event() {
         west_after.health, 120.0,
         "expected CoverWallWest to block shot aimed at TargetDummy_WestCover"
     );
+    assert!(sim.drain_events().iter().any(|event| matches!(
+        event,
+        CombatEvent::WeaponFired {
+            contact: Some(ShotContact::Scenery { .. }),
+            hit_target: false,
+            ..
+        }
+    )));
 
     // 2. Clear sightline to TargetDummy_WellNorth (100 HP; M76 deals 24 dmg -> 5 shots destroy).
     let north_dummy = sim
@@ -207,6 +283,9 @@ fn armored_dummies_take_damage_blocked_by_walls_and_emit_destroyed_event() {
         );
         for ev in sim.drain_events() {
             match ev {
+                CombatEvent::WeaponFired { contact, .. } => {
+                    assert_eq!(contact, Some(ShotContact::Dummy));
+                }
                 CombatEvent::DummyDamaged { dummy_id, .. } if dummy_id == north_dummy.id => {
                     damaged_events += 1;
                 }

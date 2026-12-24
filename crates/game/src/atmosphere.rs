@@ -7,6 +7,7 @@ use orbital_rebellion_engine::{HeadlessSimulation, SceneVertex};
 use crate::{ActiveSector, combat_visuals::DynamicMeshes, renderer::CameraView};
 
 mod rain;
+pub(crate) use rain::water_level;
 
 const GLOW: u32 = 20;
 const SOLID: u32 = 21;
@@ -15,6 +16,26 @@ const SPRAY: u32 = 41;
 const FLAME: u32 = 42;
 const BEACON: u32 = 47;
 const RAIN: u32 = 48;
+const GUST: f32 = 1.63;
+const CROSSWIND: Vec3 = Vec3::new(0.93, 0., 0.44);
+
+/// Emitted by the same sources as the fire and lighthouse particles. Keep
+/// these out of the short-lived combat light slots so a shot cannot evict them.
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+pub(crate) struct WeatherLights {
+    fires: [[f32; 4]; 10],
+    beacon: [f32; 4],
+    beam: [f32; 4],
+}
+
+fn wind(sector: ActiveSector) -> Vec3 {
+    match sector {
+        ActiveSector::CoastalStarFort => Vec3::new(5.7, 0., 3.3),
+        ActiveSector::BarnHangar => Vec3::ZERO,
+        _ => Vec3::new(2.9, 0., 1.4),
+    }
+}
 
 /// The two axes are half-extents. Colors are straight-alpha linear RGB.
 pub(crate) fn quad(
@@ -52,6 +73,7 @@ struct Air<'a> {
     right: Vec3,
     up: Vec3,
     time: f32,
+    wind: Vec3,
     high: bool,
 }
 
@@ -67,6 +89,17 @@ fn fade(age: f32) -> f32 {
 }
 
 impl Air<'_> {
+    // Integrate the rain gust from emission to the current time. Keeping
+    // the interval short also avoids subtracting large world positions.
+    fn drift(&self, seconds: f32) -> Vec3 {
+        if self.wind == Vec3::ZERO {
+            return Vec3::ZERO;
+        }
+        let before = ((self.time - seconds) * GUST).cos();
+        let now = (self.time * GUST).cos();
+        self.wind * seconds + CROSSWIND * ((before - now) / GUST)
+    }
+
     fn visible(&self, center: Vec3, margin: f32) -> bool {
         let offset = center - self.eye;
         let depth = offset.dot(self.forward) + margin;
@@ -98,37 +131,68 @@ impl Air<'_> {
     fn smoke(&mut self, start: Vec3, size: f32, burning: bool) {
         let phase = start.x * 0.173 + start.z * 0.62;
         let count = if self.high { 34 } else { 18 };
+        let life = 7.6 + size * 0.82;
         for i in 0..count {
-            let age = (self.time / 9.0 + phase + i as f32 / count as f32).rem_euclid(1.);
-            let swirl = self.time * 0.75 + 4.1 * i as f32;
-            let radius = size * (0.69 + 4.4 * age);
-            let drift = Vec3::new(
-                6.8 * age * age + 0.8 * age * (phase + age * 9.).sin(),
-                15. * age,
-                2. * age + age * (phase + self.time * 0.31).cos(),
-            );
-            let puff =
-                start + drift * size + Vec3::new(swirl.cos(), 0., swirl.sin()) * (0.26 * radius);
-            let alpha = fade(age) * (1. - age) * if self.high { 0.28 } else { 0.42 };
-            let color = if burning {
-                [0.091, 0.075, 0.083, alpha]
+            // The hot column rises first. As it cools, it spreads out and
+            // travels farther downwind. Every third puff rolls off the rim.
+            let age = (self.time / life + phase + (i as f32 + 0.64 * variation(i)) / count as f32)
+                .rem_euclid(1.);
+            let seconds = life * age;
+            let rim = i % 3 == 1;
+            let roll = 2.35 * (self.time - seconds) + phase + age * 7.1;
+            let (s, c) = (roll + variation(125 + i) * 1.6).sin_cos();
+            let width = size * (0.78 + 4.15 * age) * (0.88 + 0.21 * variation(311 + i));
+            let radius = if rim { 0.68 * width } else { width };
+            let curl = Vec3::new(-0.46 * s, 0.51 * c, s) * width * if rim { 0.69 } else { 0.25 };
+            let puff = start
+                + Vec3::Y * (size * age * (20. - 5. * age))
+                + self.drift(seconds) * (0.09 + 0.48 * age)
+                + curl;
+            // Fade out before a single near-eye billboard fills the screen.
+            let coverage = ((puff - self.eye).dot(self.forward) / radius - 0.4).clamp(0., 1.);
+            let alpha = coverage * fade(age) * (1. - age) * if self.high { 0.41 } else { 0.59 };
+            let (rgb, opacity) = if burning {
+                let heat = (1. - seconds * 0.54).max(0.).powi(2);
+                let soot = Vec3::new(0.067, 0.059, 0.064).lerp(Vec3::new(0.32, 0.36, 0.41), age);
+                (soot + Vec3::new(0.71, 0.18, 0.021) * heat, alpha)
             } else {
-                [0.46, 0.42, 0.39, alpha * 0.75]
+                let steam = Vec3::new(0.35, 0.31, 0.27).lerp(Vec3::new(0.69, 0.72, 0.75), age);
+                (steam, alpha * 0.76)
             };
-            self.plume(puff, radius, radius * 1.18, color, SMOKE);
+            self.plume(
+                puff,
+                radius,
+                radius * 1.05,
+                rgb.extend(opacity).to_array(),
+                SMOKE,
+            );
         }
     }
 
     fn fire(&mut self, source: Vec3, r: f32) {
         let clock = self.time + source.x * 0.57 + source.z;
         let flicker = 1. + 0.11 * (clock * 16.).sin() + 0.08 * (clock * 27.).cos();
+        if let Some(light) = self
+            .out
+            .weather_lights
+            .fires
+            .iter_mut()
+            .find(|p| p[3] == 0.)
+        {
+            *light = (source + Vec3::Y * (0.76 * r))
+                .extend(r * flicker)
+                .to_array();
+        }
         self.glow(source, 2.5 * r, 1.9 * r, [1., 0.22, 0.017, 0.7 * flicker]);
         for i in 0..if self.high { 18 } else { 10 } {
             let offset = variation(i + 274) - 0.5;
-            let age = (clock * (0.72 + variation(i) * 0.49) + variation(i + 34)).rem_euclid(1.);
-            let x = offset * (1.55 - age) + age * age * 0.83 + 0.13 * (age * 9. + clock).sin();
+            let rate = 0.72 + variation(i) * 0.49;
+            let age = (clock * rate + variation(i + 34)).rem_euclid(1.);
+            let x = offset * (1.55 - age) + 0.13 * (age * 9. + clock).sin();
             let h = age * (1.9 + variation(i + 173) * 1.16);
-            let p = source + Vec3::new(x, h, variation(i + 44) - 0.5) * r;
+            let p = source
+                + Vec3::new(x, h, variation(i + 44) - 0.5) * r
+                + self.drift(age / rate) * (age * 0.22);
             self.plume(
                 p,
                 r * (0.68 - 0.38 * age),
@@ -143,19 +207,21 @@ impl Air<'_> {
     fn sparks(&mut self, source: Vec3, r: f32) {
         let phase = source.x * 0.17 + source.y;
         for i in 0..if self.high { 21 } else { 12 } {
-            let age =
-                (self.time / (1.7 + variation(i + 84)) + variation(i + 17) + phase).rem_euclid(1.);
+            let life = 1.7 + variation(i + 84);
+            let age = (self.time / life + variation(i + 17) + phase).rem_euclid(1.);
             let spin = age * 5. + variation(i) * std::f32::consts::TAU;
+            let drift = self.drift(age * life) * (0.34 * age);
             let p = source
+                + drift
                 + Vec3::new(
-                    (0.21 + 0.64 * age) * spin.sin() + age * age * 2.,
+                    (0.21 + 0.64 * age) * spin.sin(),
                     age * (3.2 + variation(i + 12) * 3.6),
                     spin.cos() * (0.45 + age),
                 ) * r;
             let width = (0.008 + 0.026 * variation(i + 51)) * r.sqrt();
             self.streak(
                 p,
-                Vec3::new(0.7 * age, 1., 0.) * width * 3.7,
+                (Vec3::Y + drift * 0.31) * width * 3.7,
                 width,
                 [1., 0.45, 0.065, fade(age)],
             );
@@ -165,16 +231,19 @@ impl Air<'_> {
     fn leaves(&mut self, valley: bool) {
         let width = 42.;
         for i in 0..if self.high { 84 } else { 52 } {
-            let age = (self.time / (5.8 + variation(i + 82) * 5.) + variation(i)).fract();
+            let life = 5.8 + variation(i + 82) * 5.;
+            let age = (self.time / life + variation(i)).fract();
             let spin = self.time * (1.6 + variation(i + 91)) + i as f32;
-            let mut x = width * (variation(i + 34) - 0.5) + age * 6. - 4. + (spin * 0.41).sin();
-            let mut z = width * (variation(i + 418) - 0.5) + age * 1.9 + (spin * 0.64).cos();
+            let drift = self.drift(life * age) * (0.26 + 0.15 * variation(i + 100));
+            let flutter = (spin * 1.7).sin();
+            let mut x = width * (variation(i + 34) - 0.5) + drift.x - 4. + (spin * 0.41).sin();
+            let mut z = width * (variation(i + 418) - 0.5) + drift.z + (spin * 0.64).cos();
             if valley {
                 // Repeat in world space. Wrap only at the invisible edges of the volume.
                 x += ((self.eye.x - x) / width).round() * width;
                 z += ((self.eye.z - z) / width).round() * width;
             }
-            let height = (1. - age) * (6. + 6. * variation(i + 46)) + 0.23 * spin.sin();
+            let height = (1. - age) * (6. + 6. * variation(i + 46)) + 0.22 * (1. + flutter);
             let p = Vec3::new(x, height, z);
             if !self.visible(p, 0.26) {
                 continue;
@@ -186,35 +255,44 @@ impl Air<'_> {
             if alpha < 0.03 {
                 continue;
             }
-            let (s, c) = spin.sin_cos();
-            let span = 0.018 + variation(i + 2) * 0.034;
-            let side = (self.right * c + self.up * s) * span;
-            let folded = (self.up * c - self.right * s) * (0.6 * span * (spin * 1.7).sin());
-            let color = match i % 3 {
-                0 => [0.26, 0.095, 0.028, alpha],
-                1 => [0.13, 0.049, 0.02, alpha],
-                _ => [0.47, 0.25, 0.078, alpha],
+            // Spin around a tilted vein in world space. The same leaf is
+            // edge-on at different times to a Pilot and its reflection.
+            let (s, c) = (spin * 0.67).sin_cos();
+            let (pitch, level) = (flutter * 0.65).sin_cos();
+            let (roll, flat) = (spin + 0.61 * flutter).sin_cos();
+            let horizontal = Vec3::new(c, 0., s);
+            let span = 0.024 + variation(i + 2) * 0.033;
+            let vein = (horizontal * level + Vec3::Y * pitch) * span;
+            let across = (Vec3::new(-s, 0., c) * flat
+                + (Vec3::Y * level - horizontal * pitch) * roll)
+                * (0.62 * span);
+            let tint = match i % 3 {
+                0 => Vec3::new(0.26, 0.095, 0.028),
+                1 => Vec3::new(0.13, 0.049, 0.02),
+                _ => Vec3::new(0.47, 0.25, 0.078),
             };
-            quad(self.out, p, side + folded, side - folded, color, SOLID);
+            let rgb = tint * (0.72 + 0.53 * (flat * level).abs());
+            quad(
+                self.out,
+                p,
+                vein + across,
+                vein - across,
+                rgb.extend(alpha).to_array(),
+                SOLID,
+            );
         }
     }
 
     fn rain(&mut self, sector: ActiveSector, rainfall: Option<&HeadlessSimulation>) {
         let storm = sector == ActiveSector::CoastalStarFort;
-        let wind = if storm {
-            Vec3::new(5.7, -24., 3.3)
-        } else {
-            Vec3::new(2.9, -19., 1.4)
-        };
+        let wind = self.wind.with_y(if storm { -24. } else { -19. });
         // Integrate the gust analytically so the direction of each streak
         // follows its actual trajectory, even after a camera cut.
-        let phase = 1.63 * self.time;
-        let crosswind = Vec3::new(0.93, 0., 0.44);
         if let Some(sim) = rainfall {
-            self.downpour(sector, sim, wind, crosswind);
+            self.downpour(sector, sim, wind, CROSSWIND);
         } else {
-            let velocity = wind + crosswind * phase.sin();
-            let travel = wind * self.time + crosswind * ((1. - phase.cos()) / 1.63);
+            let velocity = wind + CROSSWIND * (GUST * self.time).sin();
+            let travel = rain::travel(wind, CROSSWIND, self.time);
             let span = Vec3::new(31., 27., 31.);
             let count = if self.high { 1400 } else { 700 };
             for i in 0..count {
@@ -222,7 +300,10 @@ impl Air<'_> {
                     Vec3::new(variation(i), variation(i + 1800), variation(i + 3600)) * span;
                 let drift = origin + travel * (0.95 + 0.13 * variation(i + 5400));
                 let p = drift + ((self.eye - drift) / span).round() * span;
-                if !self.visible(p, 0.45) || sheltered(sector, p) {
+                if !self.visible(p, 0.45)
+                    || sheltered(sector, p)
+                    || (p.y < 0. && water_level(sector, p, self.time).is_some_and(|y| p.y < y))
+                {
                     continue;
                 }
                 let distance = self.eye.distance(p);
@@ -242,45 +323,22 @@ impl Air<'_> {
                 }
             }
         }
-        // Low banks of mist slide between buildings and across the valley floor.
-        for i in 0..if self.high { 28 } else { 14 } {
-            let age = (self.time / 26. + variation(i + 73)).fract();
-            let x = (variation(i + 21) - 0.5) * 65. + age * 19.;
-            let z = (variation(i) - 0.5) * 65. + age * 8.;
-            let low = i % 3 == 0;
-            let height = if low {
-                0.25
-            } else {
-                0.45 + variation(i + 81) * 1.7
-            };
-            let pos = Vec3::new(x, height, z) + crosswind * (0.32 * (1. - phase.cos()));
-            let p = pos + ((self.eye - pos) / 65.).round() * Vec3::new(65., 0., 65.);
-            let d = self.eye.distance(p);
-            let opacity =
-                fade(age) * ((d - 5.) * 0.13).clamp(0., 1.) * ((28. - d) * 0.14).clamp(0., 1.);
-            self.plume(
-                p,
-                7. + variation(i + 120) * 6.,
-                if low {
-                    0.73
-                } else {
-                    1.1 + variation(i + 189) * 2.3
-                },
-                [0.52, 0.57, 0.63, 0.14 * opacity],
-                SPRAY,
-            );
-        }
+        self.wind_mist(sector, rainfall);
     }
 
     // The lens centre follows the lantern gallery in build_coastal_star_fort_glb.
-    // Each rotating beam is a depth-tested slice through the illuminated air.
+    // Keep a depth-tested slice for the mirror and simpler lighting paths.
     fn beacon(&mut self) {
         let lamp = Vec3::new(-61., 27.66, -97.);
+        let (s, c) = (self.time * 0.54 - 0.18).sin_cos();
+        if self.high {
+            self.out.weather_lights.beacon = lamp.extend(76.).to_array();
+            self.out.weather_lights.beam = Vec3::new(c, -0.14, s).normalize().extend(0.).to_array();
+        }
         if !self.visible(lamp, 68.) {
             return;
         }
         let view = (self.eye - lamp).normalize_or(Vec3::Z);
-        let (s, c) = (self.time * 0.54 - 0.18).sin_cos();
         let mut flash = 0.0_f32;
         for sign in [-1., 1.] {
             let dir = Vec3::new(c * sign, -0.14, s * sign).normalize();
@@ -435,6 +493,7 @@ pub fn append_atmosphere(
         right,
         up: right.cross(forward),
         time,
+        wind: wind(sector),
         high: quality > 1,
     };
     if sector != ActiveSector::BarnHangar {
@@ -519,6 +578,76 @@ mod tests {
     };
 
     #[test]
+    fn smoke_follows_the_rain_gust_and_cools_as_it_spreads() {
+        let plume = |sector| {
+            let mut meshes = DynamicMeshes::default();
+            let mut air = Air {
+                out: &mut meshes,
+                eye: Vec3::new(0., 7., 48.),
+                forward: Vec3::NEG_Z,
+                right: Vec3::X,
+                up: Vec3::Y,
+                time: 12.5,
+                wind: wind(sector),
+                high: true,
+            };
+            let travel = |t| rain::travel(air.wind, CROSSWIND, t);
+            for age in [0., 1. / 240., 1. / 30., 4.25, 8.] {
+                let expected = travel(air.time) - travel(air.time - age);
+                assert!(air.drift(age).abs_diff_eq(expected, 0.00002));
+            }
+            air.smoke(Vec3::ZERO, 1., true);
+            let puffs = meshes.particle_verts.as_chunks::<4>().0;
+            assert!((25..=34).contains(&puffs.len()));
+            let mut hot = false;
+            let mut cool = false;
+            let mut downwind = 0.;
+            for quad in puffs {
+                let center =
+                    (Vec3::from_array(quad[0].position) + Vec3::from_array(quad[2].position)) * 0.5;
+                let [r, _, b, _] = quad[0].color;
+                hot |= center.y < 3. && r > b * 2.;
+                cool |= center.y > 10. && b > r;
+                downwind += center.x;
+            }
+            assert!(hot && cool);
+            downwind / puffs.len() as f32
+        };
+        assert!(plume(ActiveSector::CoastalStarFort) > 1.5 * plume(ActiveSector::Courtyard));
+    }
+
+    #[test]
+    fn turning_the_camera_does_not_rotate_falling_leaves() {
+        let leaves = |yaw| {
+            let mut meshes = DynamicMeshes::default();
+            append_atmosphere(
+                &mut meshes,
+                ActiveSector::Courtyard,
+                CameraView { yaw, ..CAMERA },
+                1.,
+                2,
+                None,
+            );
+            meshes
+                .particle_verts
+                .into_iter()
+                .filter(|v| v.material_id == SOLID)
+                .map(|v| v.position)
+                .collect::<Vec<_>>()
+        };
+        let before = leaves(0.);
+        let after = leaves(0.15);
+        assert!(before.len() <= 84 * 4);
+        assert!(
+            before
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|leaf| after.as_chunks::<4>().0.contains(leaf))
+        );
+    }
+
+    #[test]
     fn particles_sort_with_existing_effects_and_obey_quality() {
         let mut meshes = DynamicMeshes::default();
         for z in [10., -100.] {
@@ -530,6 +659,31 @@ mod tests {
         assert_eq!(meshes.particle_indices[0], 4);
         assert!(meshes.particle_indices.contains(&0));
         assert!(meshes.particle_verts.iter().any(|v| v.material_id == SOLID));
+    }
+
+    #[test]
+    fn fires_and_beacon_follow_their_emitters_and_clear_between_sectors() {
+        let mut meshes = DynamicMeshes::default();
+        let mut lights = |sector, t, quality| {
+            meshes.clear();
+            append_atmosphere(&mut meshes, sector, CAMERA, t, quality, None);
+            meshes.weather_lights
+        };
+        let fort = ActiveSector::CoastalStarFort;
+        let a = lights(fort, 0., 2);
+        let b = lights(fort, 1., 2);
+        assert!(a.fires.iter().all(|p| p[3] > 0.));
+        assert_ne!(a.fires[0][3], b.fires[0][3]);
+        assert_eq!(a.beacon, b.beacon);
+        let axis = |p: WeatherLights| glam::Vec4::from_array(p.beam).truncate();
+        assert!((axis(a).length() - 1.).abs() < 1e-5);
+        assert!(axis(a).dot(axis(b)) < 0.9);
+        let valley = lights(ActiveSector::ConcordValley, 1., 2);
+        assert_eq!(valley.beacon[3], 0.);
+        assert_eq!(valley.fires.iter().filter(|p| p[3] > 0.).count(), 1);
+        let off = lights(fort, 2., 0);
+        assert_eq!(off.fires, [[0.; 4]; 10]);
+        assert_eq!(off.beacon, [0.; 4]);
     }
 
     #[test]

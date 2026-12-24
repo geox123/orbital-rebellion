@@ -13,12 +13,18 @@ use winit::window::Window;
 mod capture;
 mod finish;
 mod lighting;
+mod mist;
 mod post;
 mod radiance;
 mod reflection;
+pub(crate) mod rigid;
+mod rubble;
+mod upload;
 mod water;
+mod wind;
 use crate::graphics::GraphicsSettings;
 use lighting::{FAR_SIZE, Lighting, NEAR_SIZE, light_matrix};
+use rigid::JOINTS;
 
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 use capture::{capture_frame, write_capture};
@@ -61,6 +67,8 @@ pub struct RenderFrameParams<'a> {
     pub camera: CameraView,
     pub time_sec: f32,
     pub lights: [PulseBank; 2],
+    pub weather_lights: crate::atmosphere::WeatherLights,
+    pub impacts: crate::water_impacts::Uniforms,
     pub frame_draws: &'a [FrameDrawCall],
     pub cockpit_overlay: Option<CockpitOverlayState>,
     pub storm_flagship_factor: f32,
@@ -119,7 +127,9 @@ struct FrameUniforms {
     sun_dir_reflect: [f32; 4],
     fog_color: [f32; 4],
     lighting: [f32; 4],
+    mist: [f32; 4],
     shadows: [[[f32; 4]; 4]; 2],
+    weather_lights: crate::atmosphere::WeatherLights,
     lights: [PulseLight; 8],
     contacts: [[f32; 4]; 8],
     weather: [f32; 4],
@@ -129,6 +139,7 @@ struct FrameUniforms {
     sconces: [[f32; 4]; 12],
     ultra: [f32; 4],
     volume: [f32; 4],
+    impacts: crate::water_impacts::Uniforms,
 }
 
 #[repr(C)]
@@ -136,8 +147,17 @@ struct FrameUniforms {
 struct ObjectUniforms {
     model: [[f32; 4]; 4],
     tint: [f32; 4],
-    legs: [[[f32; 4]; 4]; 6],
     gait: [f32; 4],
+    joints: [[[f32; 4]; 4]; JOINTS],
+}
+
+impl ObjectUniforms {
+    // The active pose only reads its own prefix. A static draw or a
+    // six-joint Chassis need not resend a full field uniform palette.
+    fn active_bytes(&self, count: usize) -> &[u8] {
+        let len = std::mem::offset_of!(Self, joints) + std::mem::size_of_val(&self.joints[..count]);
+        &bytemuck::bytes_of(self)[..len]
+    }
 }
 
 #[repr(C)]
@@ -151,6 +171,24 @@ struct FrameGpuMesh {
     vb: wgpu::Buffer,
     ib: wgpu::Buffer,
     index_count: u32,
+}
+
+impl FrameGpuMesh {
+    fn upload(device: &wgpu::Device, vertices: &[SceneVertex], indices: &[u32]) -> Self {
+        Self {
+            vb: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("resident_vertices"),
+                contents: bytemuck::cast_slice(vertices),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            ib: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("resident_indices"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            index_count: indices.len() as u32,
+        }
+    }
 }
 
 struct FramePrototypeGpuMeshes {
@@ -177,7 +215,9 @@ fn pack_uniforms(
         sun_dir_reflect: [SUN_DIR[0], SUN_DIR[1], SUN_DIR[2], 0.0],
         fog_color: fog,
         lighting: [0.0; 4],
+        mist: [0.; 4],
         shadows: [Mat4::IDENTITY.to_cols_array_2d(); 2],
+        weather_lights: Default::default(),
         lights: Default::default(),
         contacts: [[0.; 4]; 8],
         weather: [0.; 4],
@@ -187,6 +227,7 @@ fn pack_uniforms(
         sconces: [[0.; 4]; 12],
         ultra: [0.; 4],
         volume: [0.; 4],
+        impacts: Default::default(),
     }
 }
 
@@ -201,7 +242,8 @@ struct DynamicMeshBuffer {
 
 impl DynamicMeshBuffer {
     fn new(device: &wgpu::Device, label: &'static str, vert_cap: usize, idx_cap: usize) -> Self {
-        let (vb, ib) = create_dynamic_buffers(device, label, vert_cap, idx_cap);
+        let vb = dynamic_buffer::<SceneVertex>(device, label, vert_cap, wgpu::BufferUsages::VERTEX);
+        let ib = dynamic_buffer::<u32>(device, label, idx_cap, wgpu::BufferUsages::INDEX);
         Self {
             label,
             vb,
@@ -212,6 +254,29 @@ impl DynamicMeshBuffer {
         }
     }
 
+    fn prepare(&mut self, device: &wgpu::Device, vertices: usize, indices: usize) -> bool {
+        if indices == 0 || vertices == 0 {
+            self.index_count = 0;
+            return false;
+        }
+        if vertices > self.vert_cap {
+            self.vert_cap = vertices.next_power_of_two();
+            self.vb = dynamic_buffer::<SceneVertex>(
+                device,
+                self.label,
+                self.vert_cap,
+                wgpu::BufferUsages::VERTEX,
+            );
+        }
+        if indices > self.idx_cap {
+            self.idx_cap = indices.next_power_of_two();
+            self.ib =
+                dynamic_buffer::<u32>(device, self.label, self.idx_cap, wgpu::BufferUsages::INDEX);
+        }
+        self.index_count = u32::try_from(indices).expect("dynamic mesh index count");
+        true
+    }
+
     fn upload(
         &mut self,
         device: &wgpu::Device,
@@ -219,20 +284,10 @@ impl DynamicMeshBuffer {
         verts: &[SceneVertex],
         indices: &[u32],
     ) {
-        if indices.is_empty() || verts.is_empty() {
-            self.index_count = 0;
-            return;
+        if self.prepare(device, verts.len(), indices.len()) {
+            queue.write_buffer(&self.vb, 0, bytemuck::cast_slice(verts));
+            queue.write_buffer(&self.ib, 0, bytemuck::cast_slice(indices));
         }
-        if verts.len() > self.vert_cap || indices.len() > self.idx_cap {
-            self.vert_cap = verts.len().next_power_of_two().max(self.vert_cap * 2);
-            self.idx_cap = indices.len().next_power_of_two().max(self.idx_cap * 2);
-            let (vb, ib) = create_dynamic_buffers(device, self.label, self.vert_cap, self.idx_cap);
-            self.vb = vb;
-            self.ib = ib;
-        }
-        queue.write_buffer(&self.vb, 0, bytemuck::cast_slice(verts));
-        queue.write_buffer(&self.ib, 0, bytemuck::cast_slice(indices));
-        self.index_count = indices.len() as u32;
     }
 }
 
@@ -270,6 +325,7 @@ pub struct GpuRenderer {
     bodies: [Option<FramePrototypeGpuMeshes>; 8],
 
     dynamic_outlined: DynamicMeshBuffer,
+    rigid: rigid::Batch,
     world_start: u32,
     tracers: DynamicMeshBuffer,
     particles: DynamicMeshBuffer,
@@ -499,6 +555,7 @@ impl GpuRenderer {
             .map_err(|e| format!("failed to read {}: {e}", sky_shader_path.display()))?;
         let surface_wgsl = fs::read_to_string(surface_shader_path)
             .map_err(|e| format!("failed to read {}: {e}", surface_shader_path.display()))?;
+        let surface_wgsl = scene_shader(surface_wgsl);
         let cockpit_wgsl = fs::read_to_string(cockpit_shader_path)
             .map_err(|e| format!("failed to read {}: {e}", cockpit_shader_path.display()))?;
 
@@ -513,8 +570,8 @@ impl GpuRenderer {
             &device,
             &queue,
             &uniform_bind_group_layout,
-            minuteman,
-            dragoon,
+            mist::supported(&adapter).then_some(&uniform_buffer),
+            [minuteman, dragoon],
             &textures,
             &models,
         )?;
@@ -629,6 +686,7 @@ impl GpuRenderer {
         let pip_texture_id =
             egui_renderer.register_native_texture(&device, &pip_view, wgpu::FilterMode::Linear);
 
+        let rigid = rigid::Batch::new(&device);
         Ok(Self {
             surface,
             device,
@@ -656,6 +714,7 @@ impl GpuRenderer {
             dragoon_mesh,
             bodies,
             dynamic_outlined,
+            rigid,
             world_start: 0,
             tracers,
             particles,
@@ -813,8 +872,20 @@ impl GpuRenderer {
         for range in &mut self.cover_ranges {
             let hit = broken.iter().find(|b| b.name == range.name);
             range.broken = hit.is_some();
-            if let (Some(structure), Some(c)) = (range.structure.as_mut(), hit) {
-                structure.render(meshes, c, eye, quality);
+            if let (Some(structure), Some(c)) = (&range.structure, hit) {
+                if structure.frozen() {
+                    let rubble = range.rubble.get_or_insert_with(|| {
+                        rubble::Rubble::freeze(&self.device, meshes, |m| structure.geometry(m, c))
+                    });
+                    // Geometry before this structure can change every frame.
+                    rubble.before = meshes.outlined_indices.len() as u32;
+                } else {
+                    range.rubble = None;
+                    structure.geometry(meshes, c);
+                }
+                structure.effects(meshes, c, eye, quality);
+            } else {
+                range.rubble = None;
             }
         }
     }
@@ -834,14 +905,20 @@ impl GpuRenderer {
             let obj = ObjectUniforms {
                 model: draw.model.to_cols_array_2d(),
                 tint: draw.tint,
-                legs: draw
-                    .stride
-                    .unwrap_or_default()
-                    .matrices(draw.origin_kind.base_rig()),
+                joints: {
+                    let mut palette = [[[0.; 4]; 4]; JOINTS];
+                    palette[..6].copy_from_slice(
+                        &draw
+                            .stride
+                            .unwrap_or_default()
+                            .matrices(draw.origin_kind.base_rig()),
+                    );
+                    palette
+                },
                 gait: [if draw.stride.is_some() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             };
             self.queue
-                .write_buffer(&self.frame_object_bgs[i].0, 0, bytemuck::bytes_of(&obj));
+                .write_buffer(&self.frame_object_bgs[i].0, 0, obj.active_bytes(6));
         }
     }
 
@@ -869,13 +946,35 @@ impl GpuRenderer {
         self.debris = crate::fracture::DebrisWorld::new(scene);
     }
 
-    pub fn upload_dynamic_meshes(&mut self, meshes: &crate::combat_visuals::DynamicMeshes) {
-        self.world_start = meshes.world_start;
-        self.dynamic_outlined.upload(
+    pub fn upload_dynamic_meshes(
+        &mut self,
+        meshes: &crate::combat_visuals::DynamicMeshes,
+        equipment: &[crate::frame_visuals::EquipmentBatch],
+        insert_at: usize,
+        pool: Option<&rayon::ThreadPool>,
+    ) {
+        self.rigid.update(
             &self.device,
             &self.queue,
-            &meshes.outlined_verts,
-            &meshes.outlined_indices,
+            &self.object_bgl,
+            meshes
+                .soldiers
+                .iter()
+                .flatten()
+                .chain(equipment.iter().filter_map(|batch| batch.pack.as_ref())),
+        );
+        self.world_start = meshes.world_start;
+        debug_assert!(equipment.is_empty() || insert_at >= self.world_start as usize);
+        self.dynamic_outlined.upload_outlined(
+            &self.device,
+            &self.queue,
+            upload::Outline {
+                vertices: &meshes.outlined_verts,
+                indices: &meshes.outlined_indices,
+                equipment,
+                insert_at,
+            },
+            pool,
         );
         self.tracers.upload(
             &self.device,
@@ -906,6 +1005,7 @@ impl GpuRenderer {
 
     pub fn reload_surface_shader(&mut self, path: &Path) -> Result<(), String> {
         let src = fs::read_to_string(path).map_err(|e| format!("read lit shader: {e}"))?;
+        let src = scene_shader(src);
         let (lit, shadow, particle) = build_surface_pipelines(
             &self.device,
             &self.uniform_bind_group_layout,
@@ -951,6 +1051,8 @@ impl GpuRenderer {
             time_sec,
             frame_draws,
             lights,
+            weather_lights,
+            impacts,
             cockpit_overlay,
             egui_output,
             egui_ctx,
@@ -976,6 +1078,8 @@ impl GpuRenderer {
             f32::from(self.radiance.available()),
         ];
         uniforms.volume = radiance::grid(camera.eye);
+        uniforms.impacts = impacts;
+        uniforms.weather_lights = weather_lights;
         // High still takes only the nearest flash and engine. The same
         // two slots lead the extended list for both mirror shaders.
         uniforms.lights = std::array::from_fn(|i| lights[i % 2].0[i / 2]);
@@ -1026,6 +1130,14 @@ impl GpuRenderer {
         }
         .normalize();
         let shadow_quality = graphics.shadows.min(if indoors { 1 } else { 3 });
+        if self.lighting.mist.enabled(shadow_quality, graphics.grading) {
+            uniforms.mist = [
+                1. / self.config.width as f32,
+                1. / self.config.height as f32,
+                mist::RANGE,
+                self.water_level,
+            ];
+        }
         uniforms.sun_dir_reflect[..3].copy_from_slice(&sun.to_array());
         uniforms.sun_dir_reflect[3] = if graphics.reflections && !indoors {
             mirror_weight
@@ -1128,6 +1240,9 @@ impl GpuRenderer {
         );
 
         self.draw_shadows(&mut encoder, uniforms, frame_draws);
+        if uniforms.mist[2] > 0. {
+            self.lighting.mist.integrate(&mut encoder);
+        }
         self.draw_radiance(&mut encoder, frame_draws, uniforms.volume);
         if uniforms.sun_dir_reflect[3] > 0.0 {
             self.draw_reflection(&mut encoder, uniforms, frame_draws);
@@ -1194,16 +1309,9 @@ impl GpuRenderer {
                 pass.draw_indexed(0..mesh.index_count, 0, 0..1);
             }
 
-            if self.dynamic_outlined.index_count > 0 {
-                pass.set_bind_group(1, &self.identity_object_bg, &[]);
-                pass.set_vertex_buffer(0, self.dynamic_outlined.vb.slice(..));
-                pass.set_index_buffer(
-                    self.dynamic_outlined.ib.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                pass.set_pipeline(&self.surface_pipeline);
-                pass.draw_indexed(0..self.dynamic_outlined.index_count, 0, 0..1);
-            }
+            pass.set_pipeline(&self.surface_pipeline);
+            self.rigid.draw(&mut pass, 1);
+            self.draw_details(&mut pass, 0, 1);
 
             if self.tracers.index_count > 0 {
                 pass.set_bind_group(1, &self.identity_object_bg, &[]);
@@ -1336,13 +1444,8 @@ impl GpuRenderer {
     /// The main pass also draws the Pilot's viewmodel. All other cameras
     /// and shadow maps see only the world-space part of the dynamic batch.
     fn draw_world_details(&self, pass: &mut wgpu::RenderPass<'_>) {
-        let batch = &self.dynamic_outlined;
-        if self.world_start < batch.index_count {
-            pass.set_bind_group(1, &self.identity_object_bg, &[]);
-            pass.set_vertex_buffer(0, batch.vb.slice(..));
-            pass.set_index_buffer(batch.ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(self.world_start..batch.index_count, 0, 0..1);
-        }
+        self.rigid.draw(pass, 1);
+        self.draw_details(pass, self.world_start, 1);
     }
 
     fn free_egui_textures<'a>(&mut self, ids: impl IntoIterator<Item = &'a egui::TextureId>) {
@@ -1386,7 +1489,7 @@ fn create_object_uniform(
     let data = ObjectUniforms {
         model: model.to_cols_array_2d(),
         tint,
-        legs: [[[0.0; 4]; 4]; 6],
+        joints: [[[0.0; 4]; 4]; JOINTS],
         gait: [0.0; 4],
     };
     let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1446,6 +1549,7 @@ fn create_frame_gpu_mesh(
 
 struct CoverRange {
     structure: Option<crate::fracture::Structure>,
+    rubble: Option<rubble::Rubble>,
     name: &'static str,
     indices: std::ops::Range<u32>,
     broken: bool,
@@ -1470,6 +1574,7 @@ fn create_scene_buffers(
     scene: &SectorScene,
 ) -> (wgpu::Buffer, wgpu::Buffer, u32, Vec<CoverRange>) {
     let mut breakable = std::collections::BTreeMap::<&'static str, Vec<u32>>::new();
+    let vegetation = wind::Vegetation::measure(&scene.meshes);
     let mut vertices: Vec<SceneVertex> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     for mesh in &scene.meshes {
@@ -1486,6 +1591,7 @@ fn create_scene_buffers(
                 .iter()
                 .map(|v| SceneVertex { material_id, ..*v }),
         );
+        vegetation.apply(mesh, material_id, &mut vertices[base as usize..]);
         if material_id == 23 {
             lighting::sash_coordinates(
                 mesh.material_name.as_deref().unwrap_or_default(),
@@ -1510,6 +1616,7 @@ fn create_scene_buffers(
             indices.extend(tri);
             CoverRange {
                 structure,
+                rubble: None,
                 name,
                 indices: first..indices.len() as u32,
                 broken: false,
@@ -1529,25 +1636,25 @@ fn create_scene_buffers(
     (vb, ib, count, cover)
 }
 
-fn create_dynamic_buffers(
+fn dynamic_buffer<T>(
     device: &wgpu::Device,
     label: &str,
-    vert_cap: usize,
-    idx_cap: usize,
-) -> (wgpu::Buffer, wgpu::Buffer) {
-    let vb = device.create_buffer(&wgpu::BufferDescriptor {
+    capacity: usize,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
-        size: (vert_cap * std::mem::size_of::<SceneVertex>()) as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        size: (capacity * size_of::<T>()) as u64,
+        usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
-    });
-    let ib = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some(label),
-        size: (idx_cap * std::mem::size_of::<u32>()) as u64,
-        usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    (vb, ib)
+    })
+}
+
+fn scene_shader(source: String) -> String {
+    let mut source = wind::shader(source);
+    source.push('\n');
+    source.push_str(include_str!("../../../assets/shaders/pose.wgsl"));
+    source
 }
 
 fn vertex_buffer_layout() -> wgpu::VertexBufferLayout<'static> {

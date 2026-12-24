@@ -1,6 +1,8 @@
 mod ballistics;
+pub(crate) use ballistics::append_marks;
 mod discharge;
 pub(crate) mod infantry;
+mod recoil;
 pub(crate) mod viewmodel;
 
 pub use infantry::{RemotePilotPose, append_infantry_bots, append_remote_pilots};
@@ -30,12 +32,16 @@ impl FrameShot {
 
 #[derive(Default)]
 pub struct DynamicMeshes {
-    impacts: ballistics::Impacts,
+    pub(crate) impacts: ballistics::Impacts,
+    pub(crate) water: crate::water_impacts::WaterImpacts,
     pub(crate) storm_detail: bool,
     wakes: Vec<discharge::Wake>,
     frame_shots: Vec<FrameShot>,
     pub lights: [crate::renderer::PulseBank; 2],
+    pub weather_lights: crate::atmosphere::WeatherLights,
     formation: infantry::Formation,
+    pub(crate) cpu_field: bool,
+    pub(crate) soldiers: Option<Vec<crate::renderer::rigid::Pose>>,
     infantry_muzzles: Vec<Option<Vec3>>,
     motion: viewmodel::Motion,
     eye: Vec3,
@@ -51,50 +57,34 @@ pub struct DynamicMeshes {
 
 impl DynamicMeshes {
     pub fn for_scene(scene: &orbital_rebellion_engine::SectorScene) -> Self {
-        let mut meshes = Self::default();
+        let mut meshes = Self {
+            cpu_field: std::env::var("ORBITAL_BENCHMARK").as_deref() == Ok("1")
+                && std::env::var("ORBITAL_CPU_SKIN").as_deref() == Ok("1"),
+            soldiers: Some(Vec::new()),
+            ..Default::default()
+        };
         meshes.set_surfaces(scene);
         meshes
     }
 
     pub fn clear_contacts(&mut self) {
+        self.water = Default::default();
         self.frame_shots.clear();
         self.impacts.clear_bursts();
+        self.formation = infantry::Formation::default();
         self.wakes.clear();
         self.motion = viewmodel::Motion::default();
     }
 
     pub fn set_surfaces(&mut self, scene: &orbital_rebellion_engine::SectorScene) {
+        self.water = Default::default();
         self.frame_shots.clear();
         self.impacts = ballistics::Impacts::new(scene);
+        self.formation = infantry::Formation::default();
         self.wakes.clear();
     }
 
-    /// Apply the impulse to the render copy only. Ease back to the IK pose
-    /// before the tracer expires, even when frames are dropped.
-    pub fn recoil(&self, frame: &mut FrameCombatSnapshot, tracers: &[TracerSnapshot]) {
-        if self.frame_shots.is_empty() || frame.downed || frame.limb(LimbSocket::RightArm).severed {
-            return;
-        }
-        let strength = tracers
-            .iter()
-            .filter(|t| {
-                self.frame_shots
-                    .iter()
-                    .any(|s| s.frame_id == frame.frame_id && s.matches(t))
-            })
-            .map(|t| {
-                let age = (t.age / t.lifetime.max(0.001)).clamp(0., 1.);
-                (age * 6.5).min(1.) * (1. - age).powi(2)
-            })
-            .fold(0.0_f32, f32::max);
-        let arm = &mut frame.right_arm_pose;
-        let kick = (frame.ground_normal * 0.17 - arm.aim_dir * 0.37) * strength;
-        arm.wrist += kick;
-        arm.elbow += kick * 0.64;
-    }
-
     pub fn frame_shot(&mut self, frame_id: u32, origin: Vec3, end: Vec3) {
-        self.impacts.record(origin, end);
         let shot = FrameShot {
             frame_id,
             origin,
@@ -108,10 +98,14 @@ impl DynamicMeshes {
 
     pub fn clear(&mut self) {
         self.lights = Default::default();
+        self.weather_lights = Default::default();
         self.particle_verts.clear();
         self.particle_indices.clear();
         self.world_start = 0;
         self.infantry_muzzles.clear();
+        if let Some(soldiers) = &mut self.soldiers {
+            soldiers.clear();
+        }
         self.outlined_verts.clear();
         self.outlined_indices.clear();
         self.tracer_verts.clear();
@@ -154,10 +148,12 @@ pub struct ViewmodelState<'a> {
     pub cockpit: bool,
     pub weapon: WeaponState,
     pub spec: &'a WeaponSpec,
-    pub move_speed: f32,
+    pub velocity: Vec3,
     pub dt: f32,
+    pub tick: u64,
+    /// Seconds elapsed since the latest simulation tick.
+    pub subtick: f32,
     pub particles: u32,
-    pub vertical_speed: f32,
     pub grounded: bool,
     pub traversal: TraversalState,
     pub mantle: Option<MantleMotion>,
@@ -201,7 +197,7 @@ pub fn build_combat_visuals(
     append_infantry_bots(out, infantry, tracers);
     out.frame_shots
         .retain(|s| tracers.iter().any(|t| s.matches(t)));
-    ballistics::advance(out, tracers, viewmodel.particles);
+    ballistics::advance(out, tracers, viewmodel.particles, viewmodel.subtick);
     discharge::advance(out);
     for (index, t) in tracers.iter().enumerate() {
         let mut shot = *t;
@@ -764,10 +760,11 @@ mod tests {
             cockpit: false,
             weapon: WeaponState::from_spec(spec),
             spec,
-            move_speed: 0.,
+            velocity: Vec3::ZERO,
             dt: 1. / 60.,
+            tick: 0,
+            subtick: 0.,
             particles: 2,
-            vertical_speed: 0.,
             grounded: true,
             traversal: TraversalState::Grounded,
             mantle: None,
@@ -799,7 +796,7 @@ mod tests {
         );
         meshes.frame_shot(frame.frame_id, shot.start, shot.end);
         let mut recoiling = frame;
-        meshes.recoil(&mut recoiling, &[shot]);
+        meshes.recoil(&mut recoiling, &[shot], 0.);
         assert!(
             recoiling
                 .right_arm_pose
@@ -818,6 +815,7 @@ mod tests {
                 age: shot.lifetime,
                 ..shot
             }],
+            0.,
         );
         assert_eq!(recovered.right_arm_pose.wrist, frame.right_arm_pose.wrist);
         build_combat_visuals(&mut meshes, &vm, &[], &[], &[shot], &[]);
@@ -884,10 +882,11 @@ mod tests {
                 cockpit: false,
                 weapon,
                 spec,
-                move_speed: 0.,
+                velocity: Vec3::ZERO,
                 dt: 1. / 60.,
+                tick: 0,
+                subtick: 0.,
                 particles: 2,
-                vertical_speed: 0.,
                 grounded: true,
                 traversal: TraversalState::Grounded,
                 mantle: None,

@@ -3,11 +3,12 @@
 # of GPU speed. ffmpeg needs libx264 and drawtext. See README for audio deps.
 [CmdletBinding()]
 param(
-    [ValidateSet('militia', 'crown', 'infantry', 'sectors', 'combat', 'breach', 'ironwall', 'aftershock', 'shatter', 'deploy', 'melee', 'grip', 'tools', 'maneuvers', 'traverse', 'pauldrons', 'machinery', 'boost', 'rainfall', 'lightfall', 'radiance', 'stormfront', 'afterlight', 'parapet')]
+    [ValidateSet('militia', 'crown', 'infantry', 'sectors', 'combat', 'breach', 'ironwall', 'aftershock', 'shatter', 'deploy', 'melee', 'grip', 'tools', 'maneuvers', 'traverse', 'pauldrons', 'machinery', 'boost', 'rainfall', 'lightfall', 'radiance', 'stormfront', 'afterlight', 'parapet', 'undertow', 'volley', 'momentum', 'squall', 'operation', 'fireteams', 'partner', 'skyline', 'vector', 'vector_hud', 'intercept', 'overwatch', 'clash', 'support', 'escort', 'lanes', 'clearance', 'wing', 'relief', 'breakout', 'reserve', 'north_wall', 'ridge', 'reinforce', 'crossfire')]
     [string[]]$Clip = @('militia', 'crown', 'infantry', 'sectors', 'combat', 'breach', 'ironwall', 'aftershock', 'shatter', 'deploy', 'melee', 'grip', 'tools', 'maneuvers', 'traverse', 'pauldrons', 'machinery', 'boost', 'rainfall', 'lightfall', 'radiance', 'stormfront', 'afterlight'),
     [string]$ExePath = "$PSScriptRoot/../target/release/orbital-rebellion-game.exe",
     [string]$OutDir = "$PSScriptRoot/../../orbital-rebellion-releases/Clips",
     [switch]$Silent,
+    [switch]$KeepFullRun,
     [ValidateSet('low', 'medium', 'high', 'ultra')]
     [string]$Preset
 )
@@ -90,8 +91,49 @@ $cuts = @{
         @('millrace','concord_valley',156,'CONCORD VALLEY'),
         @('sea_glass','star_fort',180,'COASTAL STAR-FORT')
     )
-    # A silent diagnostic take, separate from the default reel.
+    # Silent checks, separate from the default reel.
+    operation = ,@('operation','concord_valley',1782,'OPERATION MILLRACE')
+    fireteams = ,@('fireteams','concord_valley',540,'FOUNDRY MILL')
+    partner = ,@('partner','concord_valley',540,'KNOX')
+    skyline = ,@('skyline','concord_valley',540,'SPECTRE')
+    vector = ,@('vector','concord_valley',540,'VANGUARD')
+    vector_hud = ,@('vector_hud','concord_valley',540,'VANGUARD')
+    intercept = ,@('intercept','concord_valley',540,'SPECTRE')
+    overwatch = ,@('overwatch','concord_valley',540,'OVERWATCH')
+    clash = ,@('clash','concord_valley',540,'CLOSE QUARTERS')
+    support = ,@('support','concord_valley',540,'FIRE AND MOVEMENT')
+    escort = ,@('escort','concord_valley',540,'SHIELD ESCORT')
+    lanes = ,@('lanes','concord_valley',540,'CARRIER CROSSING')
+    clearance = ,@('clearance','concord_valley',540,'CARRIER DEFENSE')
+    wing = ,@('wing','concord_valley',540,'HOLD THE WING')
+    relief = ,@('relief','concord_valley',540,'COVER THE ADVANCE')
+    breakout = ,@('breakout','concord_valley',540,'BRIDGE BREAKOUT')
+    reserve = ,@('reserve','concord_valley',540,'CARRIER RESERVE')
+    north_wall = ,@('north_wall','concord_valley',540,'NORTH WALL')
+    ridge = ,@('ridge','concord_valley',540,'RIDGE')
+    reinforce = ,@('reinforce','concord_valley',540,'REINFORCE')
+    crossfire = ,@('crossfire','concord_valley',540,'CROSSFIRE')
+    squall = @(
+        @('harbor','star_fort',180,'COASTAL STAR-FORT'),
+        @('millrace','concord_valley',168,'CONCORD VALLEY'),
+        @('broadside','courtyard',180,'COLONIAL COURTYARD')
+    )
+    momentum = @(
+        @('pivot','courtyard',218,'VANGUARD MK.IV'),
+        @('brace','courtyard',112,'VANGUARD MK.IV'),
+        @('reload','courtyard',204,'M76 MINUTEMAN RIFLE')
+    )
+    volley = @(
+        @('volley','courtyard',164,'M76 MINUTEMAN RIFLE'),
+        @('broadside','courtyard',162,'RAIL-MUSKET'),
+        @('brick','concord_valley',222,'IRONWALL SAPPER')
+    )
     parapet = ,@('parapet','star_fort',300,'COASTAL STAR-FORT')
+    undertow = @(
+        @('silver_street','courtyard',100,'MINUTEMAN MK.II'),
+        @('undertow','concord_valley',238,'IRONWALL SAPPER'),
+        @('crossing','concord_valley',220,'COVERED BRIDGE')
+    )
     stormfront = ,@('stormfront','courtyard',528,'TOWN SQUARE')
     afterlight = @(
         @('lamplight','courtyard',156,'VANGUARD MK.IV'),
@@ -147,6 +189,7 @@ try {
         $paths = @()
         $dest = Join-Path $out "Orbital-Rebellion-$name.mp4"
         $partial = Join-Path $out "orbital-$id.mp4"
+        $full = Join-Path $out "orbital-$id-full.mp4"
         $audio = "$prefix.wav"
         try {
             $total = 0
@@ -160,7 +203,11 @@ try {
                 $paths += $raw
                 $env:ORBITAL_MOVIE = $raw
                 $env:ORBITAL_SHOT = $shot
-                Invoke-ClipTool $game @('--sector',$sector,'--smoke-test-frames',$count)
+                $log = Invoke-ClipTool $game @('--sector',$sector,'--smoke-test-frames',$count)
+                $log
+                if ($name -eq 'operation' -and !($log -match 'OPERATION_MILLRACE stage=Won .*objectives=4')) {
+                    throw 'The recorded Pilot did not finish the evacuation'
+                }
                 if ((Get-Item -LiteralPath $raw).Length -ne (1600L * 900 * 4 * $count)) {
                     throw "Unexpected frame size or incomplete recording for $shot"
                 }
@@ -221,7 +268,17 @@ try {
                 "drawbox=x=32:y=${bannerY}:w=4:h=74:color=${accent}:t=fill",
                 "drawtext=fontfile=${small}:text='ORBITAL REBELLION  /  $genre':x=55:y=${subtitleY}:fontcolor=${accent}:fontsize=15"
             ) + $filters
-            if ($name -in 'deploy','rainfall','lightfall','radiance','stormfront','afterlight','parapet') {
+            if ($name -eq 'operation') {
+                # Keep the regular HUD. Cut the same uninterrupted sortie at
+                # the briefing, boarding, crossing, breach, duel, counterattack, rescue and report.
+                $pick = 'between(n,14,52)+between(n,103,158)+between(n,300,350)+between(n,733,787)+between(n,956,1026)+between(n,1057,1103)+between(n,1218,1305)+between(n,1464,1545)+between(n,1693,1747)'
+                $stack = @("select='$pick'",'setpts=N/(60*TB)') + $stack[0..1]
+                $total = 544
+            } elseif ($name -eq 'fireteams') {
+                # Cut to the carrier before the near bridge lamp fills the lens.
+                $stack = @("select='not(between(n,140,164))'",'setpts=N/(60*TB)') + $stack[0..1]
+                $total -= 25
+            } elseif ($name -in 'deploy','rainfall','lightfall','radiance','stormfront','afterlight','parapet','undertow','volley','momentum','squall','partner','skyline','vector','vector_hud','intercept','overwatch','clash','support','escort','lanes','clearance','wing','relief','breakout','reserve','north_wall','ridge','reinforce','crossfire') {
                 # Leave the Pilot instruments and the water reflections unobstructed.
                 $stack = $stack[0..1]
             } elseif ($name -in 'tools','maneuvers','pauldrons','machinery','boost') {
@@ -229,7 +286,21 @@ try {
             }
             $cmd = @('-v','error','-nostdin','-f','rawvideo','-pixel_format','bgra','-video_size','1600x900',
                      '-framerate','60','-i',('concat:' + ($paths -join '|')))
-            if (!$Silent -and $name -ne 'parapet') {
+            if ($KeepFullRun -and $name -in 'operation','fireteams') {
+                # Keep the original frame numbers for comparison with the benchmark.
+                $fullName = if ($name -eq 'operation') { 'Millrace' } else { 'fireteams' }
+                $rate = if ($name -eq 'operation') { '2220k' } else { '7550k' }
+                $buffer = if ($name -eq 'operation') { '2700k' } else { '6400k' }
+                $run = $cmd + @('-an','-vf','scale=1280:720:flags=lanczos,format=yuv420p',
+                    '-c:v','libx264','-threads','6','-preset','medium','-crf','17','-maxrate',$rate,
+                    '-bufsize',$buffer,'-movflags','+faststart',$full)
+                Invoke-ClipTool ffmpeg $run
+                if ((Get-Item -LiteralPath $full).Length -gt 9500000) { throw 'Full run exceeds size budget' }
+                $fullDest = Join-Path $out "Orbital-Rebellion-$fullName-full.mp4"
+                [IO.File]::Move($full, $fullDest, $true)
+                Write-Output "Saved $fullDest  ($count frames)"
+            }
+            if (!$Silent -and $name -notin 'parapet','undertow','volley','momentum','squall','operation','fireteams','partner','skyline','vector','vector_hud','intercept','overwatch','clash','support','escort','lanes','clearance','wing','relief','breakout','reserve','north_wall','ridge','reinforce','crossfire') {
                 Invoke-ClipTool python @('scripts/clip_sound.py',$name,$audio)
                 $cmd += @('-i',$audio,'-c:a','aac','-b:a','160k')
             }
@@ -240,7 +311,7 @@ try {
             [IO.File]::Move($partial, $dest, $true)
             Write-Output "Saved $dest  ($total frames)"
         } finally {
-            foreach ($file in ($paths + @($audio,$partial))) {
+            foreach ($file in ($paths + @($audio,$partial,$full))) {
                 if (Test-Path -LiteralPath $file -PathType Leaf) { Remove-Item -LiteralPath $file -Force }
             }
         }

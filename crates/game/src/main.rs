@@ -2,15 +2,18 @@ mod atmosphere;
 mod audio;
 mod chassis;
 mod combat_visuals;
+mod dash_input;
 mod deployment;
 mod impact;
 mod fonts;
 mod fracture;
+mod frame_trace;
 mod frame_visuals;
 mod graphics;
 mod hangar_ui;
 mod mantle;
 mod menu_ui;
+mod millrace;
 mod motion;
 mod net_steam;
 mod pilot_hud;
@@ -22,6 +25,8 @@ mod story_ui;
 mod tactical_map;
 mod tools_of_war;
 mod watcher;
+mod workers;
+mod water_impacts;
 
 use std::collections::HashSet;
 use std::env;
@@ -34,7 +39,7 @@ use combat_visuals::{
     DynamicMeshes, RemotePilotPose, ViewmodelState, append_infantry_bots, append_remote_pilots,
     append_skyward_rail_beam, build_combat_visuals,
 };
-use frame_visuals::build_frame_visuals;
+use frame_visuals::{Equipment, EquipmentInput};
 use glam::Vec3;
 use menu_ui::{
     AppScreen, MatchEndedAction, MatchEndedState, MultiplayerModalAction, MultiplayerModalState,
@@ -635,6 +640,7 @@ fn launch_multiplayer_session(
     state.finale_subtitle = None;
     state.sim = sim;
     state.current_sector = ActiveSector::ConcordValley;
+    state.mission = None;
     state.story_campaign = None;
     state.game_mode = GameMode::MultiplayerSkirmish;
     state.tactical_map_open = false;
@@ -668,6 +674,7 @@ struct AppState {
     rmb_held: bool,
     pending_look: (f32, f32),
     jump_queued: bool,
+    dash: dash_input::Queue,
     grapple_queued: bool,
     reload_queued: bool,
     interact_queued: bool,
@@ -680,8 +687,11 @@ struct AppState {
 
     dynamic_meshes: DynamicMeshes,
     frame_draws: Vec<FrameDrawCall>,
+    equipment: Equipment,
+    workers: Option<rayon::ThreadPool>,
     deployment: deployment::Deck,
     sortie: Option<practice::Sortie>,
+    mission: Option<millrace::Mission>,
     yard_layout: Option<SectorScene>,
     melee_queue: bool,
     melee_mouse: bool,
@@ -737,12 +747,48 @@ struct AppState {
 /// independent of these measurements.
 #[derive(Default)]
 struct FrameTiming {
+    trace: Option<frame_trace::Trace>,
     previous: Option<Instant>,
     intervals: Vec<Duration>,
+    cpu: [Duration; 5],
+    uploads: Vec<Duration>,
+    outlined_bytes: u64,
+    max_outlined_bytes: usize,
+    worker_mask: u64,
+}
+
+struct TimingStats {
+    median: f64,
+    p95: f64,
+    p99: f64,
+    max: f64,
+    peak_frame: u64,
+    over_33_33_ms: usize,
 }
 
 impl FrameTiming {
     const WARMUP: u64 = 32;
+
+    fn outlined_size(meshes: &DynamicMeshes, equipment: &Equipment) -> usize {
+        let (vertices, indices) = equipment.batches.iter().fold(
+            (meshes.outlined_verts.len(), meshes.outlined_indices.len()),
+            |(v, i), batch| (v + batch.vertices.len(), i + batch.indices.len()),
+        );
+        if vertices == 0 || indices == 0 {
+            return 0;
+        }
+        vertices * size_of::<orbital_rebellion_engine::SceneVertex>() + indices * size_of::<u32>()
+    }
+
+    fn record_cpu(&mut self, spans: [Duration; 5], bytes: usize, workers: u64) {
+        self.uploads.push(spans[4]);
+        self.outlined_bytes += bytes as u64;
+        self.max_outlined_bytes = self.max_outlined_bytes.max(bytes);
+        self.worker_mask |= workers;
+        for (counter, elapsed) in self.cpu.iter_mut().zip(spans) {
+            *counter += elapsed;
+        }
+    }
 
     fn presented(&mut self, frame: u64, now: Instant) {
         if frame >= Self::WARMUP
@@ -752,17 +798,29 @@ impl FrameTiming {
         }
     }
 
-    fn metrics(&mut self) -> Option<(f64, f64, f64)> {
+    fn metrics(&mut self) -> Option<(f64, TimingStats)> {
         let n = self.intervals.len();
         let elapsed = self.intervals.iter().sum::<Duration>().as_secs_f64();
         if n == 0 || elapsed == 0.0 {
             return None;
         }
-        self.intervals.sort_unstable();
-        let ms = |index: usize| self.intervals[index].as_secs_f64() * 1000.;
-        let median = (ms((n - 1) / 2) + ms(n / 2)) * 0.5;
-        let p95 = ms((n * 95).div_ceil(100) - 1);
-        Some((n as f64 / elapsed, median, p95))
+        Some((n as f64 / elapsed, Self::summarize(&mut self.intervals)))
+    }
+
+    fn summarize(samples: &mut [Duration]) -> TimingStats {
+        let n = samples.len();
+        // The first measured interval ends on zero-based frame WARMUP.
+        let peak = samples.iter().enumerate().max_by_key(|(_, t)| **t).unwrap().0;
+        samples.sort_unstable();
+        let ms = |index: usize| samples[index].as_secs_f64() * 1000.;
+        TimingStats {
+            median: (ms((n - 1) / 2) + ms(n / 2)) * 0.5,
+            p95: ms((n * 95).div_ceil(100) - 1),
+            p99: ms((n * 99).div_ceil(100) - 1),
+            max: ms(n - 1),
+            peak_frame: Self::WARMUP + peak as u64,
+            over_33_33_ms: n - samples.partition_point(|t| *t <= Duration::from_micros(33_330)),
+        }
     }
 }
 
@@ -985,7 +1043,11 @@ impl ApplicationHandler for App {
         if let Some(nav) = nav_maps {
             sim.set_nav_maps(nav);
         }
-        configure_sector_mode(&mut sim, self.sector, &scene);
+        if let (ActiveSector::ConcordValley, Some(shot)) = (self.sector, self.shot) {
+            sim.enable_skirmish(&scene, shot.valley_config());
+        } else {
+            configure_sector_mode(&mut sim, self.sector, &scene);
+        }
         // Reproducible camera checks go through the actual boarding and camera controls.
         let test_view = match self.shot {
             Some(showcase::Shot::Action) => Some("chase".to_owned()),
@@ -1097,6 +1159,7 @@ impl ApplicationHandler for App {
             rmb_held: false,
             pending_look: (0.0, 0.0),
             jump_queued: false,
+            dash: dash_input::Queue::default(),
             grapple_queued: false,
             reload_queued: false,
             interact_queued: false,
@@ -1108,8 +1171,11 @@ impl ApplicationHandler for App {
             cycle_knox_posture_queued: false,
             dynamic_meshes: DynamicMeshes::for_scene(&scene),
             frame_draws: Vec::new(),
+            equipment: Equipment::default(),
+            workers: workers::create(),
             deployment: deployment::Deck::default(),
             sortie: None,
+            mission: None,
             yard_layout: None,
             melee_queue: false,
             melee_mouse: false,
@@ -1191,6 +1257,8 @@ impl ApplicationHandler for App {
             }
         }
         let _ = state.egui_state.on_window_event(&state.window, &event);
+        let had_controls = state.screen == AppScreen::Playing
+            && !state.tactical_map_open && !state.hangar_ui_open;
 
         match event {
             WindowEvent::CloseRequested => {
@@ -1202,6 +1270,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(size) => state.renderer.resize(size.width, size.height),
             WindowEvent::Focused(false) => {
+                state.dash.clear();
+                state.jump_queued = false;
                 state.melee_queue = false;
                 state.melee_mouse = false;
                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
@@ -1258,10 +1328,18 @@ impl ApplicationHandler for App {
                     && state.screen == AppScreen::Playing && state.sim.active_frame().is_some();
                 state.melee_queue |= state.melee_mouse;
             }
-            WindowEvent::KeyboardInput { event, .. } => {
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
+                            if state.net_runtime.is_none() && dash_input::is_drive_key(code)
+                                && let Some(frame) = state.sim.active_frame()
+                            {
+                                if event.repeat || is_synthetic || !had_controls {
+                                    return;
+                                }
+                                state.dash.press(frame.id, code, &state.keys);
+                            }
                             if code == KeyCode::Escape && !event.repeat {
                                 if menu_ui::dismiss_graphics(&state.egui_ctx) {
                                     return;
@@ -1269,6 +1347,7 @@ impl ApplicationHandler for App {
                                 state.melee_queue = false;
                                 state.melee_mouse = false;
                                 match state.screen {
+                                    AppScreen::Operation => leave_multiplayer_to_title(state, &self.paths, None),
                                     AppScreen::Deployment => state.screen = AppScreen::TitleMenu,
                                     AppScreen::Playing => {
                                         if state.tactical_map_open {
@@ -1293,6 +1372,9 @@ impl ApplicationHandler for App {
                                     }
                                     AppScreen::Paused => {
                                         state.screen = AppScreen::Playing;
+                                        if state.mission.is_some() {
+                                            set_cursor_capture(&state.window, &mut state.cursor_captured, true);
+                                        }
                                     }
                                     AppScreen::MultiplayerModal => {
                                         if state.mp_return_to_lobby {
@@ -1309,6 +1391,11 @@ impl ApplicationHandler for App {
                                     | AppScreen::TitleMenu
                                     | AppScreen::MatchEnded => {}
                                 }
+                            } else if state.screen == AppScreen::Operation && code == KeyCode::Enter && !event.repeat {
+                                if let Err(err) = millrace::deploy(state, &self.paths, true) {
+                                    state.toast = Some((err, Instant::now()));
+                                }
+                                return;
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
                                     sky_shader: true,
@@ -1337,6 +1424,11 @@ impl ApplicationHandler for App {
                                     );
                                     state.fire_held = false;
                                 }
+                            } else if state.mission.is_some()
+                                && matches!(code, KeyCode::F2 | KeyCode::F3 | KeyCode::Backspace)
+                            {
+                                // Keep practice shortcuts and persistent salvage out of this sortie.
+                                return;
                             } else if code == KeyCode::F3 && !event.repeat
                                 && state.net_runtime.is_none() && state.story_campaign.is_none()
                                 && !state.hangar_ui_open
@@ -1366,7 +1458,17 @@ impl ApplicationHandler for App {
                             } else if code == KeyCode::KeyX && !event.repeat {
                                 state.eject_queued = true;
                             } else if code == KeyCode::KeyV && !event.repeat {
-                                state.toggle_camera_queued = true;
+                                if state.net_runtime.is_none() && !state.tactical_map_open
+                                    && state.sim.active_frame().is_none()
+                                    && matches!(state.sim.knox_snapshot().state, KnoxCoreState::AutonomousFrame { .. })
+                                    && state.sim.skirmish_snapshot().is_some()
+                                {
+                                    if !state.sim.mark_knox_target() {
+                                        state.toast = Some(("AIM AT AN ENEMY WITHIN 70 M".into(), Instant::now()));
+                                    }
+                                } else {
+                                    state.toggle_camera_queued = true;
+                                }
                             } else if code == KeyCode::KeyG && !event.repeat {
                                 state.extract_core_queued = true;
                             } else if code == KeyCode::KeyJ && !event.repeat {
@@ -1385,6 +1487,11 @@ impl ApplicationHandler for App {
                                 state.knox_posture_queued = Some(KnoxPosture::Hold);
                             } else if code == KeyCode::Digit5 && !event.repeat {
                                 state.knox_posture_queued = Some(KnoxPosture::Embark);
+                            } else if !event.repeat && state.net_runtime.is_none() && !state.tactical_map_open
+                                && let Some(zone) = squad_key(code)
+                                && state.sim.squad_report().is_some()
+                            {
+                                state.sim.issue_tactical_command(TacticalCommand::OrderSquadObjective(zone));
                             } else if cfg!(debug_assertions) && code == KeyCode::KeyB && !event.repeat {
                                 if let KnoxCoreState::AutonomousFrame { frame_id, .. } =
                                     state.sim.knox_snapshot().state
@@ -1438,6 +1545,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
+                let replay_seconds = self.shot.map(|shot| shot.elapsed(state.frames_rendered));
+                let caption_time = replay_seconds
+                    .map(|seconds| state.start_time + Duration::from_secs_f32(seconds));
                 let dt = if let Some(shot) = self.shot {
                     let frame = state.frames_rendered as f32;
                     (shot.tick(frame + 1.) - shot.tick(frame)) * FIXED_DT
@@ -1453,6 +1563,14 @@ impl ApplicationHandler for App {
 
                 if let Some(showcase::Shot::Rehearsal) = self.shot
                     && let Err(err) = showcase::rehearse(state, &self.paths)
+                {
+                    self.init_error = Some(err);
+                    event_loop.exit();
+                    return;
+                }
+                if matches!(self.shot, Some(showcase::Shot::Operation))
+                    && state.frames_rendered == 90
+                    && let Err(err) = millrace::deploy(state, &self.paths, false)
                 {
                     self.init_error = Some(err);
                     event_loop.exit();
@@ -1489,7 +1607,14 @@ impl ApplicationHandler for App {
                         state.prev_belt = snap_sim.belt_tool_pose();
                     }
                     let in_active_play = state.screen == AppScreen::Playing;
-                    let input = if let Some(shot) = self.shot {
+                    let mut input = if matches!(self.shot, Some(showcase::Shot::Operation))
+                        && let Some(mission) = &state.mission
+                        && in_active_play
+                    {
+                        millrace::route(mission, &state.sim)
+                    } else if matches!(self.shot, Some(showcase::Shot::Partner)) {
+                        showcase::partner_input(&mut state.sim, state.frames_rendered)
+                    } else if let Some(shot) = self.shot {
                         shot.input(state.frames_rendered)
                     } else if state.check_stride {
                         PilotInput {
@@ -1536,7 +1661,21 @@ impl ApplicationHandler for App {
                             (state.melee_mouse || state.keys.contains(&KeyCode::KeyF), state.melee_queue)
                         };
                         state.sim.set_melee_input(held, pressed);
+                        if let Some(mission) = &state.mission {
+                            mission.filter_input(&state.sim, &mut input);
+                        }
                         state.sim.step(input, FIXED_DT);
+                        if let Some(mission) = &mut state.mission {
+                            mission.step(&mut state.sim);
+                            if mission.finished() {
+                                state.screen = AppScreen::Operation;
+                                state.tactical_map_open = false;
+                                state.toast = None;
+                                state.fire_held = false;
+                                state.keys.clear();
+                                set_cursor_capture(&state.window, &mut state.cursor_captured, false);
+                            }
+                        }
                         state.contact.tick(&mut state.sim, &mut state.knox_audio, &mut state.hit_marker_timer);
                         if let Some(part) = state
                             .sim
@@ -1554,13 +1693,19 @@ impl ApplicationHandler for App {
                     }
                     for ev in state.sim.drain_events() {
                         match ev {
-                            CombatEvent::WeaponFired { origin, end, .. } => {
-                                state
-                                    .knox_audio
-                                    .play_shot(state.sim.active_frame().is_some());
-                                if let Some(frame) = state.sim.active_frame() {
+                            CombatEvent::WeaponFired {
+                                origin, muzzle, end, contact, ..
+                            } => {
+                                let frame = state.sim.active_frame();
+                                state.knox_audio.play_shot(frame.is_some());
+                                if let Some(hit) = contact {
+                                    state.dynamic_meshes.impacts.record(
+                                        hit, origin, muzzle, end, frame.is_some(),
+                                    );
+                                }
+                                if let Some(frame) = frame {
                                     state.motion.fire(frame.id);
-                                    state.dynamic_meshes.frame_shot(frame.id, origin, end);
+                                    state.dynamic_meshes.frame_shot(frame.id, muzzle, end);
                                 }
                             }
                             CombatEvent::DummyDamaged { .. } => {
@@ -1615,7 +1760,8 @@ impl ApplicationHandler for App {
                                 };
                                 state.toast = Some((label.to_string(), Instant::now()));
                             }
-                            FrameEvent::HullDamaged { critical, .. } if critical => {
+                            FrameEvent::HullDamaged { critical: true, frame_id, .. }
+                                if state.sim.active_frame().is_some_and(|f| f.id == frame_id) => {
                                 state.toast = Some((
                                     "CRITICAL HULL — [X] EJECT".to_string(),
                                     Instant::now(),
@@ -1639,6 +1785,16 @@ impl ApplicationHandler for App {
                         }
                     }
                     for ev in state.sim.drain_frame_combat_events() {
+                        // Damage to a squad member must never tell the Pilot to eject.
+                        if let FrameCombatEvent::OpticsCommsDegraded { frame_id }
+                            | FrameCombatEvent::OffhandShieldLost { frame_id }
+                            | FrameCombatEvent::PrimaryWeaponDropped { frame_id, .. }
+                            | FrameCombatEvent::PrimaryWeaponOffline { frame_id }
+                            | FrameCombatEvent::CoreCritical { frame_id } = &ev
+                            && state.sim.active_frame().is_none_or(|f| f.id != *frame_id)
+                        {
+                            continue;
+                        }
                         let msg = match ev {
                             FrameCombatEvent::OpticsCommsDegraded { .. } => {
                                 Some("HEAD DESTROYED — OPTICS / COMMS DEGRADED".to_string())
@@ -1697,7 +1853,7 @@ impl ApplicationHandler for App {
                     }
                     for bark in state.sim.drain_knox_barks() {
                         state.knox_audio.play_bark(&bark);
-                        state.active_bark = Some((bark, Instant::now()));
+                        state.active_bark = Some((bark, caption_time.unwrap_or_else(Instant::now)));
                     }
                     for sk_ev in state.sim.drain_skirmish_events() {
                         let msg = match sk_ev {
@@ -1724,6 +1880,7 @@ impl ApplicationHandler for App {
                     state.pending_look = (0.0, 0.0);
                     state.melee_queue = false;
                     state.jump_queued = false;
+                    state.dash.clear();
                     state.grapple_queued = false;
                     state.reload_queued = false;
                     state.interact_queued = false;
@@ -1857,6 +2014,8 @@ impl ApplicationHandler for App {
                     state.rmb_held = false;
                     state.prev_frames.clear();
                     state.prev_frame_combats.clear();
+                    state.motion = motion::Motion::default();
+                    state.dynamic_meshes.water = Default::default();
                     state.cam_blend = None;
                     state.hit_marker_timer = 0.0;
                     state.kill_marker_timer = 0.0;
@@ -1889,11 +2048,9 @@ impl ApplicationHandler for App {
                     state.toast = Some(("DEPLOYED TO CONCORD VALLEY".to_string(), Instant::now()));
                 }
 
-                let time_sec = if let Some(shot) = self.shot {
-                    shot.tick(state.frames_rendered as f32) * FIXED_DT
-                } else {
-                    state.start_time.elapsed().as_secs_f32()
-                };
+                let profile = self.benchmark.is_some() && state.frames_rendered >= FrameTiming::WARMUP;
+                let sim_end = profile.then(Instant::now);
+                let time_sec = replay_seconds.unwrap_or_else(|| state.start_time.elapsed().as_secs_f32());
                 if state.screen == AppScreen::MultiplayerModal
                     && state.steam_session.is_online()
                     && (time_sec - state.mp_modal.last_friends_refresh_sec) >= 5.0
@@ -1936,18 +2093,10 @@ impl ApplicationHandler for App {
                 let pitch = (base_pitch + recoil_pitch).clamp(-1.54, 1.54);
                 let roll = state.prev_snap.roll + (curr.roll - state.prev_snap.roll) * alpha;
 
-                let raw_frames = active_sim.frames();
-                let frames: Vec<FrameSnapshot> = raw_frames
-                    .iter()
-                    .map(|f| {
-                        let mut interp = *f;
-                        if let Some(prev) = state.prev_frames.iter().find(|pf| pf.id == f.id) {
-                            interp.position = prev.position.lerp(f.position, alpha);
-                            interp.yaw = lerp_angle(prev.yaw, f.yaw, alpha);
-                        }
-                        interp
-                    })
-                    .collect();
+                let mut frames = active_sim.frames();
+                for frame in &mut frames {
+                    interpolate_frame(frame, &state.prev_frames, alpha);
+                }
                 let active_frame = curr
                     .active_frame_id
                     .and_then(|id| frames.iter().find(|f| f.id == id).copied());
@@ -1974,13 +2123,21 @@ impl ApplicationHandler for App {
 
                 let in_menu_backdrop = matches!(
                     state.screen,
-                    AppScreen::TitleMenu | AppScreen::Deployment | AppScreen::StagingLobby
+                    AppScreen::TitleMenu | AppScreen::Deployment | AppScreen::StagingLobby | AppScreen::Operation
                 ) || (state.screen == AppScreen::MultiplayerModal
                     && !state.mp_return_to_pause
                     && !state.mp_return_to_lobby);
                 let in_lobby_backdrop = state.screen == AppScreen::StagingLobby
                     || (state.screen == AppScreen::MultiplayerModal && state.mp_return_to_lobby);
-                let (camera, blend_t) = if state.screen == AppScreen::Deployment {
+                let (camera, blend_t) = if state.screen == AppScreen::Operation {
+                    state.cam_blend = None;
+                    let view = if state.mission.as_ref().is_some_and(millrace::Mission::finished) {
+                        concord_valley_lobby_camera(time_sec)
+                    } else {
+                        millrace::backdrop(time_sec)
+                    };
+                    (view, 1.)
+                } else if state.screen == AppScreen::Deployment {
                     state.cam_blend = None;
                     if let Some(showcase::Shot::Deck) = self.shot {
                         showcase::turntable(&mut state.deployment, state.frames_rendered);
@@ -2027,8 +2184,7 @@ impl ApplicationHandler for App {
                     }
                 };
                 let camera = if let Some(shot) = self.shot {
-                    let last = self.smoke_test_frames.unwrap_or(1).saturating_sub(1).max(1);
-                    let u = state.frames_rendered as f32 / last as f32;
+                    let u = shot.camera_progress(state.frames_rendered, self.smoke_test_frames.unwrap_or(1));
                     shot.camera(u, active_sim, active_frame, camera)
                 } else {
                     camera
@@ -2046,7 +2202,9 @@ impl ApplicationHandler for App {
                 } else {
                     active_sim.nearby_weapon_pickup()
                 };
-                let nearby_frame = active_sim.nearby_frame();
+                let nearby_frame = active_sim.nearby_frame().filter(|f| {
+                    state.mission.as_ref().is_none_or(|m| m.can_board(f.id))
+                });
                 let nearby_frame_weapon = active_sim.nearby_dropped_frame_weapon();
                 let nearby_debris = active_sim.nearby_salvageable_debris();
                 let raw_combats = active_sim.frame_combat_snapshots();
@@ -2056,27 +2214,15 @@ impl ApplicationHandler for App {
                     state.motion.breach(id, t);
                 }
                 state.motion.melee(active_sim.melee_pose());
+                for frame in &frames {
+                    state.motion.melee(active_sim.bot_melee_pose(frame.id));
+                }
                 let mut strides = state.motion.step(&frames, dt);
                 let combats: Vec<FrameCombatSnapshot> = raw_combats
                     .iter()
                     .map(|c| {
                         let mut interp = *c;
-                        if let Some(prev) = state
-                            .prev_frame_combats
-                            .iter()
-                            .find(|pc| pc.frame_id == c.frame_id)
-                        {
-                            interp.position = prev.position.lerp(c.position, alpha);
-                            interp.yaw = lerp_angle(prev.yaw, c.yaw, alpha);
-                            interp.ground_normal = prev
-                                .ground_normal
-                                .lerp(c.ground_normal, alpha)
-                                .normalize_or(Vec3::Y);
-                            interp.left_arm_pose =
-                                lerp_arm_pose(prev.left_arm_pose, c.left_arm_pose, alpha);
-                            interp.right_arm_pose =
-                                lerp_arm_pose(prev.right_arm_pose, c.right_arm_pose, alpha);
-                        }
+                        interpolate_combat(&mut interp, &state.prev_frame_combats, alpha);
                         frame_visuals::seat_arms(&mut interp);
                         if state.current_sector == ActiveSector::BarnHangar
                             || frames.iter().any(|f| {
@@ -2112,9 +2258,11 @@ impl ApplicationHandler for App {
                         }
                         chassis::align(&mut interp);
                         if curr.active_frame_id == Some(c.frame_id) {
-                            state
-                                .dynamic_meshes
-                                .recoil(&mut interp, active_sim.active_tracers());
+                            state.dynamic_meshes.recoil(
+                                &mut interp,
+                                active_sim.active_tracers(),
+                                state.accumulator,
+                            );
                         }
                         if let Some(stride) = strides.get_mut(&c.frame_id) {
                             stride.stagger(active_sim.stagger(c.frame_id));
@@ -2123,6 +2271,8 @@ impl ApplicationHandler for App {
                             {
                                 let prev = state.prev_belt.filter(|b| b.0 == id).map_or(0., |b| b.1);
                                 stride.lift = prev + (lift - prev) * alpha;
+                            } else if let Some(lift) = active_sim.bot_belt_lift(c.frame_id, alpha) {
+                                stride.lift = lift;
                             }
                             state.motion.ground(stride, &interp, active_sim, camera.eye, dt);
                             stride.brace(&mut interp);
@@ -2142,6 +2292,7 @@ impl ApplicationHandler for App {
                     .active_frame_id
                     .and_then(|id| combats.iter().find(|c| c.frame_id == id).copied());
                 let show_cockpit = !state.hangar_ui_open
+                    && state.screen != AppScreen::Operation
                     && curr.camera_mode == CameraMode::FirstPersonCockpit
                     && curr.active_frame_id.is_some()
                     && blend_t >= 0.55;
@@ -2166,8 +2317,6 @@ impl ApplicationHandler for App {
                 };
 
                 let weapon_spec = active_sim.weapon_spec(curr.weapon.kind).clone();
-                let move_speed =
-                    (curr.velocity.x * curr.velocity.x + curr.velocity.z * curr.velocity.z).sqrt();
                 let dummies = active_sim.dummies();
                 let pickups = active_sim.dropped_weapons();
                 let tracers = active_sim.active_tracers();
@@ -2185,11 +2334,12 @@ impl ApplicationHandler for App {
                     cockpit: show_cockpit,
                     weapon: curr.weapon,
                     spec: &weapon_spec,
-                    move_speed,
+                    velocity: curr.velocity,
+                    tick: curr.tick,
+                    subtick: state.accumulator,
                     grounded: curr.grounded,
                     traversal: curr.traversal,
                     mantle: active_sim.pilot_mantle(),
-                    vertical_speed: curr.velocity.y,
                     particles: state.graphics.particles,
                     dt,
                     time_sec,
@@ -2216,16 +2366,56 @@ impl ApplicationHandler for App {
                     && state.graphics.global_illumination
                     && state.graphics.enhanced_reflections;
                 state.dynamic_meshes.storm_detail = storm_detail;
-                build_combat_visuals(
-                    &mut state.dynamic_meshes,
-                    &vm,
-                    &dummies,
-                    &pickups,
-                    tracers,
-                    infantry,
+                let start_meshes = profile.then(Instant::now);
+                let finale_snap = active_sim.finale_snapshot();
+                let overloaded_frame_id = finale_snap
+                    .filter(|f| f.core_overloaded)
+                    .map(|f| f.prototype_frame_id);
+                let prepare_start = (profile
+                    && self.benchmark.as_ref().is_some_and(|t| t.trace.is_some()))
+                    .then(Instant::now);
+                state.equipment.prepare(
+                    state.workers.as_ref(),
+                    EquipmentInput {
+                        frames: &frames,
+                        combats: &combats,
+                        strides: &strides,
+                        variants: state.sim.frame_variants(),
+                        skip_frame_id,
+                        overloaded_frame_id,
+                        time_sec,
+                        eye: camera.eye,
+                    },
+                    || build_combat_visuals(
+                        &mut state.dynamic_meshes, &vm, &dummies, &pickups, tracers, infantry,
+                    ),
                 );
+                let traced_actors = prepare_start.map(|start| {
+                    frame_trace::Actors::sample(
+                        start.elapsed(),
+                        camera.eye,
+                        &combats,
+                        infantry,
+                        &state.dynamic_meshes,
+                    )
+                });
+                if let Some(mission) = &state.mission {
+                    combat_visuals::infantry::append_crew(&mut state.dynamic_meshes, mission.crew());
+                }
                 state.contact.draw(&mut state.dynamic_meshes, camera, state.graphics.particles);
+                // The fitted feet are available even when the cockpit hides the Chassis.
+                state.dynamic_meshes.water.sample(
+                    &combats,
+                    &strides,
+                    (curr.tick, &debris),
+                    state.current_sector,
+                    time_sec,
+                    dt,
+                );
                 let broken = active_sim.broken_cover();
+                if state.graphics.particles != 0 {
+                    combat_visuals::append_marks(&mut state.dynamic_meshes, broken);
+                }
                 state.renderer.set_broken_cover(
                     broken,
                     &mut state.dynamic_meshes,
@@ -2234,24 +2424,18 @@ impl ApplicationHandler for App {
                     active_frame.map(|f| f.position),
                 );
                 fracture::append(&mut state.dynamic_meshes, broken, state.graphics.particles);
-                let finale_snap = active_sim.finale_snapshot();
-                let overloaded_frame_id = finale_snap
-                    .filter(|f| f.core_overloaded)
-                    .map(|f| f.prototype_frame_id);
-                build_frame_visuals(
+                let start_frames = profile.then(Instant::now);
+                let insert_at = state.dynamic_meshes.outlined_indices.len();
+                state.equipment.collect_draws(&mut state.frame_draws);
+                frame_visuals::append_debris(
+                    &state.equipment,
                     &mut state.frame_draws,
                     &mut state.dynamic_meshes.outlined_verts,
                     &mut state.dynamic_meshes.outlined_indices,
-                    &frames,
-                    &combats,
-                    &strides,
                     &debris,
                     &dropped_frame_weapons,
                     state.sim.frame_variants(),
-                    skip_frame_id,
-                    overloaded_frame_id,
                     time_sec,
-                    camera.eye,
                 );
                 for c in &combats {
                     if skip_frame_id == Some(c.frame_id) {
@@ -2295,6 +2479,7 @@ impl ApplicationHandler for App {
                         .iter()
                         .map(|i| orbital_rebellion_engine::InfantryBotSnapshot {
                             id: i.id,
+                            rifle_sight: None,
                             faction: i.faction,
                             position: Vec3::from_array(i.position),
                             yaw: i.yaw,
@@ -2330,6 +2515,11 @@ impl ApplicationHandler for App {
                         camera,
                         time_sec,
                     );
+                    water_impacts::spray(
+                        &mut state.dynamic_meshes,
+                        camera.eye,
+                        state.graphics.particles,
+                    );
                     atmosphere::append_atmosphere(
                         &mut state.dynamic_meshes,
                         state.current_sector,
@@ -2339,7 +2529,22 @@ impl ApplicationHandler for App {
                         storm_detail.then_some(active_sim),
                     );
                 }
-                state.renderer.upload_dynamic_meshes(&state.dynamic_meshes);
+                let start_upload = profile.then(|| {
+                    let bytes = FrameTiming::outlined_size(&state.dynamic_meshes, &state.equipment);
+                    (Instant::now(), bytes)
+                });
+                state.renderer.upload_dynamic_meshes(
+                    &state.dynamic_meshes, &state.equipment.batches, insert_at, state.workers.as_ref(),
+                );
+                // Discard a failed present's CPU sample so both peaks use the same frame numbers.
+                let cpu_sample = if let (Some(sim), Some(mesh), Some(gear), Some((upload, bytes))) =
+                    (sim_end, start_meshes, start_frames, start_upload)
+                {
+                    let spans = [sim - now, mesh - sim, gear - mesh, upload - gear, upload.elapsed()];
+                    Some((spans, bytes, state.equipment.worker_mask()))
+                } else {
+                    None
+                };
 
                 // Throttled 480x270 10 Hz overhead PiP recon preview strictly while map is open.
                 if state.tactical_map_open
@@ -2370,7 +2575,8 @@ impl ApplicationHandler for App {
                 }
 
                 if let Some((ref bark, at)) = state.active_bark
-                    && at.elapsed().as_secs_f32() > bark.duration_sec.max(2.6)
+                    && caption_time.unwrap_or_else(Instant::now).saturating_duration_since(at).as_secs_f32()
+                        > bark.duration_sec.max(2.6)
                 {
                     state.active_bark = None;
                 }
@@ -2387,6 +2593,7 @@ impl ApplicationHandler for App {
                 let mut lobby_action = StagingLobbyAction::None;
                 let mut pause_action = PauseAction::None;
                 let mut match_ended_action = MatchEndedAction::None;
+                let mut operation_action = millrace::Action::None;
                 let online_hud_players: (Option<PlayerId>, Vec<PlayerNetState>) =
                     match state.net_runtime.as_ref() {
                         Some(rt) if rt.host_core().is_some() => {
@@ -2418,6 +2625,10 @@ impl ApplicationHandler for App {
                         return;
                     }
                     match state.screen {
+                        AppScreen::Operation => {
+                            let result = state.mission.as_ref().filter(|m| m.finished());
+                            operation_action = millrace::draw(ui.ctx(), result);
+                        }
                         AppScreen::Deployment => {
                             deployment_action = state.deployment.draw(ui.ctx(), state.sim.frame_variants());
                         }
@@ -2507,6 +2718,10 @@ impl ApplicationHandler for App {
                         yard: state.sortie.is_some_and(|s| s.yard),
                         broken: broken.len(),
                         skirmish: skirmish_snap.as_ref(),
+                        squad: active_sim.squad_report(),
+                        squad_camera: matches!(self.shot, Some(showcase::Shot::Support)),
+                        orders: state.mission.as_ref().zip(skirmish_snap.as_ref())
+                            .map(|(m, sk)| m.orders(active_sim, sk)),
                         local_player: online_hud_players.1.iter().find(|p| Some(p.player_id) == online_hud_players.0),
                         frames: &frames,
                         story: state.game_mode == GameMode::SoloStory,
@@ -2524,7 +2739,8 @@ impl ApplicationHandler for App {
                         hit_marker: state.hit_marker_timer > 0.0,
                         kill_marker: state.kill_marker_timer > 0.0,
                         fps: state.fps_smooth,
-                        cursor_captured: state.cursor_captured,
+                        cursor_captured: state.cursor_captured || matches!(self.shot,
+                            Some(showcase::Shot::Operation | showcase::Shot::Partner | showcase::Shot::Vector { hud: true })),
                         view_proj,
                         grapple_hint,
                         time_sec,
@@ -2567,6 +2783,7 @@ impl ApplicationHandler for App {
                                 &frames,
                                 pip_tex,
                                 state.pip_focus,
+                                params.orders.as_ref(),
                             );
                             pending_tactical_cmds = res.commands;
                             new_pip_focus = res.pip_focus;
@@ -2773,7 +2990,9 @@ impl ApplicationHandler for App {
                     }
                         }
                     }
-                    if let Some(msg) = toast_text.as_deref() {
+                    if let Some(msg) = toast_text.as_deref()
+                        && (state.mission.is_none() || state.screen == AppScreen::Operation)
+                    {
                         menu_ui::draw_toast(ui.ctx(), msg, show_cockpit);
                     }
                     if matches!(state.screen, AppScreen::TitleMenu | AppScreen::Paused) {
@@ -2800,8 +3019,22 @@ impl ApplicationHandler for App {
                         }
                     }
                 }
+                match operation_action {
+                    millrace::Action::None => {}
+                    millrace::Action::Title => leave_multiplayer_to_title(state, &self.paths, None),
+                    millrace::Action::Deploy => {
+                        if let Err(err) = millrace::deploy(state, &self.paths, true) {
+                            state.toast = Some((err, Instant::now()));
+                        }
+                    }
+                }
                 match title_action {
                     TitleAction::None => {}
+                    TitleAction::OpenMillrace => {
+                        if let Err(err) = millrace::open(state, &self.paths) {
+                            state.toast = Some((err, Instant::now()));
+                        }
+                    }
                     TitleAction::OpenDeployment => {
                         if let Err(err) = practice::open(state, &self.paths) {
                             state.toast = Some((err, Instant::now()));
@@ -3138,6 +3371,9 @@ impl ApplicationHandler for App {
                     PauseAction::None => {}
                     PauseAction::Resume => {
                         state.screen = AppScreen::Playing;
+                        if state.mission.is_some() {
+                            set_cursor_capture(&state.window, &mut state.cursor_captured, true);
+                        }
                     }
                     PauseAction::CopyRoomCode(code) => {
                         state.egui_ctx.copy_text(code);
@@ -3184,6 +3420,8 @@ impl ApplicationHandler for App {
                             state.rmb_held = false;
                             state.prev_frames.clear();
                             state.prev_frame_combats.clear();
+                            state.motion = motion::Motion::default();
+                            state.dynamic_meshes.water = Default::default();
                             state.cam_blend = None;
                             state.hit_marker_timer = 0.0;
                             state.kill_marker_timer = 0.0;
@@ -3306,6 +3544,8 @@ impl ApplicationHandler for App {
                     time_sec,
                     frame_draws: &state.frame_draws,
                     lights: state.dynamic_meshes.lights,
+                    weather_lights: state.dynamic_meshes.weather_lights,
+                    impacts: state.dynamic_meshes.water.uniforms(),
                     cockpit_overlay,
                     storm_flagship_factor,
                     egui_output,
@@ -3316,16 +3556,34 @@ impl ApplicationHandler for App {
                         state.frames_rendered += 1;
                         if let Some(timing) = &mut self.benchmark {
                             timing.presented(state.frames_rendered, Instant::now());
+                            if let Some((spans, bytes, workers)) = cpu_sample {
+                                timing.record_cpu(spans, bytes, workers);
+                                if let (Some(trace), Some(actors)) = (&mut timing.trace, traced_actors) {
+                                    trace.record(actors, spans, bytes, &state.dynamic_meshes);
+                                }
+                            }
                         }
                         if let Some(target) = self.smoke_test_frames
                             && state.frames_rendered >= target
                         {
+                            if let Some(mission) = &state.mission {
+                                println!("OPERATION_MILLRACE {}", mission.summary());
+                            }
                             if let Some(mut timing) = self.benchmark.take() {
-                                let Some((fps, median, p95)) = timing.metrics() else {
+                                // Preserve presentation order before metrics sorts the samples.
+                                if let Some(trace) = timing.trace.take()
+                                    && let Err(err) = trace.save(&timing.intervals)
+                                {
+                                    self.init_error = Some(err);
+                                    event_loop.exit();
+                                    return;
+                                }
+                                let Some((fps, frame)) = timing.metrics() else {
                                     self.init_error = Some("No timed frame intervals".into());
                                     event_loop.exit();
                                     return;
                                 };
+                                let (median, p95) = (frame.median, frame.p95);
                                 println!(
                                     "FRAME_TIMING preset={} shot={} warmup={} samples={} present={:?} avg_fps={fps:.2} median_ms={median:.3} p95_ms={p95:.3}",
                                     env::var("ORBITAL_PRESET").unwrap_or_default(),
@@ -3333,6 +3591,26 @@ impl ApplicationHandler for App {
                                     FrameTiming::WARMUP,
                                     timing.intervals.len(),
                                     state.renderer.present_mode(),
+                                );
+                                let samples = timing.uploads.len();
+                                debug_assert_eq!(samples, timing.intervals.len());
+                                let [sim, pose, actors, detail, upload] =
+                                    timing.cpu.map(|d| d.as_secs_f64() * 1000. / samples as f64);
+                                println!(
+                                    "CPU_TIMING samples={} update_ms={sim:.3} pose_ms={pose:.3} actors_ms={actors:.3} detail_ms={detail:.3} upload_ms={upload:.3} threads={} workers_used={}",
+                                    samples,
+                                    state.workers.as_ref().map_or(1, rayon::ThreadPool::current_num_threads),
+                                    timing.worker_mask.count_ones()
+                                );
+                                let staging = FrameTiming::summarize(&mut timing.uploads);
+                                println!(
+                                    "STALL_TIMING frame_p99_ms={:.3} frame_max_ms={:.3} frame_peak_index={} frames_over_33_33_ms={} \
+                                     upload_p50_ms={:.3} upload_p99_ms={:.3} upload_max_ms={:.3} upload_peak_index={} \
+                                     outlined_mean_bytes={:.0} outlined_max_bytes={}",
+                                    frame.p99, frame.max, frame.peak_frame, frame.over_33_33_ms,
+                                    staging.median, staging.p99, staging.max, staging.peak_frame,
+                                    timing.outlined_bytes as f64 / samples as f64,
+                                    timing.max_outlined_bytes
                                 );
                             }
                             println!(
@@ -3355,6 +3633,13 @@ impl ApplicationHandler for App {
                 }
             }
             _ => {}
+        }
+        if had_controls && (state.screen != AppScreen::Playing || state.tactical_map_open || state.hangar_ui_open) {
+            state.dash.clear();
+            if state.net_runtime.is_none() && state.sim.active_frame().is_some() {
+                state.keys.retain(|code| !dash_input::is_drive_key(*code));
+                state.jump_queued = false;
+            }
         }
     }
 
@@ -3382,30 +3667,36 @@ impl ApplicationHandler for App {
     }
 }
 
+fn squad_key(code: KeyCode) -> Option<orbital_rebellion_engine::CapturePointId> {
+    use orbital_rebellion_engine::CapturePointId::*;
+    match code {
+        KeyCode::Digit6 => Some(A),
+        KeyCode::Digit7 => Some(B),
+        KeyCode::Digit8 => Some(C),
+        _ => None,
+    }
+}
+
 fn build_pilot_input(state: &AppState) -> PilotInput {
-    let mut move_forward = 0.0;
-    let mut move_right = 0.0;
-    if state.keys.contains(&KeyCode::KeyW) {
-        move_forward += 1.0;
-    }
-    if state.keys.contains(&KeyCode::KeyS) {
-        move_forward -= 1.0;
-    }
-    if state.keys.contains(&KeyCode::KeyD) {
-        move_right += 1.0;
-    }
-    if state.keys.contains(&KeyCode::KeyA) {
-        move_right -= 1.0;
-    }
+    let frame = state.sim.active_frame();
+    let sprint = state.keys.contains(&KeyCode::ShiftLeft) || state.keys.contains(&KeyCode::ShiftRight);
+    let solo_frame = frame.filter(|_| state.net_runtime.is_none()).map(|f| f.id);
+    let airborne = state.net_runtime.is_none() && frame.is_some_and(|f| !f.grounded);
+    let lift = airborne || (state.net_runtime.is_none()
+        && frame.is_some_and(|f| f.kind == FrameModelKind::Spectre));
+    let (axes, dash_pressed) = state.dash.sample(&state.keys, solo_frame, airborne);
+    let diving = airborne && (sprint || dash_pressed || frame.is_some_and(|f| f.air_dashing()));
     PilotInput {
-        move_forward,
-        move_right,
-        sprint: state.keys.contains(&KeyCode::ShiftLeft)
-            || state.keys.contains(&KeyCode::ShiftRight),
-        jump: state.jump_queued,
-        crouch: state.keys.contains(&KeyCode::ControlLeft)
-            || state.keys.contains(&KeyCode::ControlRight)
-            || state.keys.contains(&KeyCode::KeyC),
+        move_forward: axes.forward,
+        move_right: axes.right,
+        sprint,
+        dash_pressed,
+        jump: if airborne && dash_pressed {
+            axes.up
+        } else {
+            state.jump_queued || (lift && axes.up)
+        },
+        crouch: axes.down,
         grapple: state.grapple_queued,
         fire: state.fire_held && state.cursor_captured,
         reload: state.reload_queued,
@@ -3413,7 +3704,7 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
         eject: state.eject_queued,
         toggle_camera: state.toggle_camera_queued,
         extract_core: state.extract_core_queued,
-        shield_block: (state.sim.active_frame().is_some()
+        shield_block: (frame.is_some()
             || state.net_runtime.as_ref().is_some_and(|rt| {
                 rt.host_core()
                     .and_then(|h| h.player_state(PlayerId(1)))
@@ -3425,10 +3716,7 @@ fn build_pilot_input(state: &AppState) -> PilotInput {
                             }))
                     })
             }))
-            && (state.rmb_held
-                || state.keys.contains(&KeyCode::ControlLeft)
-                || state.keys.contains(&KeyCode::ControlRight)
-                || state.keys.contains(&KeyCode::KeyC)),
+            && (state.rmb_held || (axes.down && !diving)),
         graft: state.keys.contains(&KeyCode::KeyH),
         jettison_arm: state.jettison_queued.then_some(ArmSide::Right),
         knox_posture: state.knox_posture_queued,
@@ -3460,6 +3748,38 @@ fn build_net_input(state: &AppState, input: &PilotInput) -> NetInputFrame {
         graft: input.graft,
         posture_order: input.knox_posture,
         order_zone: state.net_order_zone_queued,
+    }
+}
+
+// Check the fixed-step displacement before interpolation. At 240 Hz an
+// eight-metre relocation could otherwise look like four ordinary steps.
+pub(crate) fn continuous_pose(from: Vec3, to: Vec3) -> bool {
+    from.distance_squared(to) <= 4. * 4.
+}
+
+fn interpolate_frame(frame: &mut FrameSnapshot, previous: &[FrameSnapshot], alpha: f32) {
+    if let Some(prev) = previous.iter().find(|p| p.id == frame.id)
+        && prev.kind == frame.kind
+        && continuous_pose(prev.position, frame.position)
+    {
+        frame.position = prev.position.lerp(frame.position, alpha);
+        frame.yaw = lerp_angle(prev.yaw, frame.yaw, alpha);
+    }
+}
+
+fn interpolate_combat(c: &mut FrameCombatSnapshot, previous: &[FrameCombatSnapshot], alpha: f32) {
+    if let Some(prev) = previous.iter().find(|p| p.frame_id == c.frame_id)
+        && prev.kind == c.kind
+        && continuous_pose(prev.position, c.position)
+    {
+        c.position = prev.position.lerp(c.position, alpha);
+        c.yaw = lerp_angle(prev.yaw, c.yaw, alpha);
+        c.ground_normal = prev
+            .ground_normal
+            .lerp(c.ground_normal, alpha)
+            .normalize_or(Vec3::Y);
+        c.left_arm_pose = lerp_arm_pose(prev.left_arm_pose, c.left_arm_pose, alpha);
+        c.right_arm_pose = lerp_arm_pose(prev.right_arm_pose, c.right_arm_pose, alpha);
     }
 }
 
@@ -3669,16 +3989,26 @@ fn load_sector_into_state_with_profile(
     next_sector: ActiveSector,
     story_profile: Option<&BarnHangarProfile>,
 ) -> Result<(), String> {
-    load_sector(state, paths, next_sector, story_profile, None)
+    load_sector(state, paths, next_sector, SectorSetup::Standard(story_profile))
+}
+
+#[derive(Clone, Copy)]
+enum SectorSetup<'a> {
+    Standard(Option<&'a BarnHangarProfile>),
+    Practice(practice::Sortie),
+    Millrace,
 }
 
 fn load_sector(
     state: &mut AppState,
     paths: &AssetPaths,
     next_sector: ActiveSector,
-    story_profile: Option<&BarnHangarProfile>,
-    sortie: Option<practice::Sortie>,
+    setup: SectorSetup<'_>,
 ) -> Result<(), String> {
+    let sortie = match setup {
+        SectorSetup::Practice(order) => Some(order),
+        _ => None,
+    };
     let (scene_path, nav_paths) = paths.sector_paths(next_sector);
     // T reuses the uploaded geometry and pre-cut debris. Only collision and
     // spawn data are retained on the CPU, never a second set of mesh buffers.
@@ -3690,8 +4020,10 @@ fn load_sector(
         saved.clone()
     } else {
         let mut loaded = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
-        if let Some(order) = sortie {
-            order.arrange(&mut loaded, &paths.concord_scene)?;
+        match setup {
+            SectorSetup::Practice(order) => order.arrange(&mut loaded, &paths.concord_scene)?,
+            SectorSetup::Millrace => millrace::prepare(&mut loaded)?,
+            SectorSetup::Standard(_) => {}
         }
         loaded
     };
@@ -3707,16 +4039,20 @@ fn load_sector(
     {
         sim.set_nav_maps(nav);
     }
-    if let Some(order) = sortie {
-        order.start(&mut sim, &scene)?;
-    } else {
-        let active_profile = story_profile.unwrap_or(&state.hangar_profile);
-        apply_active_loadout(&mut sim, active_profile);
-        if story_profile.is_some() {
-            sim.set_story_irreplaceable_frame(sim.frames().first().map(|f| f.id));
+    let mut mission = None;
+    match setup {
+        SectorSetup::Millrace => mission = Some(millrace::start(&mut sim, &scene)?),
+        SectorSetup::Practice(order) => order.start(&mut sim, &scene)?,
+        SectorSetup::Standard(story_profile) => {
+            let active_profile = story_profile.unwrap_or(&state.hangar_profile);
+            apply_active_loadout(&mut sim, active_profile);
+            if story_profile.is_some() {
+                sim.set_story_irreplaceable_frame(sim.frames().first().map(|f| f.id));
+            }
+            configure_sector_mode(&mut sim, next_sector, &scene);
         }
-        configure_sector_mode(&mut sim, next_sector, &scene);
     }
+    state.mission = mission;
     state.sortie = sortie;
     state.motion = motion::Motion::default();
     state.contact = impact::Feedback::default();
@@ -3730,6 +4066,7 @@ fn load_sector(
     state.interact_queued = false;
     state.eject_queued = false;
     state.jump_queued = false;
+    state.dash.clear();
     state.grapple_queued = false;
     state.hit_marker_timer = 0.;
     state.kill_marker_timer = 0.;
@@ -3931,10 +4268,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         startup_toast,
     );
     if env::var("ORBITAL_BENCHMARK").as_deref() == Ok("1") {
+        let target = smoke_test_frames.unwrap_or_default();
         if app.net_mode.is_some()
             || app.game_mode == GameMode::SoloStory
             || app.initial_screen != AppScreen::Playing
-            || smoke_test_frames.is_none_or(|n| n <= FrameTiming::WARMUP)
+            || target <= FrameTiming::WARMUP
             || env::var("ORBITAL_PRESET").is_err()
             || env::var("ORBITAL_SHOT").is_err()
         {
@@ -3943,7 +4281,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if env::var_os("ORBITAL_CAPTURE").is_some() || env::var_os("ORBITAL_MOVIE").is_some() {
             return Err("Disable screenshot and movie recording before timing a shot".into());
         }
-        app.benchmark = Some(FrameTiming::default());
+        app.benchmark = Some(FrameTiming {
+            trace: frame_trace::Trace::from_env(target - FrameTiming::WARMUP)?,
+            ..Default::default()
+        });
     }
     if smoke_test_frames.is_some() && app.net_mode.is_none() {
         if let Ok(name) = env::var("ORBITAL_PRESET") {
@@ -3975,6 +4316,47 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn frame_and_weapon_snap_together_on_relocation_or_chassis_change() {
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let scene = SectorScene::load_glb(assets.join("scenes/colonial_courtyard.glb")).unwrap();
+        let tuning = PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap();
+        let sim = HeadlessSimulation::new(&scene, tuning);
+        let prev = sim.frames()[0];
+        let combat = sim
+            .frame_combat_snapshots()
+            .into_iter()
+            .find(|c| c.frame_id == prev.id)
+            .unwrap();
+        for (metres, replace, blend) in [(0.4, false, true), (8., false, false), (0.4, true, false)]
+        {
+            let mut frame = prev;
+            let mut arms = combat;
+            if replace {
+                frame.kind = if prev.kind == FrameModelKind::Vanguard {
+                    FrameModelKind::Minuteman
+                } else {
+                    FrameModelKind::Vanguard
+                };
+                arms.kind = frame.kind;
+            }
+            let offset = Vec3::X * metres;
+            frame.position += offset;
+            arms.position += offset;
+            arms.right_arm_pose.wrist += offset;
+            interpolate_frame(&mut frame, &[prev], 0.25);
+            interpolate_combat(&mut arms, &[combat], 0.25);
+            let expected = offset * if blend { 0.25 } else { 1. };
+            assert!(frame.position.abs_diff_eq(prev.position + expected, 1e-5));
+            assert!(arms.position.abs_diff_eq(combat.position + expected, 1e-5));
+            assert!(
+                arms.right_arm_pose
+                    .wrist
+                    .abs_diff_eq(combat.right_arm_pose.wrist + expected, 1e-5)
+            );
+        }
+    }
+
+    #[test]
     fn benchmark_skips_warmup_and_measures_actual_frame_intervals() {
         let mut timing = FrameTiming::default();
         let mut now = Instant::now();
@@ -3982,16 +4364,16 @@ mod tests {
             now += Duration::from_secs(1);
             timing.presented(frame, now);
         }
-        assert_eq!(timing.metrics(), None);
+        assert!(timing.metrics().is_none());
         // A slow outlier affects throughput but stays outside the 95th percentile.
         for i in 1..=20 {
             now += Duration::from_millis(if i == 1 { 110 } else { 10 });
             timing.presented(FrameTiming::WARMUP + i, now);
         }
         assert_eq!(timing.intervals.len(), 20);
-        let (fps, median, p95) = timing.metrics().unwrap();
+        let (fps, stats) = timing.metrics().unwrap();
         assert!((fps - 20. / 0.3).abs() < 1e-6);
-        assert_eq!((median, p95), (10., 10.));
+        assert_eq!((stats.median, stats.p95), (10., 10.));
     }
 
     #[test]
@@ -4000,8 +4382,36 @@ mod tests {
             intervals: [8, 10, 2, 4].map(Duration::from_millis).to_vec(),
             ..Default::default()
         };
-        let (_, median, p95) = timing.metrics().unwrap();
-        assert_eq!((median, p95), (6., 10.));
+        let (_, stats) = timing.metrics().unwrap();
+        assert_eq!((stats.median, stats.p95), (6., 10.));
+    }
+
+    #[test]
+    fn benchmark_preserves_frame_and_upload_peak_indices_before_sorting() {
+        let mut timing = FrameTiming::default();
+        let mut now = Instant::now();
+        timing.presented(FrameTiming::WARMUP, now);
+        for i in 0..100 {
+            let mut spans = [Duration::ZERO; 5];
+            spans[4] = Duration::from_millis(if i == 12 { 40 } else { 3 });
+            let elapsed = match i {
+                2 => 33_330,
+                12 => 45_000,
+                80 => 1_500_000,
+                _ => 8_000,
+            };
+            now += Duration::from_micros(elapsed);
+            timing.presented(FrameTiming::WARMUP + i + 1, now);
+            timing.record_cpu(spans, if i == 3 { 800 } else { 400 }, 1);
+        }
+        let (_, frame) = timing.metrics().unwrap();
+        let upload = FrameTiming::summarize(&mut timing.uploads);
+        assert_eq!((frame.p99, frame.max, frame.over_33_33_ms), (45., 1500., 2));
+        assert_eq!(frame.peak_frame, FrameTiming::WARMUP + 80);
+        assert_eq!((upload.median, upload.p99, upload.max), (3., 3., 40.));
+        assert_eq!(upload.peak_frame, FrameTiming::WARMUP + 12);
+        assert_eq!(timing.outlined_bytes, 40_400);
+        assert_eq!(timing.max_outlined_bytes, 800);
     }
 
     fn unique_temp_dir(name: &str) -> PathBuf {

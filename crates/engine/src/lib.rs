@@ -19,7 +19,8 @@ pub mod variants;
 
 pub use combat::{
     CombatEvent, DUMMY_HALF_EXTENTS, DroppedWeaponSnapshot, DummySnapshot, PICKUP_INTERACT_RANGE,
-    TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec, WeaponState,
+    ShotContact, TRACER_LIFETIME_SEC, TracerSnapshot, WeaponCatalog, WeaponKind, WeaponSpec,
+    WeaponState,
 };
 pub use finale::{
     BASTION_PEDESTAL_POS, DEFAULT_HOLDOUT_DURATION_SEC, FinaleConfig, FinaleEvent, FinalePhase,
@@ -70,7 +71,7 @@ pub use scene::{
 };
 pub use sim::{
     BrokenCover, FIXED_DT, HeadlessSimulation, MeleeHit, MeleeKind, MeleePose, PilotInput,
-    PilotSnapshot,
+    PilotSnapshot, SquadAction, SquadReport,
 };
 pub use skirmish::{
     CaptureZoneState, FRAME_TICKET_COST, InfantryBotSnapshot, MatchOutcome, PILOT_MAX_HEALTH,

@@ -22,6 +22,11 @@ const AMBER: Color = [1.25, 0.30, 0.045, 1.0];
 // socket under the heel of the hand is also the end of the lower arm.
 const RIGHT_WRIST: Vec3 = vec3(0.165, -0.068, 0.244);
 const LEFT_WRIST: Vec3 = vec3(-0.165, -0.068, 0.244);
+// In weapon space the palm (-X) sits below the fore-end (-Y),
+// the index (+Y) leads toward the muzzle (-Z), and the thumb stays left.
+const SUPPORT_PALM: Quat = Quat::from_xyzw(-0.5, -0.5, 0.5, 0.5);
+// The flared cuff needs more room beside a fore-end than a pistol grip.
+const SUPPORT_WRIST: Vec3 = vec3(-0.224, -0.109, 0.38);
 const TRIGGER: Vec3 = vec3(0., -0.349, 0.054);
 pub(super) const WEAPON_WRIST: Vec3 = vec3(
     TRIGGER.x + RIGHT_WRIST.x,
@@ -117,10 +122,6 @@ fn shield_handle(heavy: bool) -> Vec3 {
     vec3(0., if heavy { 0.412 } else { 0. }, -0.113)
 }
 
-fn foregrip_rotation() -> Quat {
-    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
-}
-
 pub(crate) fn shouldered(c: &FrameCombatSnapshot) -> bool {
     !c.shield_raised
         && !c.limb(LimbSocket::LeftArm).severed
@@ -139,9 +140,9 @@ pub(crate) fn shouldered(c: &FrameCombatSnapshot) -> bool {
 }
 
 pub(super) fn support_grip(rot: Quat, kind: Option<FrameWeaponKind>) -> (Vec3, Quat) {
-    let palm = rot * Quat::from_rotation_z(-0.71) * foregrip_rotation();
+    let palm = rot * SUPPORT_PALM;
     (
-        rot * (support_socket(kind) - WEAPON_WRIST) + palm * LEFT_WRIST,
+        rot * (support_socket(kind) - WEAPON_WRIST) + palm * SUPPORT_WRIST,
         palm,
     )
 }
@@ -185,8 +186,6 @@ pub(super) fn seat_support_hand(mut combat: FrameCombatSnapshot) -> (FrameCombat
         return (combat, other);
     }
     let rot = super::orient_along(combat.right_arm_pose.aim_dir);
-    // Roll the supporting palm inboard, leaving the fingers over the
-    // handguard and freeing the scope above the receiver.
     let (offset, grip_rot) = support_grip(rot, combat.primary_weapon);
     let root = combat.tilt_rotation();
     let pose = &mut combat.left_arm_pose;
@@ -301,12 +300,7 @@ pub(super) fn append_arm_gear(
     };
     static HANDS: [OnceLock<Hand>; 16] = [const { OnceLock::new() }; 16];
     let key = (crown as usize * 2 + right as usize) * 4 + shape as usize;
-    let wrist = match shape {
-        Grasp::Hammer => tool_wrist(right),
-        _ if right => RIGHT_WRIST,
-        _ => LEFT_WRIST,
-    };
-    let origin = pose.wrist - rotation * wrist;
+    let origin = pose.wrist - rotation * shape.wrist(right);
     let hand = HANDS[key].get_or_init(|| hand(crown, right, shape));
     hand.palm
         .place_on_buffers(verts, indices, origin, rotation, 0.001);
@@ -430,6 +424,17 @@ enum Grasp {
     Support,
     Relaxed,
     Hammer,
+}
+
+impl Grasp {
+    fn wrist(self, right: bool) -> Vec3 {
+        match self {
+            Self::Hammer => tool_wrist(right),
+            Self::Support => SUPPORT_WRIST,
+            _ if right => RIGHT_WRIST,
+            _ => LEFT_WRIST,
+        }
+    }
 }
 
 struct Link {
@@ -584,7 +589,7 @@ fn hand(crown: bool, right: bool, shape: Grasp) -> Hand {
     let sign = if right { 1 } else { -1 };
     let at = |x, y, z| p(x * sign, y, z);
     let coat = if crown { IVORY } else { NAVY };
-    let wrist = if right { RIGHT_WRIST } else { LEFT_WRIST } * 1000.;
+    let wrist = shape.wrist(right) * 1000.;
     let radius = match shape {
         Grasp::Support => 151,
         _ => 81,
@@ -593,7 +598,12 @@ fn hand(crown: bool, right: bool, shape: Grasp) -> Hand {
     part.rod(wrist - Vec3::X * 98., wrist + Vec3::X * 98., 113., BLUED);
     part.rod(wrist - Vec3::X * 118., wrist + Vec3::X * 118., 75., STEEL);
     part.rod(wrist - Vec3::X * 124., wrist + Vec3::X * 124., 39., INK);
-    part.taper(wrist, at(radius + 50, 0, 38), 93., 113., STEEL);
+    if matches!(shape, Grasp::Support) {
+        // Join the back of the plate without passing through the handguard.
+        part.taper(wrist, at(230, 0, 123), 93., 61., STEEL);
+    } else {
+        part.taper(wrist, at(radius + 50, 0, 38), 93., 113., STEEL);
+    }
     panel(
         &mut part,
         at(radius + 52, 0, 40),
@@ -1187,6 +1197,78 @@ mod tests {
     use super::*;
 
     #[test]
+    fn underhand_support_clears_the_fore_end_when_aiming_and_drawing() {
+        for kind in FrameModelKind::ROSTER_ALL {
+            let combat =
+                FrameCombatSnapshot::new(1, kind, vec3(-12., 2., 34.), 1.73, &Default::default());
+            if !shouldered(&combat) {
+                continue;
+            }
+            let weapon = combat.primary_weapon.unwrap();
+            let cuff = wrist_cuff(kind.faction() == Faction::OrbitalCrown);
+            let dims = FrameRigDimensions::for_kind(kind);
+            // Project the housing ahead of the magazine onto the line
+            // from the bore to the wrist. The entire cuff must clear it.
+            let out = (SUPPORT_PALM * SUPPORT_WRIST).with_z(0.).normalize();
+            let edge = cached_weapon(weapon)
+                .0
+                .vertices
+                .iter()
+                .map(|v| Vec3::from(v.position) * 0.001)
+                .filter(|p| p.z < -0.49)
+                .map(|p| p.dot(out))
+                .fold(0., f32::max);
+            let steps = if kind == FrameModelKind::Minuteman {
+                10
+            } else {
+                0
+            };
+            for pitch in [-0.84, 0., 0.78, 1.2] {
+                for step in 0..=steps {
+                    let mut c = combat;
+                    let aim = c.tilt_rotation() * Quat::from_rotation_x(pitch) * Vec3::NEG_Z;
+                    c.right_arm_pose.aim_dir = aim;
+                    super::super::brace_weapon(&mut c, 0.);
+                    let mut stride = crate::motion::Stride::default();
+                    stride.powered = true;
+                    stride.lift = step as f32 / 10.;
+                    stride.brace(&mut c);
+                    assert_eq!(step > 0, stride.belt.is_some());
+                    let (gear, (origin, rot)) = if let Some(draw) = stride.belt {
+                        (draw.left, draw.supported_rifle.unwrap())
+                    } else {
+                        assert_eq!(c.right_arm_pose.aim_dir, aim);
+                        let (seated, gear) = seat_support_hand(c);
+                        c = seated;
+                        (gear, weapon_mount(c.right_arm_pose, weapon))
+                    };
+                    let ArmGear::Support { rotation, .. } = gear else {
+                        panic!("Lost support on {kind:?}");
+                    };
+                    let palm = rot.inverse() * rotation;
+                    assert!((palm * Vec3::Y).dot(Vec3::NEG_Z) > 0.999);
+                    assert!((palm * Vec3::NEG_X).dot(Vec3::NEG_Y) > 0.999);
+                    let arm = c.left_arm_pose;
+                    let socket = origin + rot * support_socket(c.primary_weapon);
+                    assert!(socket.distance(arm.wrist - rotation * SUPPORT_WRIST) < 0.0001);
+                    let upper = dims.upper_arm_len(ArmSide::Left);
+                    let lower = dims.forearm_len(ArmSide::Left);
+                    assert!((arm.elbow.distance(arm.shoulder) - upper).abs() < 1e-4);
+                    assert!((arm.elbow.distance(arm.wrist) - lower).abs() < 1e-4);
+                    let root = c.tilt_rotation();
+                    let axis = (arm.wrist - arm.elbow).normalize();
+                    let fore = root * Quat::from_rotation_arc(-Vec3::Y, root.inverse() * axis);
+                    for v in &cuff.vertices {
+                        let offset = arm.wrist - socket + fore * (Vec3::from(v.position) * 0.001);
+                        let gap = (rot.inverse() * offset).dot(out) - edge;
+                        assert!(gap > 0., "{kind:?} {pitch} {step} {gap}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hammer_fingers_encircle_the_wrap_with_the_thumb_toward_the_head() {
         for (kind, crown) in [
             (FrameModelKind::IronwallSapper, false),
@@ -1305,7 +1387,7 @@ mod tests {
                 );
                 let (mount, rot) = weapon_mount(right, combat.primary_weapon.unwrap());
                 assert!(
-                    (arm.wrist - rotation * LEFT_WRIST)
+                    (arm.wrist - rotation * SUPPORT_WRIST)
                         .distance(mount + rot * support_socket(combat.primary_weapon))
                         < 1e-4
                 );

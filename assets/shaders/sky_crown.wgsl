@@ -4,6 +4,8 @@ struct FrameUniforms {
     camera_pos_time: vec4<f32>,
     sun_dir_reflect: vec4<f32>,
     fog_color: vec4<f32>,
+    lighting: vec4f,
+    mist: vec4f,
 };
 
 @group(0) @binding(0)
@@ -11,6 +13,8 @@ var<uniform> frame: FrameUniforms;
 
 @group(1) @binding(2) var sky_sampler: sampler;
 @group(1) @binding(8) var clouds: texture_2d<f32>;
+@group(1) @binding(12) var air_grid: texture_3d<f32>;
+@group(1) @binding(13) var air_sampler: sampler;
 
 struct SkyOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -107,5 +111,11 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
         sky = mix(sky, storm_sky, storm_t);
     }
 
+    // Continue the air at the skyline without veiling the overhead Ring.
+    if frame.mist.z>0. {
+        let uvw = vec3f(in.clip_pos.xy*frame.mist.xy,1.);
+        let air = textureSampleLevel(air_grid,air_sampler,uvw,0.);
+        sky = air.rgb+air.a*sky;
+    }
     return vec4<f32>(sky, 1.0);
 }

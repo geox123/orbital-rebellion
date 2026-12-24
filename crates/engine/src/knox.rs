@@ -226,6 +226,8 @@ pub struct KnoxSnapshot {
     pub posture: KnoxPosture,
     pub active_waypoints_remaining: usize,
     pub target_pos: Option<Vec3>,
+    pub target_name: Option<&'static str>,
+    pub priority_target: bool,
     pub guard_anchor: Option<Vec3>,
     pub embark_ready: bool,
 }
@@ -235,7 +237,7 @@ pub(crate) struct KnoxRuntime {
     state: KnoxCoreState,
     posture: KnoxPosture,
     guard_anchor: Option<Vec3>,
-    target_pos: Option<Vec3>,
+    pub contact: Option<crate::sim::KnoxContact>,
     path: Vec<Vec3>,
     path_timer: f32,
     embark_ready: bool,
@@ -252,7 +254,7 @@ impl KnoxRuntime {
             },
             posture: KnoxPosture::Follow,
             guard_anchor: None,
-            target_pos: None,
+            contact: None,
             path: Vec::new(),
             path_timer: 0.0,
             embark_ready: false,
@@ -286,10 +288,6 @@ impl KnoxRuntime {
         )
     }
 
-    pub fn set_target_pos(&mut self, target_pos: Option<Vec3>) {
-        self.target_pos = target_pos;
-    }
-
     pub fn set_embark_ready(&mut self, ready: bool) {
         self.embark_ready = ready;
     }
@@ -305,6 +303,7 @@ impl KnoxRuntime {
     }
 
     pub(crate) fn clear_nav_state(&mut self) {
+        self.contact = None;
         self.path.clear();
         self.path_timer = 0.0;
         self.embark_ready = false;
@@ -337,7 +336,6 @@ impl KnoxRuntime {
             self.state = KnoxCoreState::CarriedByPilot { core };
         }
         self.guard_anchor = None;
-        self.target_pos = None;
         self.clear_nav_state();
         self.heavy_damage_barked = false;
     }
@@ -484,7 +482,9 @@ impl KnoxRuntime {
             state: self.state,
             posture: self.posture,
             active_waypoints_remaining: self.path.len(),
-            target_pos: self.target_pos,
+            target_pos: self.contact.map(|c| c.point),
+            target_name: self.contact.map(|c| c.name),
+            priority_target: self.contact.is_some_and(|c| c.marked_until > 0),
             guard_anchor: self.guard_anchor,
             embark_ready: self.embark_ready,
         }

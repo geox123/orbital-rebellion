@@ -171,6 +171,11 @@ pub(super) struct Soldier {
     pub musket: Part,
 }
 
+pub(super) fn field_rifle(militia: bool) -> &'static Part {
+    static RIFLES: [OnceLock<Part>; 2] = [const { OnceLock::new() }; 2];
+    RIFLES[militia as usize].get_or_init(|| Builder::new(0).weapon(militia))
+}
+
 pub(super) fn get(level: usize, militia: bool, pilot: bool, seed: u32) -> &'static Soldier {
     // Share distant silhouettes. At arm's length vary complexions, facial hair
     // and the shade of the issued cloth through three regimental patterns.

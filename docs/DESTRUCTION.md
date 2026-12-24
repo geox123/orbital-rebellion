@@ -28,6 +28,12 @@ The most useful test is to stand a Pilot behind a wall. Can the Pilot see daylig
 5. [Rapier](../crates/game/src/fracture/collapse.rs) resolves large sections together against the surrounding scenery and the moving Chassis. [Dust, chips and spray](../crates/game/src/fracture/impacts.rs) follow release and contact. Water drag and buoyancy are approximations. The simulation limits catch-up steps and freezes old debris to bound CPU cost.
 6. The Sapper braces from the estimated time to collision. Camera movement follows confirmed contact and fades with distance. Scripted shot selection, music and titles belong to the recordings.
 
+## Secondary impacts in v0.1.17
+
+In the `brick` shot, watch the lower edge of the mill after the Sapper passes through. For each falling section, the [debris simulation](../crates/game/src/fracture/collapse.rs) compares active [Rapier contact pairs](https://docs.rs/rapier3d/0.36.1/rapier3d/geometry/struct.ContactPair.html). It takes the strongest eligible pair, finds the point on the struck surface and orients the normal toward the falling piece. The impulse divided by mass sets the extent of the dust and the speed of the chips. A section that splits from the initial blow can still vent dust before reaching a surface. Timber entering the creek keeps its own splash time.
+
+The [secondary effects](../crates/game/src/fracture/impacts.rs) reserve separate budgets for heavy and light contacts. High admits four of each per structure per quarter second, Medium admits two of each. Only heavy impacts throw secondary chips. Capping the number and size of translucent puffs helps control [particle overdraw](https://developer.nvidia.com/gpugems/gpugems3/part-iv-image-effects/chapter-23-high-speed-screen-particles). A quieter settling contact cannot keep retriggering a cloud. These limits leave support failure and the opening available to the Pilot unchanged.
+
 ## How v0.1.5 breaks up the pieces
 
 The Sapper can punch out the middle of a wall and leave its edges in larger pieces. Those pieces can break again on landing. Watch `shatter` at the rear wall around 1.6 seconds and the north mill wall around 5.4 seconds. Both runs use the playable collision rules.

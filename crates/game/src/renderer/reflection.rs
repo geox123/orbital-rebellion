@@ -174,7 +174,7 @@ impl Reflection {
         let shader = compile_checked_shader(
             device,
             "reflection.wgsl",
-            include_str!("../../../../assets/shaders/reflection.wgsl"),
+            &super::scene_shader(include_str!("../../../../assets/shaders/reflection.wgsl").into()),
         )?;
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let binding = |binding, view_dimension| wgpu::BindGroupLayoutEntry {
@@ -390,6 +390,9 @@ impl Reflection {
 }
 
 fn reflected(mut frame: FrameUniforms) -> FrameUniforms {
+    // Only the main camera owns the integrated sightlines. A reflected
+    // segment starts at the waterline and uses the analytic height model.
+    frame.mist = [0.; 4];
     let height = frame.weather[1];
     let reflection =
         Mat4::from_translation(Vec3::Y * (height * 2.)) * Mat4::from_scale(Vec3::new(1., -1., 1.));
@@ -566,10 +569,12 @@ fn ultra_keeps_winding_and_aligns_waterline_after_lookup_flip() {
     let proj = glam::camera::rh::proj::directx::perspective(1.2, 1.6, 0.1, 400.0);
     let mut camera = super::pack_uniforms(proj * view, eye, 1., 0.);
     camera.ultra[0] = 1.;
+    camera.mist = [1., 1., 132., -4.75];
     camera.sun_dir_reflect[3] = 1.;
     for h in [0., -0.15, -4.75] {
         camera.weather[1] = h;
         let mirror = reflected(camera);
+        assert_eq!(mirror.mist, [0.; 4]);
         assert_eq!(mirror.sun_dir_reflect[3], 0.);
         assert_eq!(mirror.ultra[2], 1.);
         let vp = Mat4::from_cols_array_2d(&mirror.view_proj);

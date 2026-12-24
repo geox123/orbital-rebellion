@@ -1418,27 +1418,32 @@ impl Fittings<'_> {
             if crown { 0.00089 } else { 0.001 },
         );
     }
-    pub fn pack(&mut self, neck: Vec3, powered: bool, kind: FrameModelKind, time_sec: f32) {
+    pub fn pack_pose(
+        &self,
+        neck: Vec3,
+        powered: bool,
+        kind: FrameModelKind,
+        time_sec: f32,
+    ) -> crate::renderer::rigid::Pose {
         static PACKS: [OnceLock<Part>; 4] = [const { OnceLock::new() }; 4];
         static FANS: [OnceLock<Part>; 2] = [const { OnceLock::new() }; 2];
         let crown = kind.base_rig() == BaseRigLineage::CrownGen4;
-        PACKS[2 * crown as usize + powered as usize]
-            .get_or_init(|| pack(powered, crown))
-            .place_on_buffers(self.verts, self.indices, neck, self.rotation, 0.001);
+        let mut pose = crate::renderer::rigid::Pose::new(0.001);
+        let housing =
+            PACKS[2 * crown as usize + powered as usize].get_or_init(|| pack(powered, crown));
+        pose.place(housing, neck, self.rotation);
         let spin = if powered {
             Quat::from_rotation_z(time_sec * if crown { 7. } else { 5. })
         } else {
             Quat::IDENTITY
         };
-        FANS[crown as usize]
-            .get_or_init(|| impeller(crown))
-            .place_on_buffers(
-                self.verts,
-                self.indices,
-                neck + self.rotation * (FAN_HUB * 0.001),
-                self.rotation * spin,
-                0.001,
-            );
+        let fan = FANS[crown as usize].get_or_init(|| impeller(crown));
+        pose.place(
+            fan,
+            neck + self.rotation * (FAN_HUB * 0.001),
+            self.rotation * spin,
+        );
+        pose
     }
     pub fn shoulder(&mut self, joint: Vec3, origin: FrameModelKind, sign: f32) {
         static CACHE: [OnceLock<Part>; 2 * MODELS] = [const { OnceLock::new() }; 2 * MODELS];
@@ -1526,14 +1531,14 @@ mod tests {
         for kind in [FrameModelKind::Minuteman, FrameModelKind::Arbalest] {
             let crown = kind.base_rig() == BaseRigLineage::CrownGen4;
             let sample = |powered, time| {
-                let mut verts = Vec::new();
                 Fittings {
-                    verts: &mut verts,
+                    verts: &mut Vec::new(),
                     indices: &mut Vec::new(),
                     rotation: Quat::IDENTITY,
                 }
-                .pack(Vec3::ZERO, powered, kind, time);
-                verts
+                .pack_pose(Vec3::ZERO, powered, kind, time)
+                .posed_mesh()
+                .0
             };
             let rest = sample(false, 0.);
             let parked = sample(false, 0.25);

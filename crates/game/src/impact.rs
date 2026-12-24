@@ -5,7 +5,7 @@ use orbital_rebellion_engine::{MeleeHit, SceneVertex};
 
 #[derive(Default)]
 pub struct Feedback {
-    bursts: Vec<(MeleeHit, f32)>,
+    bursts: Vec<(MeleeHit, f32, bool)>,
     previous_phase: f32,
 }
 
@@ -16,7 +16,7 @@ impl Feedback {
         sound: &mut KnoxRadioAudio,
         marker: &mut f32,
     ) {
-        self.bursts.retain_mut(|(_, age)| {
+        self.bursts.retain_mut(|(_, age, _)| {
             *age += FIXED_DT;
             *age < 0.55
         });
@@ -27,14 +27,19 @@ impl Feedback {
         }
         self.previous_phase = phase;
         for hit in sim.drain_melee_hits() {
-            sound.strike(hit.power, hit.blocked);
-            *marker = 0.13;
-            self.bursts.push((hit, 0.));
+            // Sparks belong to the world. Only the Pilot's strike activates
+            // the local hit marker, contact sound and camera impulse.
+            let local = sim.active_frame().is_some_and(|f| f.id == hit.frame_id);
+            if local {
+                sound.strike(hit.power, hit.blocked);
+                *marker = 0.13;
+            }
+            self.bursts.push((hit, 0., local));
         }
     }
 
     pub fn shake(&self, mut camera: CameraView) -> CameraView {
-        if let Some((hit, t)) = self.bursts.last() {
+        if let Some((hit, t, _)) = self.bursts.iter().rev().find(|(_, _, local)| *local) {
             let weight = if hit.breached { 0.42 } else { 1. };
             let amp = 0.021 * hit.power * weight * (-15. * t).exp();
             camera.pitch += amp * (70. * t + 0.9).sin();
@@ -44,7 +49,7 @@ impl Feedback {
     }
 
     pub fn draw(&self, out: &mut DynamicMeshes, camera: CameraView, density: u32) {
-        for &(hit, t) in &self.bursts {
+        for &(hit, t, _) in &self.bursts {
             let center = hit.position - hit.direction * 0.19;
             let tint = if hit.blocked {
                 vec3(0.35, 0.74, 1.)

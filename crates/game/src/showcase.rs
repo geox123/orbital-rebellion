@@ -6,6 +6,8 @@ use crate::{
 use glam::{Vec3, vec3};
 use orbital_rebellion_engine::{ChassisLoadout, FIXED_DT};
 
+mod overwatch;
+
 #[derive(Clone, Copy)]
 pub enum Shot {
     Hangar(usize),
@@ -14,6 +16,26 @@ pub enum Shot {
     Grip(FrameModelKind),
     Deck,
     Rehearsal,
+    Operation,
+    Fireteams,
+    Intercept,
+    Overwatch,
+    Clash,
+    Support,
+    Escort,
+    Lanes,
+    Clearance,
+    Wing,
+    Relief,
+    Breakout,
+    Reserve,
+    NorthWall,
+    Ridge,
+    Reinforce,
+    Crossfire,
+    Partner,
+    Skyline,
+    Vector { hud: bool },
     Yard,
     Hammer,
     Duel,
@@ -21,6 +43,10 @@ pub enum Shot {
     Ascent { follow: bool },
     Flank { follow: bool },
     Slide,
+    Volley,
+    Reload,
+    Pivot,
+    Brace,
     WallRun,
     Mantle,
     Grapple,
@@ -55,6 +81,7 @@ pub enum Shot {
     Timber,
     Brick,
     Crossing,
+    Undertow,
     Smokestack,
     River,
 }
@@ -77,6 +104,27 @@ impl Shot {
             }
             ("deck", ActiveSector::BarnHangar) => Self::Deck,
             ("rehearsal", ActiveSector::BarnHangar) => Self::Rehearsal,
+            ("operation", ActiveSector::ConcordValley) => Self::Operation,
+            ("fireteams", ActiveSector::ConcordValley) => Self::Fireteams,
+            ("intercept", ActiveSector::ConcordValley) => Self::Intercept,
+            ("overwatch", ActiveSector::ConcordValley) => Self::Overwatch,
+            ("clash", ActiveSector::ConcordValley) => Self::Clash,
+            ("support", ActiveSector::ConcordValley) => Self::Support,
+            ("escort", ActiveSector::ConcordValley) => Self::Escort,
+            ("lanes", ActiveSector::ConcordValley) => Self::Lanes,
+            ("clearance", ActiveSector::ConcordValley) => Self::Clearance,
+            ("wing", ActiveSector::ConcordValley) => Self::Wing,
+            ("relief", ActiveSector::ConcordValley) => Self::Relief,
+            ("breakout", ActiveSector::ConcordValley) => Self::Breakout,
+            ("reserve", ActiveSector::ConcordValley) => Self::Reserve,
+            ("north_wall", ActiveSector::ConcordValley) => Self::NorthWall,
+            ("ridge", ActiveSector::ConcordValley) => Self::Ridge,
+            ("reinforce", ActiveSector::ConcordValley) => Self::Reinforce,
+            ("crossfire", ActiveSector::ConcordValley) => Self::Crossfire,
+            ("partner", ActiveSector::ConcordValley) => Self::Partner,
+            ("skyline", ActiveSector::ConcordValley) => Self::Skyline,
+            ("vector", ActiveSector::ConcordValley) => Self::Vector { hud: false },
+            ("vector_hud", ActiveSector::ConcordValley) => Self::Vector { hud: true },
             ("yard", ActiveSector::Courtyard) => Self::Yard,
             ("hammer", ActiveSector::Courtyard) => Self::Hammer,
             ("duel", ActiveSector::Courtyard) => Self::Duel,
@@ -89,6 +137,10 @@ impl Shot {
                 follow: s == "spectre_boost",
             },
             ("slide", ActiveSector::Courtyard) => Self::Slide,
+            ("volley", ActiveSector::Courtyard) => Self::Volley,
+            ("reload", ActiveSector::Courtyard) => Self::Reload,
+            ("pivot", ActiveSector::Courtyard) => Self::Pivot,
+            ("brace", ActiveSector::Courtyard) => Self::Brace,
             ("wall_run", ActiveSector::Courtyard) => Self::WallRun,
             ("mantle", ActiveSector::Courtyard) => Self::Mantle,
             ("grapple", ActiveSector::Courtyard) => Self::Grapple,
@@ -98,6 +150,7 @@ impl Shot {
             ("brick", ActiveSector::ConcordValley) => Self::Brick,
             ("ironwall", ActiveSector::Courtyard) => Self::Ironwall,
             ("crossing", ActiveSector::ConcordValley) => Self::Crossing,
+            ("undertow", ActiveSector::ConcordValley) => Self::Undertow,
             ("smokestack", ActiveSector::ConcordValley) => Self::Smokestack,
             ("river", ActiveSector::ConcordValley) => Self::River,
             ("street", ActiveSector::Courtyard) => Self::Street,
@@ -142,15 +195,44 @@ impl Shot {
 
     // Clear training props before spawning either visuals or colliders.
     pub fn dress_set(self, scene: &mut orbital_rebellion_engine::SectorScene) {
-        if self.live_fire() || matches!(self, Self::Lamplight | Self::BlueHour) {
+        if matches!(self, Self::Overwatch) {
+            overwatch::deploy(scene);
+        }
+        if self.live_fire() || self.west_lane() {
             scene.target_dummies.clear();
             scene.weapon_pickups.clear();
             scene.frame_weapon_pickups.clear();
         }
     }
 
+    pub fn valley_config(self) -> orbital_rebellion_engine::SkirmishConfig {
+        let mut config = orbital_rebellion_engine::SkirmishConfig::default();
+        if matches!(
+            self,
+            Self::Escort
+                | Self::Lanes
+                | Self::Clearance
+                | Self::Wing
+                | Self::Relief
+                | Self::NorthWall
+                | Self::Ridge
+                | Self::Reinforce
+                | Self::Crossfire
+        ) {
+            config.pilot_faction = orbital_rebellion_engine::Faction::OrbitalCrown;
+        }
+        config
+    }
+
     fn live_fire(self) -> bool {
         matches!(self, Self::Stormfront | Self::Broadside)
+    }
+
+    fn west_lane(self) -> bool {
+        matches!(
+            self,
+            Self::Lamplight | Self::BlueHour | Self::Pivot | Self::Brace | Self::Reload
+        )
     }
 
     /// Let the skirmish director run a short encounter down the west lane.
@@ -160,7 +242,7 @@ impl Shot {
         scene: &orbital_rebellion_engine::SectorScene,
     ) {
         if !self.live_fire() {
-            if matches!(self, Self::Lamplight | Self::BlueHour) {
+            if self.west_lane() {
                 for f in sim.frames() {
                     if f.kind == FrameModelKind::Minuteman {
                         sim.set_frame_pose(f.id, vec3(16.23, 0.05, 16.4), 0.);
@@ -246,10 +328,55 @@ impl Shot {
     /// Stage the offline shots in the real Sector. Leave pathfinding, collision
     /// and weapon hits to the same fixed-step simulation as a playable match.
     pub fn prepare(self, sim: &mut HeadlessSimulation) {
+        // Operation Millrace loads the same live Sector as the title menu.
+        if matches!(self, Self::Operation | Self::Overwatch) {
+            return;
+        }
+        if matches!(self, Self::Partner) {
+            use orbital_rebellion_engine::{CapturePointId, KnoxPosture, TacticalCommand};
+            // Start at the west gate once the first squads have crossed the creek.
+            for _ in 0..328 {
+                sim.step(PilotInput::default(), FIXED_DT);
+            }
+            let frame = sim
+                .frames()
+                .into_iter()
+                .find(|f| f.kind == FrameModelKind::IronwallSapper)
+                .unwrap();
+            let pad = vec3(-4., 0.26, -4.);
+            let yaw = -std::f32::consts::FRAC_PI_2;
+            sim.set_frame_pose(frame.id, pad, yaw);
+            sim.set_pilot_pose(pad - Vec3::X * 2., yaw, 0.);
+            sim.step(
+                PilotInput {
+                    interact: true,
+                    ..Default::default()
+                },
+                FIXED_DT,
+            );
+            sim.step(
+                PilotInput {
+                    eject: true,
+                    ..Default::default()
+                },
+                FIXED_DT,
+            );
+            sim.issue_tactical_command(TacticalCommand::OrderPartnerPosture(KnoxPosture::Guard));
+            sim.issue_tactical_command(TacticalCommand::OrderSquadObjective(CapturePointId::B));
+            for _ in 0..88 {
+                sim.step(PilotInput::default(), FIXED_DT);
+            }
+            let pos = sim.snapshot().position;
+            sim.sync_pilot_pose_keep_state(pos, yaw, 0.16);
+            return;
+        }
         if self.pilot_view() {
             let (start, yaw, pitch) = match self {
                 // Between the two field pickups, clear of the Frame cannon.
                 Self::Slide => (vec3(-0.18, 0.05, 16.2), 0., -0.115),
+                // Start on the timber crate, then sweep right onto stone cover.
+                Self::Volley => (vec3(-7.8, 0.05, 2.9), 0.565, -0.309),
+                Self::Reload => (vec3(-7.3, 0.05, 14.3), 0.05, -0.09),
                 // Kick into the alley before the west door pediment.
                 Self::WallRun => (vec3(-19.25, 0.05, 1.6), 0.18, -0.13),
                 Self::Mantle => (vec3(10.6, 0.05, -6.21), -std::f32::consts::FRAC_PI_2, -0.28),
@@ -270,6 +397,84 @@ impl Shot {
             }
             return;
         }
+        if matches!(
+            self,
+            Self::Reserve | Self::NorthWall | Self::Ridge | Self::Reinforce | Self::Crossfire
+        ) {
+            use orbital_rebellion_engine::{CapturePointId, TacticalCommand};
+            if matches!(self, Self::Reinforce | Self::Crossfire) {
+                for _ in 0..300 {
+                    sim.step(PilotInput::default(), FIXED_DT);
+                }
+            }
+            sim.issue_tactical_command(TacticalCommand::OrderSquadObjective(CapturePointId::B));
+            let start = match self {
+                Self::Reinforce => 4440,
+                Self::Crossfire => 5656,
+                Self::Ridge => 56 * 60,
+                Self::NorthWall => 2440,
+                _ => 2160,
+            };
+            for _ in 0..start {
+                sim.step(PilotInput::default(), FIXED_DT);
+            }
+            return;
+        }
+        if matches!(self, Self::Relief | Self::Breakout) {
+            use orbital_rebellion_engine::{
+                CapturePointId::{A, C},
+                TacticalCommand::OrderSquadObjective,
+            };
+            // Hold the home objective for half a minute, then cross the mill.
+            let (home, target, approach) = match self {
+                Self::Relief => (C, A, 180),
+                _ => (A, C, 120),
+            };
+            for (zone, ticks) in [(home, 1800), (target, approach)] {
+                sim.issue_tactical_command(OrderSquadObjective(zone));
+                for _ in 0..ticks {
+                    sim.step(PilotInput::default(), FIXED_DT);
+                }
+            }
+            return;
+        }
+        if matches!(self, Self::Clash) {
+            use orbital_rebellion_engine::{CapturePointId, TacticalCommand};
+            // On the second assault the Vanguard approaches the bridge.
+            // Send the Militia east through the same lane and film the crossing.
+            for _ in 0..850 {
+                sim.step(PilotInput::default(), FIXED_DT);
+            }
+            sim.issue_tactical_command(TacticalCommand::OrderSquadObjective(CapturePointId::C));
+            for _ in 0..12 {
+                sim.step(PilotInput::default(), FIXED_DT);
+            }
+            return;
+        }
+        if matches!(
+            self,
+            Self::Fireteams
+                | Self::Intercept
+                | Self::Support
+                | Self::Escort
+                | Self::Lanes
+                | Self::Clearance
+                | Self::Wing
+        ) {
+            use orbital_rebellion_engine::{CapturePointId, TacticalCommand};
+            let (point, approach) = match self {
+                Self::Clearance => (CapturePointId::C, 510),
+                Self::Wing => (CapturePointId::C, 570),
+                Self::Support | Self::Escort | Self::Lanes => (CapturePointId::B, 0),
+                Self::Intercept => (CapturePointId::B, 153),
+                _ => (CapturePointId::B, 200),
+            };
+            sim.issue_tactical_command(TacticalCommand::OrderSquadObjective(point));
+            for _ in 0..approach {
+                sim.step(PilotInput::default(), FIXED_DT);
+            }
+            return;
+        }
         if matches!(self, Self::Detour) {
             for _ in 0..180 {
                 sim.step(PilotInput::default(), FIXED_DT);
@@ -283,9 +488,11 @@ impl Shot {
             Self::SilverStreet => (vec3(-10.48, 0.065, 16.48), -0.07),
             Self::Porcelain => (vec3(-10.48, 0.065, 8.46), -0.16),
             Self::Lamplight => (vec3(-8.25, 0.06, 14.34), -0.2),
-            Self::BlueHour => (vec3(-7.55, 0.06, 15.65), -0.04),
+            Self::BlueHour | Self::Pivot => (vec3(-7.55, 0.06, 15.65), -0.04),
+            Self::Brace => (vec3(-7.55, 0.06, 11.95), -0.08),
             Self::Timber | Self::Ironwall => (vec3(9., 0.055, 18.), 0.),
             Self::Crossing => (vec3(-36., 0.1, 14.), 0.),
+            Self::Undertow => (vec3(-36., 0.1, -8.35), 0.),
             Self::Brick | Self::Smokestack => (vec3(9.7, 0.25, -1.3), 0.),
             Self::Crush => (vec3(-9.20, 0.055, 7.73), -0.16),
             Self::Splinter => {
@@ -300,11 +507,16 @@ impl Shot {
         };
         let heavy = matches!(
             self,
-            Self::Timber | Self::Brick | Self::Ironwall | Self::Crossing | Self::Smokestack
+            Self::Timber
+                | Self::Brick
+                | Self::Ironwall
+                | Self::Crossing
+                | Self::Undertow
+                | Self::Smokestack
         );
         let kind = if let Self::Machinery(kind) = self {
             kind
-        } else if matches!(self, Self::Porcelain | Self::Lamplight | Self::BlueHour) {
+        } else if matches!(self, Self::Porcelain) || self.west_lane() {
             FrameModelKind::Vanguard
         } else if heavy {
             FrameModelKind::IronwallSapper
@@ -354,12 +566,28 @@ impl Shot {
     }
 
     pub fn with_ui(self) -> bool {
-        matches!(self, Self::Deck | Self::Yard | Self::Rehearsal)
+        matches!(
+            self,
+            Self::Deck
+                | Self::Yard
+                | Self::Rehearsal
+                | Self::Operation
+                | Self::Partner
+                | Self::Vector { hud: true }
+                | Self::Support
+        )
     }
     pub fn pilot_view(self) -> bool {
         matches!(
             self,
-            Self::Slide | Self::WallRun | Self::Mantle | Self::Grapple
+            Self::Operation
+                | Self::Partner
+                | Self::Slide
+                | Self::WallRun
+                | Self::Mantle
+                | Self::Grapple
+                | Self::Volley
+                | Self::Reload
         )
     }
     pub fn practice(
@@ -368,6 +596,9 @@ impl Shot {
         paths: &crate::AssetPaths,
     ) -> Result<(), String> {
         use crate::practice;
+        if matches!(self, Self::Operation) {
+            return crate::millrace::open(state, paths);
+        }
         if matches!(self, Self::Machinery(_)) {
             state.hangar_ui_open = false;
         }
@@ -401,6 +632,8 @@ impl Shot {
         let (kind, sector) = match self {
             Self::Ascent { .. } => (FrameModelKind::IronwallSapper, ActiveSector::Courtyard),
             Self::Flank { .. } => (FrameModelKind::Spectre, ActiveSector::CoastalStarFort),
+            Self::Skyline => (FrameModelKind::Spectre, ActiveSector::ConcordValley),
+            Self::Vector { .. } => (FrameModelKind::Vanguard, ActiveSector::ConcordValley),
             _ => return None,
         };
         Some(crate::practice::Sortie {
@@ -417,12 +650,26 @@ impl Shot {
         let start = match self {
             Self::Ascent { .. } => vec3(14.68, 0.08, 6.15),
             Self::Flank { .. } => vec3(16.9, 0.08, 17.95),
+            // Start clear of the carrier wing, facing west down the valley.
+            Self::Skyline => vec3(75., 0.25, 14.),
+            Self::Vector { .. } => vec3(22., 0.25, 5.6),
             _ => return,
         };
         let id = sim.active_frame().unwrap().id;
-        sim.set_frame_pose(id, start, 0.);
-        sim.sync_pilot_pose_keep_state(start, 0., -0.08);
-        for _ in 0..16 {
+        let yaw = if matches!(self, Self::Skyline | Self::Vector { .. }) {
+            std::f32::consts::FRAC_PI_2
+        } else {
+            0.
+        };
+        sim.set_frame_pose(id, start, yaw);
+        sim.sync_pilot_pose_keep_state(start, yaw, -0.08);
+        // Let the front rank pass the camera before the Vanguard moves.
+        let settle = if matches!(self, Self::Vector { .. }) {
+            255
+        } else {
+            16
+        };
+        for _ in 0..settle {
             sim.step(PilotInput::default(), FIXED_DT);
         }
     }
@@ -454,6 +701,38 @@ impl Shot {
         }
     }
 
+    // These nine-second battles have authored cut and input frames. Stopping
+    // early for a screenshot must not move the last camera to an earlier tick.
+    pub fn camera_progress(self, frame: u64, duration: u64) -> f32 {
+        let last = match self {
+            Self::Fireteams
+            | Self::Intercept
+            | Self::Overwatch
+            | Self::Clash
+            | Self::Support
+            | Self::Escort
+            | Self::Lanes
+            | Self::Clearance
+            | Self::Wing
+            | Self::Relief
+            | Self::Breakout
+            | Self::Reserve
+            | Self::NorthWall
+            | Self::Ridge
+            | Self::Reinforce
+            | Self::Crossfire
+            | Self::Partner
+            | Self::Skyline
+            | Self::Vector { .. } => 539,
+            _ => duration.saturating_sub(1).max(1),
+        };
+        frame.min(last) as f32 / last as f32
+    }
+
+    pub fn elapsed(self, frame: u64) -> f32 {
+        self.tick(frame as f32) * FIXED_DT
+    }
+
     // Spend two output frames per tick on the belt handoff and short
     // traversal contacts. The simulation itself always runs at 60 Hz.
     pub fn tick(self, frame: f32) -> f32 {
@@ -461,11 +740,17 @@ impl Shot {
         frame
             - match self {
                 Self::Belt(_) => extra(12., 60.) + extra(180., 232.),
+                Self::Overwatch => extra(20., 140.) + extra(212., 476.),
                 Self::Slide => extra(20., 80.),
                 Self::WallRun => extra(2., 98.),
                 Self::Mantle => extra(12., 124.),
                 Self::Grapple => extra(8., 104.),
+                Self::Undertow => extra(22., 118.),
+                Self::Pivot => extra(34., 190.),
+                Self::Reload => extra(8., 80.),
                 Self::Machinery(_)
+                | Self::Brace
+                | Self::Volley
                 | Self::SilverStreet
                 | Self::Porcelain
                 | Self::Stormfront
@@ -512,6 +797,12 @@ impl Shot {
                 sprint: tick == 32,
                 ..Default::default()
             },
+            Self::Undertow => PilotInput {
+                move_forward: if tick < 79 { 1. } else { 0. },
+                jump: tick == 24,
+                sprint: tick == 37,
+                ..Default::default()
+            },
             Self::Gaslight | Self::SilverStreet | Self::Lamplight => PilotInput {
                 move_forward: 1.,
                 ..Default::default()
@@ -523,6 +814,38 @@ impl Shot {
             Self::Machinery(_) => PilotInput {
                 move_forward: if (4..46).contains(&tick) { 1. } else { 0. },
                 look_delta_x: pan(tick, 37., 65., 113.),
+                ..Default::default()
+            },
+            Self::Volley => PilotInput {
+                fire: (8..27).contains(&tick) || (47..66).contains(&tick),
+                look_delta_x: pan(tick, 25., 46., 300.),
+                look_delta_y: pan(tick, 25., 46., -68.),
+                ..Default::default()
+            },
+            Self::Pivot => PilotInput {
+                move_forward: if (6..32).contains(&tick) || (107..124).contains(&tick) {
+                    1.
+                } else {
+                    0.
+                },
+                look_delta_x: pan(tick, 48., 96., -714.),
+                ..Default::default()
+            },
+            Self::Brace => PilotInput {
+                look_delta_x: pan(tick, 3., 35., -74.),
+                fire: tick == 29,
+                ..Default::default()
+            },
+            Self::Reload => PilotInput {
+                move_right: match tick {
+                    4..35 => 1.,
+                    54..85 => -1.,
+                    _ => 0.,
+                },
+                move_forward: if (84..139).contains(&tick) { 1. } else { 0. },
+                look_delta_x: pan(tick, 4., 35., -94.) + pan(tick, 54., 85., 94.),
+                fire: (10..29).contains(&tick) || tick == 151,
+                reload: tick == 39,
                 ..Default::default()
             },
             Self::Slide => PilotInput {
@@ -552,6 +875,42 @@ impl Shot {
                 look_delta_x: pan(tick, 24., 65., 1096.),
                 ..Default::default()
             },
+            Self::Skyline => {
+                // Accelerate past the carrier, climb, hover over the creek
+                // approach, then turn back to descend into the mill yard.
+                let boost = matches!(frame, 12..258 | 399..473);
+                PilotInput {
+                    move_forward: if boost { 1. } else { 0. },
+                    sprint: boost,
+                    jump: (68..195).contains(&frame),
+                    look_delta_x: pan(frame, 254., 388., 1225.),
+                    crouch: (353..519).contains(&frame),
+                    ..Default::default()
+                }
+            }
+            Self::Vector { .. } => PilotInput {
+                // Keep the sights on the mill through the sidestep and retreat.
+                // Reverse the first hop in midair, then climb and dive on the next two.
+                move_right: match frame {
+                    24..76 | 150..172 | 278 | 440..475 => 1.,
+                    172 | 329..366 | 398 => -1.,
+                    _ => 0.,
+                },
+                move_forward: match frame {
+                    121 => -1.,
+                    300..329 | 398 => 1.,
+                    _ => 0.,
+                },
+                sprint: matches!(frame, 24 | 121 | 172 | 278 | 398),
+                jump: matches!(frame, 150 | 257 | 278 | 375),
+                crouch: frame == 398,
+                shield_block: (98..149).contains(&frame),
+                fire: matches!(
+                    frame,
+                    12 | 53 | 88 | 192 | 216 | 249 | 309 | 355 | 418 | 459 | 501
+                ),
+                ..Default::default()
+            },
             Self::Ascent { .. } => PilotInput {
                 move_forward: if matches!(frame, 4..=147 | 176..=234) {
                     1.
@@ -561,11 +920,17 @@ impl Shot {
                 look_delta_x: pan(frame, 142., 173., -686.) + pan(frame, 195., 249., -516.),
                 shield_block: (143..181).contains(&frame),
                 jump: frame == 166,
-                sprint: frame == 179,
+                sprint: frame == 178,
                 ..Default::default()
             },
             Self::Flank { .. } => PilotInput {
-                move_forward: if (5..174).contains(&frame) { 1. } else { 0. },
+                // Release forward to drive the air dash along the sights, toward the quay.
+                move_forward: if (5..174).contains(&frame) && frame != 112 {
+                    1.
+                } else {
+                    0.
+                },
+                look_delta_y: pan(frame, 91., 112., 97.) - pan(frame, 114., 134., 97.),
                 move_right: if (174..212).contains(&frame) { 1. } else { 0. },
                 jump: frame == 75,
                 sprint: matches!(frame, 31 | 112),
@@ -637,11 +1002,49 @@ impl Shot {
             Self::Deck
             | Self::Yard
             | Self::Rehearsal
+            | Self::Operation
+            | Self::Partner
             | Self::Grip(_)
+            | Self::Volley
+            | Self::Reload
             | Self::Slide
             | Self::WallRun
             | Self::Mantle
-            | Self::Grapple => default,
+            | Self::Grapple
+            | Self::Vector { hud: true } => default,
+            Self::Overwatch => overwatch::camera(u, sim).unwrap_or(default),
+            Self::Skyline => {
+                let Some(f) = active else { return default };
+                // Follow the actual climb. Rise above the shoulders for the
+                // turn, revealing the bridge, then the mill on the way down.
+                let high = ease(f.position.y, 0., 33.);
+                let back = vec3(f.yaw.sin(), 0., f.yaw.cos());
+                let right = Vec3::Y.cross(back);
+                let sweep = 1. - 2. * ease(u, 0.49, 0.76);
+                let eye = f.position + back * (9.5 + 3. * high) - right * (4. * sweep)
+                    + Vec3::Y * (5.3 + 15. * high);
+                let focus = f.position + Vec3::Y * 3.6 + right * (2.4 * sweep) - back * 2.;
+                look(eye, focus)
+            }
+            Self::Vector { hud: false } => {
+                let Some(f) = active else { return default };
+                // Track across the road more slowly than the Vanguard so its
+                // sideways bursts read against the fixed gates of the mill.
+                let p = f.position;
+                let flank = ease(u, 0.06, 0.21) - ease(u, 0.26, 0.42);
+                let sweep = ease(u, 0.43, 0.69);
+                let finish = ease(u, 0.78, 1.);
+                let angle = 0.29 + 1.25 * flank - 0.85 * sweep - 1.35 * finish;
+                let radius = 8.6 + 2. * sweep - 4. * finish;
+                let center = vec3(p.x, p.y, p.z * 0.40).lerp(vec3(24.8, p.y, p.z), flank);
+                let eye = center
+                    + vec3(
+                        radius * angle.cos(),
+                        4.6 - 0.48 * p.y - 2.5 * flank + 4.7 * sweep - 6.6 * finish,
+                        -radius * angle.sin(),
+                    );
+                look(eye, center + vec3(-0.7, 3.5 - 0.23 * p.y, 0.))
+            }
             Self::Ascent { follow: true } | Self::Flank { follow: true } => {
                 let Some(f) = active else { return default };
                 // The same inputs and audio cues as the wide shots, this time
@@ -854,6 +1257,21 @@ impl Shot {
                     )
                 }
             }
+            Self::Undertow => {
+                let Some(f) = active else { return default };
+                // Back away from the covered bridge. Swing around the cannon
+                // side during the hop, then watch the rings behind the boots.
+                let close = ease(u, 0.08, 0.46);
+                let arc = 0.28 + 1.41 * t;
+                let radius = 5.95 - 2.04 * close + 0.81 * ease(u, 0.63, 1.);
+                let eye = vec3(
+                    f.position.x + radius * arc.sin(),
+                    0.38 + 2.21 * t,
+                    f.position.z - radius * arc.cos(),
+                );
+                let focus = f.position + vec3(0., 3.48 - 2.68 * close, 0.72 * ease(u, 0.68, 1.));
+                look(eye, focus)
+            }
             Self::Smokestack => look(
                 vec3(19.44, 3.43, -23.4).lerp(vec3(13.45, 3.27, -27.8), t),
                 vec3(8., 4.93, -9.).lerp(vec3(9.2, 3.8, -16.), t),
@@ -994,6 +1412,289 @@ impl Shot {
                     ),
                 )
             }
+            Self::Crossfire => {
+                // Follow the west rifleman back to cover and travel along
+                // the sheltered side of the wall to the east firing lane.
+                let n = 539. * u;
+                let west = ease(n, 0., 35.) - ease(n, 45., 106.);
+                let traverse = ease(n, 90., 435.);
+                let east = ease(n, 465., 526.);
+                let center = vec3(
+                    -6.2 - 6. * west + 10.6 * traverse + 6.6 * east,
+                    1.,
+                    -14.8 + 1.5 * (west + east),
+                );
+                let eye = center
+                    + vec3(
+                        -4.4 + 8.8 * traverse,
+                        1.2 + 6.4 * traverse * (1. - traverse),
+                        -4.65,
+                    );
+                look(eye, center)
+            }
+            Self::Reinforce => {
+                // Let the west guard run past us on the crest, then rise to
+                // show the second line forming behind the Carrier patrol.
+                let n = 539. * u;
+                let crest = (n / 90.).min(1.);
+                let descent = ((n - 90.) / 318.).clamp(0., 1.);
+                let arrival = ease(n, 341., 502.);
+                let center = vec3(
+                    29.7 + 10.9 * crest + 14. * descent + 1.3 * arrival,
+                    1.2 - 0.6 * crest + ease(n, 93., 194.) - 0.6 * ease(n, 252., 359.),
+                    -52. + 36.5 * descent + arrival,
+                );
+                // Swing behind the runners before the tree at the wreck.
+                let swing = ease(n, 207., 394.);
+                let angle = 1.05 - 2.3 * ease(n, 0., 172.) + 1.62 * swing - 0.3 * arrival;
+                let eye = center
+                    + vec3(
+                        6.4 * angle.sin(),
+                        1.5 + 2.4 * swing - arrival,
+                        -6.4 * angle.cos(),
+                    );
+                look(eye, center)
+            }
+            Self::Ridge => {
+                // Follow the patrol along the crest, then arc round the line
+                // as it turns downhill toward the Crashed Carrier.
+                let n = u * 539.;
+                let crest = (n / 134.).min(1.);
+                let descent = ((n - 134.) / 381.).clamp(0., 1.);
+                let center = vec3(
+                    19.5 + 16.5 * crest + 20.8 * descent,
+                    1.35 - 0.35 * descent,
+                    -54.5 + 41.8 * descent,
+                );
+                let angle = 0.82 + 0.36 * ease(n, 0., 185.) + 0.65 * ease(n, 355., 530.);
+                let eye = center
+                    + vec3(
+                        6.6 * angle.sin(),
+                        1.2 + 1.6 * ease(n, 300., 510.),
+                        -6.6 * angle.cos(),
+                    );
+                look(eye, center)
+            }
+            Self::NorthWall => {
+                // Start ahead of the Militia at the creek and follow the
+                // line to the north wall, leaving room to see the corner.
+                let n = u * 539.;
+                let run = ((n - 23.) / 233.).clamp(0., 1.);
+                let bend = ease(n, 228., 364.);
+                let post = ease(n, 337., 529.);
+                let center = vec3(-38. + 28.5 * run - post, 1., -25.6 + 2.3 * run + 8.4 * bend);
+                let eye = center
+                    + vec3(
+                        5. - 7. * ease(n, 8., 173.) - 4. * bend + 2. * post,
+                        2.2 - 1.5 * ease(n, 0., 126.) + 1.6 * bend - post,
+                        -6.8 + 1.5 * run + 2.9 * bend - 0.8 * post,
+                    );
+                look(eye, center)
+            }
+            Self::Reserve => {
+                // Round the Carrier with the Arbalest, then look over its
+                // shoulder as it takes up a firing position at the Mill.
+                let n = u * 539.;
+                let turn = ease(n, 0., 107.);
+                let lane = ((n - 80.) / 228.).clamp(0., 1.);
+                let aim = ease(n, 268., 435.);
+                // Swing ahead of the barrel while the tree line is close.
+                let angle = 0.58 - 1.87 * ease(n, 0., 92.) + 1.03 * ease(n, 104., 183.);
+                let side = ease(n, 141., 183.);
+                let sweep = ease(n, 369., 569.);
+                let focus = vec3(
+                    62. - 7. * turn - 37.5 * lane - 5. * aim - 4. * sweep,
+                    3.3 - 0.8 * aim,
+                    -3. - 11. * turn + 8. * ease(n, 196., 332.) + 1.7 * aim + 2. * sweep,
+                );
+                let eye = focus
+                    + vec3(
+                        10.7 * angle.sin() * (1. - side)
+                            + side * (-4. + 16. * ease(n, 140., 348.) + 5. * sweep),
+                        2. - 1.5 * turn + 3. * ease(n, 183., 336.) - 1.4 * sweep,
+                        -10.7 * angle.cos() * (1. - side)
+                            + side * (-11.5 + 6.8 * ease(n, 216., 405.) - 1.5 * sweep),
+                    );
+                look(eye, focus)
+            }
+            Self::Breakout => {
+                // Track the Minuteman from the covered bridge. Back away
+                // for the jump and slide between the mill walls on landing.
+                let n = u * 539.;
+                let draw = ease(n, 0., 130.);
+                let rush = ease(n, 220., 311.);
+                let leap = ease(n, 280., 319.) - ease(n, 332., 369.);
+                let exit = ((n - 350.) / 189.).clamp(0., 1.);
+                let center = vec3(
+                    -36. + 8. * draw + 16.5 * rush + 24. * exit,
+                    3. + 2.6 * leap,
+                    8. - 3.5 * rush + 2.6 * exit,
+                );
+                let eye = center
+                    + vec3(
+                        -4. + 3. * draw - 8. * ease(n, 240., 345.),
+                        4.5 - 0.5 * draw + 2.5 * leap,
+                        10. + draw - 7. * rush - 2.5 * exit,
+                    );
+                look(eye, center)
+            }
+            Self::Relief => {
+                // Run beside the column and turn in behind it at the mill.
+                let focus = vec3(52. - 53. * u, 2.5, 13. - 5.5 * ease(u, 0.1, 0.63));
+                let swing = ease(u, 0.52, 0.79);
+                let offset = vec3(
+                    -4. + 9. * t + 7. * swing,
+                    1. + 5. * t,
+                    10. + 2. * t - 9.5 * swing,
+                );
+                look(focus + offset, focus)
+            }
+            Self::Wing => {
+                // Drift down the outer file as the Militia close on the wreck.
+                let eye = vec3(65.5 - 7.5 * t, 4.6 - 2.35 * t, 18.5 - 1.2 * t);
+                look(eye, vec3(54. - 7. * t, 1.35, 10.5 + 1.2 * t))
+            }
+            Self::Clearance => {
+                // Slide along the east side of the carrier. Rise to keep the
+                // two pairs of boots in view as the Aegis flanks and returns.
+                let n = u * 539.;
+                let flank = ease(n, 95., 231.) - ease(n, 284., 423.);
+                let eye = vec3(69.25 - t, 7.0 + flank, 5.0 * flank);
+                let focus = vec3(61.8, 2.8, 0.2 + 3.1 * flank);
+                look(eye, focus)
+            }
+            Self::Lanes => {
+                // Dolly along the outside of the Crashed Carrier wing. Let
+                // individual riflemen change lanes without pulling the camera.
+                let n = u * 539.;
+                let bend = ease(n, 340., 539.);
+                let focus = vec3(69.25 - 0.082 * n, 1.1, 13.35 - 6.25 * bend);
+                let eye = focus + vec3(2.8 + 2.2 * bend, 2.5 + 1.3 * t, 5.3);
+                look(eye, focus)
+            }
+            Self::Escort => {
+                let Some((_, _, _, p)) = sim
+                    .bot_frames_snapshot()
+                    .into_iter()
+                    .find(|b| b.2 == FrameModelKind::Vanguard)
+                else {
+                    return default;
+                };
+                // Track the shield side above the riflemen, then let the
+                // Vanguard pull ahead. Rise clear of the following Aegis.
+                let n = u * 539.;
+                let run = ease(n, 113., 176.);
+                let turn = ease(n, 181., 295.);
+                let mill = ease(n, 330., 480.);
+                let eye = p
+                    + vec3(5.4, 3.5, 6.6)
+                    + vec3(6., -0.6, -1.1) * run
+                    + vec3(-7., 6.5, 5.5) * turn
+                    + vec3(4.6, 2.6, -14.) * mill;
+                let focus = p + vec3(1.25 - 3. * turn, 2.65 + 0.7 * run, -0.5 * mill);
+                look(eye, focus)
+            }
+            Self::Support => {
+                let bots = sim.bot_frames_snapshot();
+                let n = u * 539.;
+                let Some(minuteman) = bots
+                    .iter()
+                    .find(|b| b.2 == FrameModelKind::Minuteman)
+                    .map(|b| b.3)
+                else {
+                    return default;
+                };
+                if n < 154. {
+                    // Include the rifle pair behind the shield as they cross open ground.
+                    let t = ease(n, 0., 154.);
+                    return look(
+                        minuteman + vec3(-9. + 6. * t, 3.6 + 3. * t, 8.),
+                        minuteman + vec3(-1., 2.4, 0.),
+                    );
+                }
+                let t = ease(n, 154., 539.);
+                // Look past the bridge roof to keep both firing lanes visible.
+                let focus = vec3(-12. + 7. * t, 3., 0.);
+                look(vec3(-25.5 + 3.5 * t, 15. + 7. * t, -8. + 15. * t), focus)
+            }
+            Self::Clash => {
+                let bots = sim.bot_frames_snapshot();
+                let at = |kind| bots.iter().find(|b| b.2 == kind).map(|b| b.3);
+                let (Some(militia), Some(crown)) =
+                    (at(FrameModelKind::Minuteman), at(FrameModelKind::Vanguard))
+                else {
+                    return default;
+                };
+                // Clear the dry-stone wall to see both tool hands from the east.
+                // Keep the lens outside the lunge, then pull back as they part.
+                let n = u * 539.;
+                let draw = ease(n, 52., 112.);
+                let center = militia.lerp(crown, 0.5 * draw);
+                let focus = center + vec3(0.8 * (1. - draw), 3.7, 0.);
+                let eye = vec3(-39.7, 3.5, 11.8)
+                    + vec3(14., 3.5, 8.) * ease(n, 4., 91.)
+                    + vec3(4., -4., -4.) * ease(n, 87., 153.)
+                    + vec3(6.4, -0.5, -5.) * ease(n, 141., 211.)
+                    + vec3(-3.5, 1.7, -4.1) * ease(n, 212., 310.)
+                    + vec3(1.7, 1.4, 5.5) * ease(n, 300., 397.)
+                    + vec3(0., 3., -6.) * ease(n, 385., 465.)
+                    + vec3(2.5, 1.4, -2.) * ease(n, 416., 535.);
+                look(eye, focus)
+            }
+            // Follow the Spectre from the carrier flank. Leave some vertical and
+            // lateral travel in the picture, then look down its firing lane.
+            Self::Intercept => {
+                let Some((_, _, _, p)) = sim
+                    .bot_frames_snapshot()
+                    .into_iter()
+                    .find(|(_, _, kind, _)| *kind == FrameModelKind::Spectre)
+                else {
+                    return default;
+                };
+                let enter = ease(u, 0., 0.21);
+                let reveal = ease(u, 0.18, 0.53);
+                let finish = ease(u, 0.54, 1.);
+                let angle = 2.64 - 1.98 * enter - 0.86 * reveal + 1.45 * finish;
+                let radius = 8.3 + 1.8 * enter + 2.8 * reveal - 5.2 * finish;
+                let height =
+                    2.8 + 4. * enter + 7.5 * reveal - 10. * finish + 5. * ease(p.y, 3., 17.);
+                let eye = vec3(
+                    p.x + radius * angle.cos(),
+                    p.y * 0.72 + height,
+                    p.z * 0.65 - 1.75 + radius * angle.sin(),
+                );
+                look(eye, p + vec3(-1. - 1.5 * reveal, 3.4, 0.))
+            }
+            // Four cuts on one continuous 60 Hz skirmish. Only the camera
+            // changes. Both forces come from the regular Valley spawners.
+            Self::Fireteams => {
+                let n = u * 539.;
+                if n < 165. {
+                    let s = n / 165.;
+                    look(
+                        vec3(-28.6, 0.82, 14.8).lerp(vec3(-15., 3.7, 12.5), s),
+                        vec3(-36., 1.9, 8.).lerp(vec3(-21., 2.2, 6.), s),
+                    )
+                } else if n < 310. {
+                    let s = (n - 165.) / 145.;
+                    look(
+                        vec3(24., 1.5, -3.).lerp(vec3(14., 1.12, 0.), s),
+                        vec3(34., 2.4, -6.).lerp(vec3(23., 2.15, -4.), s),
+                    )
+                } else if n < 426. {
+                    let s = (n - 310.) / 116.;
+                    look(
+                        vec3(-14., 1.74, -2.8).lerp(vec3(-10.8, 1.32, -1.2), s),
+                        vec3(-4., 1.45, 0.9).lerp(vec3(2., 1.73, 1.4), s),
+                    )
+                } else {
+                    let s = (n - 426.) / 113.;
+                    look(
+                        vec3(-14.7, 6.8, 10.5).lerp(vec3(-9.8, 8.9, 10.6), s),
+                        vec3(4., 2.3, -0.7).lerp(vec3(5., 2.1, -1.1), s),
+                    )
+                }
+            }
             // Follow the reflection upriver to the west abutment. Keep the
             // near reeds under the lens and the Militia in the open approach.
             Self::Millrace => look(
@@ -1080,6 +1781,24 @@ impl Shot {
                 look(
                     eye + Vec3::Y * (0.44 * f.position.y),
                     f.position + vec3(0., 4.28 - 1.45 * t, 0.),
+                )
+            }
+            Self::Pivot => {
+                let Some(f) = active else { return default };
+                // Stay low against the reflected windows through the turn,
+                // then rise for the second stride.
+                let rise = ease(u, 0.49, 0.97);
+                look(
+                    vec3(-5.15 - 4.4 * t, 0.55 + 1.23 * rise, 5.72 - 0.29 * rise),
+                    f.position + vec3(-0.6 * rise, 2.65 + 0.55 * rise, 0.),
+                )
+            }
+            Self::Brace => {
+                let Some(f) = active else { return default };
+                // Look along the handguard as the supporting arm takes the recoil.
+                look(
+                    f.position + vec3(2.14 - 0.84 * t, 4.61 + 0.67 * t, -2.82 - 0.66 * t),
+                    f.position + vec3(0.54, 5.38, -1.46),
                 )
             }
             Self::SilverStreet => {
@@ -1245,6 +1964,42 @@ pub fn turntable(deck: &mut crate::deployment::Deck, frame: u64) {
     deck.rotate_to((frame % 60) as f32 * 0.016 - 0.36);
 }
 
+/// Recorded Pilot controls for the live squad and Knox demonstration.
+pub fn partner_input(sim: &mut HeadlessSimulation, frame: u64) -> PilotInput {
+    use orbital_rebellion_engine::{KnoxCoreState, KnoxPosture};
+    let mut input = PilotInput::default();
+    let KnoxCoreState::AutonomousFrame { frame_id, .. } = sim.knox_snapshot().state else {
+        return input;
+    };
+    let partner = sim.frame_combat_snapshot(frame_id).unwrap().position;
+    let pilot = sim.snapshot();
+    let threat = sim
+        .bot_frames_snapshot()
+        .into_iter()
+        .find(|(_, _, kind, _)| *kind == FrameModelKind::Vanguard)
+        .map(|(_, _, _, p)| p + Vec3::Y * 4.35);
+    let focus = if !(85..390).contains(&frame) {
+        partner + Vec3::Y * 3.7
+    } else {
+        threat.unwrap_or(partner + Vec3::Y * 3.7)
+    };
+    let dir = (focus - pilot.eye_position).normalize_or_zero();
+    let yaw = pilot.yaw - (-dir.x).atan2(-dir.z);
+    let pitch = pilot.pitch - dir.y.asin();
+    let turn = |delta: f32| (delta * 0.16).clamp(-0.026, 0.026) / sim.tuning().mouse_sensitivity;
+    input.look_delta_x = turn(yaw.sin().atan2(yaw.cos()));
+    input.look_delta_y = turn(pitch);
+    input.move_right = if (10..97).contains(&frame) { 1. } else { 0. };
+    input.move_forward = if (95..124).contains(&frame) { 1. } else { 0. };
+    if (157..185).contains(&frame) && !sim.knox_snapshot().priority_target {
+        sim.mark_knox_target();
+    }
+    if frame == 389 {
+        input.knox_posture = Some(KnoxPosture::Embark);
+    }
+    input
+}
+
 fn ease(frame: f32, start: f32, end: f32) -> f32 {
     let t = ((frame - start) / (end - start)).clamp(0., 1.);
     t * t * (3. - 2. * t)
@@ -1296,10 +2051,52 @@ fn look(eye: Vec3, focus: Vec3) -> CameraView {
 }
 
 #[test]
+fn battle_cuts_and_subtitles_keep_their_authored_time_on_short_captures() {
+    for shot in [
+        Shot::Fireteams,
+        Shot::Overwatch,
+        Shot::Crossfire,
+        Shot::NorthWall,
+        Shot::Ridge,
+    ] {
+        for n in [0, 164, 165, 309, 310, 311, 425, 426, 539] {
+            assert_eq!(shot.camera_progress(n, n + 1), shot.camera_progress(n, 540));
+            assert!((shot.camera_progress(n, 540) * 539. - n as f32).abs() < 0.0001);
+        }
+        assert_eq!(shot.camera_progress(850, 851), 1.);
+    }
+    assert_eq!(Shot::Operation.elapsed(300), 300. * FIXED_DT);
+    assert_eq!(Shot::Broadside.elapsed(120), 60. * FIXED_DT);
+    assert_eq!(Shot::Broadside.camera_progress(153, 154), 1.);
+}
+
+#[test]
 fn shots_are_scoped_to_their_sectors() {
     for (name, sector) in [
         ("gaslight", ActiveSector::Courtyard),
         ("millrace", ActiveSector::ConcordValley),
+        ("operation", ActiveSector::ConcordValley),
+        ("fireteams", ActiveSector::ConcordValley),
+        ("intercept", ActiveSector::ConcordValley),
+        ("overwatch", ActiveSector::ConcordValley),
+        ("clash", ActiveSector::ConcordValley),
+        ("support", ActiveSector::ConcordValley),
+        ("escort", ActiveSector::ConcordValley),
+        ("lanes", ActiveSector::ConcordValley),
+        ("clearance", ActiveSector::ConcordValley),
+        ("wing", ActiveSector::ConcordValley),
+        ("relief", ActiveSector::ConcordValley),
+        ("breakout", ActiveSector::ConcordValley),
+        ("reserve", ActiveSector::ConcordValley),
+        ("north_wall", ActiveSector::ConcordValley),
+        ("ridge", ActiveSector::ConcordValley),
+        ("reinforce", ActiveSector::ConcordValley),
+        ("crossfire", ActiveSector::ConcordValley),
+        ("partner", ActiveSector::ConcordValley),
+        ("skyline", ActiveSector::ConcordValley),
+        ("vector", ActiveSector::ConcordValley),
+        ("vector_hud", ActiveSector::ConcordValley),
+        ("undertow", ActiveSector::ConcordValley),
         ("sea_glass", ActiveSector::CoastalStarFort),
         ("parapet", ActiveSector::CoastalStarFort),
         ("silver_street", ActiveSector::Courtyard),
@@ -1310,6 +2107,9 @@ fn shots_are_scoped_to_their_sectors() {
         ("broadside", ActiveSector::Courtyard),
         ("lamplight", ActiveSector::Courtyard),
         ("bluehour", ActiveSector::Courtyard),
+        ("pivot", ActiveSector::Courtyard),
+        ("brace", ActiveSector::Courtyard),
+        ("reload", ActiveSector::Courtyard),
     ] {
         assert!(Shot::parse(name, sector).is_ok());
         assert!(Shot::parse(name, ActiveSector::BarnHangar).is_err());
@@ -1334,6 +2134,832 @@ fn shots_are_scoped_to_their_sectors() {
     assert!(Shot::parse("splinter", ActiveSector::ConcordValley).is_err());
 }
 
+#[cfg(test)]
+pub(crate) fn valley_skirmish(shot: Shot) -> HeadlessSimulation {
+    valley_skirmish_after(shot, 0)
+}
+
+#[cfg(test)]
+pub(crate) fn valley_skirmish_after(shot: Shot, delay: usize) -> HeadlessSimulation {
+    use orbital_rebellion_engine::{DualScaleNavMaps, PilotTuning, SectorScene};
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut scene = SectorScene::load_glb(assets.join("scenes/concord_valley.glb")).unwrap();
+    shot.dress_set(&mut scene);
+    let tuning = PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap();
+    let nav = DualScaleNavMaps::load_files(
+        assets.join("nav/concord_valley_pilot.nav"),
+        assets.join("nav/concord_valley_frame.nav"),
+    )
+    .unwrap();
+    let mut sim = HeadlessSimulation::new(&scene, tuning).with_nav_maps(nav);
+    sim.enable_skirmish(&scene, shot.valley_config());
+    for _ in 0..delay {
+        sim.step(PilotInput::default(), FIXED_DT);
+    }
+    shot.prepare_scene(&mut sim, &scene);
+    sim
+}
+
+#[cfg(test)]
+fn clip_projection(view: &CameraView) -> glam::Mat4 {
+    // Use the same lens as the offline 16:9 capture in Renderer::view_proj_matrix.
+    let projection =
+        glam::camera::rh::proj::directx::perspective(72_f32.to_radians(), 16. / 9., 0.1, 400.);
+    let (sy, cy) = view.yaw.sin_cos();
+    let (sp, cp) = view.pitch.sin_cos();
+    let forward = vec3(-sy * cp, sp, -cy * cp);
+    projection * glam::camera::rh::view::look_to_mat4(view.eye, forward, Vec3::Y)
+}
+
+#[cfg(test)]
+fn in_frame(ndc: Vec3) -> bool {
+    ndc.x.abs() < 0.96 && ndc.y.abs() < 0.96 && (0.0..1.0).contains(&ndc.z)
+}
+
+#[cfg(test)]
+fn visible_rifleman_height(
+    sim: &HeadlessSimulation,
+    eye: Vec3,
+    project: glam::Mat4,
+    index: usize,
+    position: Vec3,
+) -> Option<f32> {
+    use orbital_rebellion_engine::sim::CombatHitTarget;
+    let feet = project.project_point3(position);
+    let head = project.project_point3(position + 1.8 * Vec3::Y);
+    if !in_frame(feet) || !in_frame(head) {
+        return None;
+    }
+    // Check for intervening cover or teammates before measuring at 720p.
+    let to = position + Vec3::Y - eye;
+    let (_, hit) = sim.raycast_combat_targets_pub(eye, to.normalize(), to.length(), None);
+    matches!(hit, Some(CombatHitTarget::Infantry(i)) if i == index)
+        .then_some((head.y - feet.y) * 720. / 2.)
+}
+
+#[test]
+fn crossfire_shows_each_mill_corner_firing_in_turn() {
+    use orbital_rebellion_engine::{CapturePointId::B, Faction::ContinentalMilitia};
+    let shot = Shot::Crossfire;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, B);
+    let mut on_screen = [0; 2];
+    let mut fired = [false; 2];
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let mut visible = [false; 2];
+        for (i, s) in sim.skirmish_snapshot().unwrap().infantry.iter().enumerate() {
+            if !s.alive
+                || s.faction != ContinentalMilitia
+                || s.objective != B
+                || s.position.z > -13.
+                || s.position.z < -16.
+                || !visible_rifleman_height(&sim, view.eye, project, i, s.position)
+                    .is_some_and(|h| h > 65.)
+            {
+                continue;
+            }
+            let side = usize::from(s.position.x > 0.);
+            visible[side] = true;
+            if ((side == 0 && n < 90) || (side == 1 && n >= 450))
+                && s.position.x.abs() > 11.
+                && project.project_point3(s.position + Vec3::Y).x.abs() <= 0.6
+                && sim.active_tracers().iter().any(|t| {
+                    t.age == FIXED_DT
+                        && t.start.distance_squared(s.position + Vec3::Y * 1.25) < 0.0001
+                })
+            {
+                fired[side] = true;
+            }
+        }
+        for side in 0..2 {
+            on_screen[side] += usize::from(visible[side]);
+        }
+    }
+    println!("Corner visibility {on_screen:?}, fired {fired:?}");
+    assert_eq!(fired, [true, true]);
+    assert!(on_screen.iter().all(|&frames| frames >= 160));
+}
+
+#[test]
+fn reinforcements_fire_on_the_run_and_join_the_carrier_patrol() {
+    use orbital_rebellion_engine::CapturePointId::{B, C};
+    let shot = Shot::Reinforce;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, B);
+    let (mut trio, mut moving, mut firing, mut arrived) = (0, 0, 0, 0);
+    let mut gap = f32::MAX;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let sk = sim.skirmish_snapshot().unwrap();
+        let c = sk.zones.iter().find(|z| z.id == C).unwrap();
+        let mut visible = 0;
+        arrived = 0;
+        for (idx, s) in sk
+            .infantry
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| (37..=39).contains(&s.id))
+        {
+            assert!(s.alive && s.objective == C);
+            for other in &sk.infantry[..idx] {
+                if other.alive && other.faction == s.faction {
+                    gap = gap.min(s.position.distance(other.position));
+                }
+            }
+            let inside = (s.position - c.position).with_y(0.).length() <= c.radius;
+            arrived += usize::from(inside);
+            if visible_rifleman_height(&sim, view.eye, project, idx, s.position)
+                .is_some_and(|h| h > 60.)
+            {
+                visible += 1;
+                if sim.active_tracers().iter().any(|t| {
+                    t.age == FIXED_DT
+                        && t.start.distance_squared(s.position + Vec3::Y * 1.25) < 0.0001
+                }) {
+                    firing += 1;
+                    moving += usize::from(!inside);
+                }
+            }
+        }
+        trio += usize::from(visible == 3);
+    }
+    println!(
+        "Carrier trio {trio}, firing {firing}, before entry {moving}, separation {gap:.3} m, in C {arrived}"
+    );
+    assert!(trio >= 380 && moving >= 4 && firing >= 7 && gap >= 0.8 && arrived == 3);
+}
+
+#[test]
+fn ridge_follows_the_militia_patrol_into_the_carrier() {
+    use orbital_rebellion_engine::{
+        CapturePointId::{B, C},
+        Faction::ContinentalMilitia,
+    };
+    let shot = Shot::Ridge;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, B);
+    let (mut group, mut crest, mut carrier, mut shots, mut inside) = (0, 0, 0, 0, 0);
+    let mut gap = f32::MAX;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let sk = sim.skirmish_snapshot().unwrap();
+        let c = sk.zones.iter().find(|z| z.id == C).unwrap();
+        let mut visible = 0;
+        inside = 0;
+        for (idx, s) in sk.infantry.iter().enumerate() {
+            if !s.alive || s.faction != ContinentalMilitia || s.objective != C {
+                continue;
+            }
+            for other in &sk.infantry[..idx] {
+                if other.alive && other.faction == s.faction {
+                    gap = gap.min(s.position.distance(other.position));
+                }
+            }
+            inside += usize::from((s.position - c.position).with_y(0.).length() <= c.radius);
+            if visible_rifleman_height(&sim, view.eye, project, idx, s.position)
+                .is_some_and(|h| h > 60.)
+            {
+                visible += 1;
+                shots += usize::from(sim.active_tracers().iter().any(|t| {
+                    t.age == FIXED_DT
+                        && t.start.distance_squared(s.position + Vec3::Y * 1.25) < 0.0001
+                }));
+            }
+        }
+        group += usize::from(visible >= 3);
+        crest += usize::from(n < 130 && visible >= 3);
+        carrier += usize::from(n >= 420 && visible >= 3);
+    }
+    println!(
+        "Ridge trio {group}, crest {crest}, descent end {carrier}, firing {shots}, separation {gap:.3} m, in C {inside}"
+    );
+    assert!(
+        group >= 400 && crest >= 85 && carrier >= 75 && shots >= 3 && gap >= 0.8 && inside >= 4
+    );
+}
+
+#[test]
+fn north_wall_tracks_the_squad_from_the_creek_to_the_corner() {
+    use orbital_rebellion_engine::{CapturePointId::B, Faction::ContinentalMilitia};
+    let shot = Shot::NorthWall;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, B);
+    let (mut group, mut creek, mut corner, mut shots) = (0, 0, 0, 0);
+    let mut gap = f32::MAX;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let sk = sim.skirmish_snapshot().unwrap();
+        let mut visible = 0;
+        let mut across = 0;
+        for (idx, s) in sk.infantry.iter().enumerate() {
+            if !s.alive
+                || s.faction != ContinentalMilitia
+                || s.objective != B
+                || s.position.z > -12.
+            {
+                continue;
+            }
+            for other in &sk.infantry[..idx] {
+                if other.alive && other.faction == s.faction {
+                    gap = gap.min(s.position.distance(other.position));
+                }
+            }
+            if visible_rifleman_height(&sim, view.eye, project, idx, s.position)
+                .is_some_and(|h| h > 60.)
+            {
+                visible += 1;
+                if s.position.x < -31. {
+                    across += 1;
+                }
+                shots += usize::from(sim.active_tracers().iter().any(|t| {
+                    t.age == FIXED_DT
+                        && t.start.distance_squared(s.position + Vec3::Y * 1.25) < 0.0001
+                }));
+            }
+        }
+        group += usize::from(visible >= 3);
+        creek += usize::from(across >= 3);
+        corner += usize::from(n >= 350 && visible >= 3);
+    }
+    println!(
+        "North wall trio {group}, creek {creek}, corner {corner}, firing {shots}, separation {gap:.3} m"
+    );
+    assert!(group >= 400 && creek >= 40 && corner >= 120 && shots >= 2 && gap >= 0.8);
+}
+
+#[test]
+fn reserve_follows_the_carrier_guard_to_the_mill() {
+    use orbital_rebellion_engine::{
+        CapturePointId::{A, B, C},
+        Faction::OrbitalCrown,
+    };
+    let shot = Shot::Reserve;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, B);
+    assert!(sim.nearest_assault_frame(B).is_none());
+    let guard = sim.nearest_assault_frame(C).unwrap();
+    assert_eq!(guard.kind, FrameModelKind::Arbalest);
+    let (mut visible, mut joined, mut firing, mut arrival) = (0, 0, 0, None);
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let f = sim.nearest_assault_frame(B).unwrap();
+        assert_eq!(f.id, guard.id);
+        assert_eq!(
+            sim.nearest_assault_frame(A).unwrap().kind,
+            FrameModelKind::Aegis
+        );
+        let sk = sim.skirmish_snapshot().unwrap();
+        let base = sk.zones.iter().find(|z| z.id == C).unwrap();
+        assert_eq!(base.owner, Some(OrbitalCrown));
+        assert!(
+            sk.infantry
+                .iter()
+                .filter(|b| b.alive
+                    && b.faction == OrbitalCrown
+                    && b.objective == C
+                    && (b.position - base.position).with_y(0.).length() <= base.radius)
+                .count()
+                >= 3
+        );
+        let mill = sk.zones.iter().find(|z| z.id == B).unwrap();
+        if (f.position - mill.position).with_y(0.).length() <= mill.radius {
+            arrival.get_or_insert(n);
+        }
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let aim = f.position + Vec3::Y * 3.65;
+        let delta = aim - view.eye;
+        let (clear, _) =
+            sim.raycast_combat_targets_pub(view.eye, delta.normalize(), delta.length(), Some(f.id));
+        if (clear - delta.length()).abs() < 0.05 && in_frame(project.project_point3(aim)) {
+            visible += 1;
+            joined += usize::from(sk.infantry.iter().enumerate().any(|(i, b)| {
+                b.alive
+                    && b.faction == OrbitalCrown
+                    && b.position.distance_squared(f.position) < 144.
+                    && visible_rifleman_height(&sim, view.eye, project, i, b.position)
+                        .is_some_and(|h| h > 35.)
+            }));
+            let (_, muzzle, _) = sim.frame_primary_weapon_info(f.id).unwrap();
+            firing += usize::from(sim.active_tracers().iter().any(|t| {
+                t.age == FIXED_DT
+                    && t.start.distance_squared(muzzle) < 0.0001
+                    && in_frame(project.project_point3(t.start))
+            }));
+        }
+    }
+    println!(
+        "Arbalest visible {visible}, with riflemen {joined}, tracers {firing}, arrival {arrival:?}"
+    );
+    assert_eq!(visible, 540);
+    assert!(joined >= 250 && firing >= 2 && arrival.is_some_and(|n| n < 360));
+}
+
+#[test]
+fn breakout_follows_a_militia_jump_and_landing() {
+    use orbital_rebellion_engine::{CapturePointId, Faction::ContinentalMilitia};
+    let shot = Shot::Breakout;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, CapturePointId::C);
+    let (id, _, _, start) = sim
+        .bot_frames_snapshot()
+        .into_iter()
+        .find(|b| b.2 == FrameModelKind::Minuteman)
+        .unwrap();
+    let (mut visible, mut airborne, mut landed, mut guards, mut boosted) = (0, 0, 0, 0, 0);
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let f = sim.frames().into_iter().find(|f| f.id == id).unwrap();
+        let aim = f.position + Vec3::Y * 3.65;
+        let delta = aim - view.eye;
+        let (clear, _) =
+            sim.raycast_combat_targets_pub(view.eye, delta.normalize(), delta.length(), Some(id));
+        if (clear - delta.length()).abs() < 0.05 && in_frame(project.project_point3(aim)) {
+            visible += 1;
+            boosted += usize::from(f.velocity.with_y(0.).length() > 13.);
+            if !f.grounded && f.position.y > 1. {
+                airborne += 1;
+            } else if f.grounded && airborne > 0 {
+                landed += 1;
+            }
+            let sk = sim.skirmish_snapshot().unwrap();
+            guards += usize::from(sk.infantry.iter().enumerate().any(|(idx, b)| {
+                b.alive
+                    && b.faction == ContinentalMilitia
+                    && b.position.distance_squared(f.position) < 100.
+                    && visible_rifleman_height(&sim, view.eye, project, idx, b.position)
+                        .is_some_and(|height| height > 42.)
+            }));
+        }
+        if n == 539 {
+            assert!(f.position.x - start.x > 38.);
+        }
+    }
+    println!(
+        "Minuteman visible {visible}, airborne {airborne}, grounded after {landed}, guards {guards}, fast {boosted}"
+    );
+    assert_eq!(visible, 540);
+    assert!(airborne >= 30 && landed >= 120 && guards >= 400 && boosted >= 60);
+}
+
+#[test]
+fn clearance_keeps_the_carrier_defenders_and_riflemen_in_view() {
+    use orbital_rebellion_engine::{CapturePointId, Faction::OrbitalCrown};
+    let shot = Shot::Clearance;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.skirmish_snapshot().unwrap().pilot_faction, OrbitalCrown);
+    let report = sim.squad_report().unwrap();
+    assert!(report.ordered && report.zone == CapturePointId::C);
+    let bots = sim.bot_frames_snapshot();
+    let ids = [FrameModelKind::Aegis, FrameModelKind::Arbalest]
+        .map(|kind| bots.iter().find(|b| b.2 == kind).unwrap().0);
+    let mut clear = [0; 2];
+    let mut near = [0; 2];
+    let mut moving = 0;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let sk = sim.skirmish_snapshot().unwrap();
+        let frames = sim.frames();
+        for (index, id) in ids.into_iter().enumerate() {
+            let f = frames.iter().find(|f| f.id == id).unwrap();
+            let side = vec3(f.yaw.cos(), 0., -f.yaw.sin()) * 0.74;
+            for foot in [f.position - side, f.position + side] {
+                assert!(
+                    in_frame(project.project_point3(foot)),
+                    "Frame {id} boot cropped at {n}"
+                );
+            }
+            let visible = |point: Vec3| {
+                assert!(
+                    in_frame(project.project_point3(point)),
+                    "Frame {id} cut off at {n}, point {point}"
+                );
+                let delta = point - view.eye;
+                let (distance, _) = sim.raycast_combat_targets_pub(
+                    view.eye,
+                    delta.normalize(),
+                    delta.length(),
+                    Some(id),
+                );
+                distance >= delta.length() - 0.05
+            };
+            let shin = f.position + Vec3::Y * 0.8;
+            let hits = [f.position + 7. * Vec3::Y, shin - side, shin + side].map(visible);
+            if !hits.into_iter().all(|hit| hit) {
+                continue;
+            }
+            clear[index] += 1;
+            if sk.infantry.iter().enumerate().any(|(i, b)| {
+                b.alive
+                    && b.faction == OrbitalCrown
+                    && b.position.distance(f.position) <= 4.
+                    && visible_rifleman_height(&sim, view.eye, project, i, b.position)
+                        .is_some_and(|h| h >= 65.)
+            }) {
+                near[index] += 1;
+                moving += usize::from(f.velocity.length() > 1.);
+            }
+        }
+    }
+    // Require a moving pass and at least three quarters of the shot
+    // with a clear sightline to each Frame's head and both shins.
+    assert!(moving >= 10, "passing riflemen visible on {moving} ticks");
+    assert!(
+        clear.into_iter().all(|n| n >= 405),
+        "visible Frame and shins {clear:?}"
+    );
+    assert!(
+        near.into_iter().all(|n| n >= 320),
+        "visible close riflemen {near:?}"
+    );
+}
+
+#[test]
+fn relief_tracks_the_aegis_through_the_second_order() {
+    use orbital_rebellion_engine::{CapturePointId, Faction::OrbitalCrown};
+    let shot = Shot::Relief;
+    let mut sim = valley_skirmish(shot);
+    let report = sim.squad_report().unwrap();
+    assert!(report.ordered && report.zone == CapturePointId::A);
+    let (id, _, _, start) = sim
+        .bot_frames_snapshot()
+        .into_iter()
+        .find(|b| b.2 == FrameModelKind::Aegis)
+        .unwrap();
+    let (mut grouped, mut visible, mut firing) = (0, 0, 0);
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let pos = sim
+            .frames()
+            .into_iter()
+            .find(|f| f.id == id)
+            .unwrap()
+            .position;
+        let center = pos + Vec3::Y * 3.65;
+        let delta = center - view.eye;
+        let (clear, _) =
+            sim.raycast_combat_targets_pub(view.eye, delta.normalize(), delta.length(), Some(id));
+        if in_frame(project.project_point3(center)) && (clear - delta.length()).abs() < 0.05 {
+            visible += 1;
+            let sk = sim.skirmish_snapshot().unwrap();
+            let count = sk
+                .infantry
+                .iter()
+                .enumerate()
+                .filter(|(i, b)| {
+                    b.alive
+                        && b.faction == OrbitalCrown
+                        && b.position.distance_squared(pos) <= 100.
+                        && visible_rifleman_height(&sim, view.eye, project, *i, b.position)
+                            .is_some_and(|height| height > 42.)
+                })
+                .count();
+            if sim.frame_combat_snapshot(id).unwrap().shield_raised && count >= 3 {
+                grouped += 1;
+            }
+        }
+        firing += usize::from(sim.active_tracers().iter().any(|t| {
+            in_frame(project.project_point3(t.start)) || in_frame(project.project_point3(t.end))
+        }));
+        if n == 539 {
+            assert!(start.x - pos.x > 42., "{start:?} to {pos:?}");
+        }
+    }
+    println!("Aegis visible {visible}, with three riflemen {grouped}, tracers {firing}");
+    assert_eq!(visible, 540);
+    assert!(grouped >= 450 && firing >= 180);
+}
+
+#[test]
+fn carrier_wing_shows_the_outer_file_in_action() {
+    use orbital_rebellion_engine::{CapturePointId, Faction::OrbitalCrown};
+    let shot = Shot::Wing;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.squad_report().unwrap().zone, CapturePointId::C);
+    let mut ranks = 0;
+    let mut firing = 0;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let sk = sim.skirmish_snapshot().unwrap();
+        let visible = sk
+            .infantry
+            .iter()
+            .enumerate()
+            .filter(|(index, b)| {
+                b.alive
+                    && b.faction == OrbitalCrown
+                    && b.position.z > 11.
+                    && visible_rifleman_height(&sim, view.eye, project, *index, b.position)
+                        .is_some_and(|height| height > 60.)
+            })
+            .count();
+        ranks += usize::from(visible >= 2);
+        firing += usize::from(sim.active_tracers().iter().any(|t| {
+            in_frame(project.project_point3(t.start)) || in_frame(project.project_point3(t.end))
+        }));
+    }
+    println!("Outer file visible {ranks} ticks, tracers {firing}");
+    assert!(ranks >= 360 && firing >= 30);
+}
+
+#[test]
+fn lanes_tracks_the_crown_infantry_rounding_the_carrier() {
+    use orbital_rebellion_engine::{CapturePointId, Faction::OrbitalCrown};
+    let shot = Shot::Lanes;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.skirmish_snapshot().unwrap().pilot_faction, OrbitalCrown);
+    let report = sim.squad_report().unwrap();
+    assert!(report.ordered && report.zone == CapturePointId::B);
+    let mut wing_ticks = 0;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        let mut visible = 0;
+        let mut at_wing = 0;
+        for (i, soldier) in sim.skirmish_snapshot().unwrap().infantry.iter().enumerate() {
+            if !soldier.alive || soldier.faction != OrbitalCrown {
+                continue;
+            }
+            let p = soldier.position;
+            if visible_rifleman_height(&sim, view.eye, project, i, p).is_some_and(|h| h >= 80.) {
+                visible += 1;
+                if (40.0..56.0).contains(&p.x) && p.z >= 12. {
+                    at_wing += 1;
+                }
+            }
+        }
+        assert!(visible >= 2, "only {visible} riflemen visible at tick {n}");
+        if (180..380).contains(&n) && at_wing >= 3 {
+            wing_ticks += 1;
+        }
+    }
+    assert!(
+        wing_ticks >= 150,
+        "group visible at wing for {wing_ticks} ticks"
+    );
+}
+
+#[test]
+fn escort_follows_the_vanguard_from_the_carrier() {
+    use orbital_rebellion_engine::{CapturePointId, Faction::OrbitalCrown};
+    let shot = Shot::Escort;
+    let mut sim = valley_skirmish(shot);
+    assert_eq!(sim.skirmish_snapshot().unwrap().pilot_faction, OrbitalCrown);
+    let report = sim.squad_report().unwrap();
+    assert!(report.ordered && report.zone == CapturePointId::B);
+    let (id, ..) = sim
+        .bot_frames_snapshot()
+        .into_iter()
+        .find(|b| b.2 == FrameModelKind::Vanguard)
+        .unwrap();
+    let mut escort = 0;
+    let mut released = false;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let f = sim.frames().into_iter().find(|f| f.id == id).unwrap();
+        let view = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        let project = clip_projection(&view);
+        for h in [0., 7.] {
+            assert!(
+                in_frame(project.project_point3(f.position + h * Vec3::Y)),
+                "off screen at tick {n}, height {h}"
+            );
+        }
+        let delta = f.position + Vec3::Y * 3.5 - view.eye;
+        let (clear, hit) =
+            sim.raycast_combat_targets_pub(view.eye, delta.normalize(), delta.length(), Some(id));
+        assert!(
+            (clear - delta.length()).abs() < 0.05,
+            "blocked at frame {n} by {hit:?}, {clear} m. Eye {:?}, Vanguard {:?}",
+            view.eye,
+            f.position
+        );
+        if n < 120 && sim.frame_combat_snapshot(id).unwrap().shield_raised {
+            let forward = vec3(-f.yaw.sin(), 0., -f.yaw.cos());
+            let at = f.position - forward * 3.;
+            // Count the tick when a visible rifleman follows behind the raised shield.
+            for (i, soldier) in sim.skirmish_snapshot().unwrap().infantry.iter().enumerate() {
+                if !soldier.alive
+                    || soldier.faction != OrbitalCrown
+                    || soldier.position.distance(at) > 1.6
+                {
+                    continue;
+                }
+                if visible_rifleman_height(&sim, view.eye, project, i, soldier.position).is_some() {
+                    escort += 1;
+                    break;
+                }
+            }
+        }
+        released |= n >= 120 && f.boosting();
+    }
+    assert!(
+        escort >= 30 && released,
+        "visible escort {escort}, boost {released}"
+    );
+}
+
+#[test]
+fn support_shows_the_escort_and_the_pair_at_the_mill() {
+    use orbital_rebellion_engine::SquadAction;
+    let shot = Shot::Support;
+    assert!(shot.with_ui());
+    let mut sim = valley_skirmish(shot);
+    let (mut escort, mut pair) = (0, 0);
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let report = sim.squad_report().unwrap();
+        assert!(report.ordered);
+        match report.action {
+            Some(SquadAction::Escort(_)) if n < 154 => escort += 1,
+            Some(SquadAction::Supporting { .. }) if n > 154 => pair += 1,
+            _ => {}
+        }
+    }
+    assert!(
+        escort >= 60 && pair >= 60,
+        "escort {escort} and pair {pair}"
+    );
+}
+
+#[test]
+fn clash_follows_a_live_melee_exchange() {
+    let shot = Shot::Clash;
+    let mut sim = valley_skirmish(shot);
+    let bots = sim.bot_frames_snapshot();
+    let find = |kind| bots.iter().find(|b| b.2 == kind).unwrap().0;
+    let militia = find(FrameModelKind::Minuteman);
+    let crown = find(FrameModelKind::Vanguard);
+    sim.drain_melee_hits();
+    let mut hits = Vec::new();
+    let mut drew = false;
+    let mut lunged = false;
+    let mut recovered = false;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        assert!(sim.active_frame().is_none());
+        let camera = shot.camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z));
+        for f in sim
+            .frames()
+            .iter()
+            .filter(|f| f.id == militia || f.id == crown)
+        {
+            if let Some(pose) = sim.bot_melee_pose(f.id) {
+                drew |= sim
+                    .bot_belt_lift(f.id, 1.)
+                    .is_some_and(|lift| (0.01..0.99).contains(&lift));
+                lunged |= pose.boosted && f.velocity.length() > 12.;
+                recovered |= pose.phase > 0.75 && !hits.is_empty();
+            }
+            // The opening follows the Minuteman alone before the two meet.
+            if n >= 157 || f.id == militia {
+                let delta = f.position + Vec3::Y * 3.65 - camera.eye;
+                let (clear, _) = sim.raycast_combat_targets_pub(
+                    camera.eye,
+                    delta.normalize(),
+                    delta.length(),
+                    Some(f.id),
+                );
+                assert!(
+                    (clear - delta.length()).abs() < 0.05,
+                    "blocked {:?} at frame {n}",
+                    f.kind
+                );
+            }
+        }
+        for hit in sim.drain_melee_hits() {
+            hits.push((hit.frame_id, hit.blocked));
+        }
+    }
+    assert!(drew && lunged && recovered);
+    assert!(
+        hits.contains(&(militia, false)) && hits.contains(&(crown, false)),
+        "{hits:?}"
+    );
+    assert!(hits.iter().any(|(_, blocked)| *blocked), "{hits:?}");
+}
+
+#[test]
+fn intercept_follows_the_spectre_in_a_live_skirmish() {
+    use orbital_rebellion_engine::FrameCombatEvent;
+    let shot = Shot::Intercept;
+    let mut sim = valley_skirmish(shot);
+    let (id, ..) = sim
+        .bot_frames_snapshot()
+        .into_iter()
+        .find(|(_, _, kind, _)| *kind == FrameModelKind::Spectre)
+        .unwrap();
+    sim.drain_frame_combat_events();
+    let mut took_fire = false;
+    let mut dodged = false;
+    let mut replied = false;
+    let mut landed = false;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let f = sim.frames().into_iter().find(|f| f.id == id).unwrap();
+        assert!(sim.active_frame().is_none());
+        took_fire |= sim.drain_frame_combat_events().iter().any(|event| {
+            matches!(event, FrameCombatEvent::LimbDamaged { frame_id, .. } if *frame_id == id)
+        });
+        dodged |= took_fire && f.air_dashing();
+        landed |= dodged && f.grounded;
+        let (_, muzzle, _) = sim.frame_primary_weapon_info(id).unwrap();
+        replied |= f.flying()
+            && sim
+                .active_tracers()
+                .iter()
+                .any(|t| t.hit_target && t.age == FIXED_DT && t.start.distance(muzzle) < 0.01);
+        // Keep the chimney and north wall out of the sight line during the climb.
+        let eye = shot
+            .camera(n as f32 / 539., &sim, None, look(Vec3::ZERO, Vec3::NEG_Z))
+            .eye;
+        let delta = f.position + Vec3::Y * 3.5 - eye;
+        let (clear, _) =
+            sim.raycast_combat_targets_pub(eye, delta.normalize(), delta.length(), Some(id));
+        assert!(
+            (clear - delta.length()).abs() < 0.05,
+            "blocked at frame {n}"
+        );
+    }
+    assert!(
+        dodged && replied && landed,
+        "dash {dodged}, fire {replied}, landing {landed}"
+    );
+}
+
+#[test]
+fn the_pilot_marks_a_live_crown_frame_and_calls_knox_back() {
+    use orbital_rebellion_engine::{KnoxPosture, PilotTuning, SectorScene, SkirmishConfig};
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let scene = SectorScene::load_glb(assets.join("scenes/concord_valley.glb")).unwrap();
+    let tuning = PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap();
+    let mut sim = HeadlessSimulation::new(&scene, tuning);
+    sim.enable_skirmish(&scene, SkirmishConfig::default());
+    Shot::Partner.prepare_scene(&mut sim, &scene);
+    let mut marked = false;
+    for n in 0..540 {
+        let input = partner_input(&mut sim, n);
+        sim.step(input, FIXED_DT);
+        let status = sim.knox_snapshot();
+        marked |= status.priority_target && status.target_name == Some("VANGUARD MK.IV");
+    }
+    assert!(marked);
+    assert_eq!(sim.knox_snapshot().posture, KnoxPosture::Embark);
+    assert!(sim.knox_snapshot().embark_ready);
+}
+
+#[test]
+fn undertow_lands_in_open_water_and_holds_on_the_wake() {
+    use orbital_rebellion_engine::{PilotTuning, SectorScene};
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let scene = SectorScene::load_glb(assets.join("scenes/concord_valley.glb")).unwrap();
+    let tuning = PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap();
+    let mut sim = HeadlessSimulation::new(&scene, tuning);
+    let shot = Shot::Undertow;
+    shot.prepare_scene(&mut sim, &scene);
+    let mut airborne = false;
+    let mut landed = None;
+    for n in 0..238 {
+        let frame = n as f32;
+        if shot.tick(frame + 1.).floor() > shot.tick(frame).floor() {
+            sim.step(shot.input(n), FIXED_DT);
+        }
+        let f = sim.active_frame().unwrap();
+        assert_eq!(f.kind, FrameModelKind::IronwallSapper);
+        assert!((f.position.x + 36.).abs() < 1. && f.position.z < -8.);
+        airborne |= !f.grounded && f.position.y > 0.4;
+        if airborne && f.grounded && f.position.y < -0.3 {
+            landed.get_or_insert(n);
+        }
+        let eye = shot
+            .camera(frame / 237., &sim, Some(f), look(Vec3::ZERO, Vec3::NEG_Z))
+            .eye;
+        assert!(eye.y > 0.3 && eye.distance(f.position) > 3.);
+    }
+    assert!(matches!(landed, Some(95..=125)), "touchdown {landed:?}");
+    let end = sim.active_frame().unwrap();
+    assert!(end.grounded && end.velocity.length() < 0.1);
+    assert!(sim.broken_cover().is_empty());
+}
+
 #[test]
 fn courtyard_cameras_clear_the_street_and_shoot_the_correct_chassis() {
     use orbital_rebellion_engine::{ColliderSpec, PilotTuning, SectorScene};
@@ -1346,6 +2972,8 @@ fn courtyard_cameras_clear_the_street_and_shoot_the_correct_chassis() {
         (Shot::Broadside, 180, FrameModelKind::Minuteman),
         (Shot::Lamplight, 156, FrameModelKind::Vanguard),
         (Shot::BlueHour, 192, FrameModelKind::Vanguard),
+        (Shot::Pivot, 218, FrameModelKind::Vanguard),
+        (Shot::Brace, 112, FrameModelKind::Vanguard),
     ] {
         let tuning = PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap();
         let mut scene = scene.clone();
@@ -1392,10 +3020,43 @@ fn courtyard_cameras_clear_the_street_and_shoot_the_correct_chassis() {
             Shot::SilverStreet | Shot::Porcelain => {
                 assert!((sim.active_frame().unwrap().position.z - 8.).abs() < 1.5)
             }
-            Shot::Broadside | Shot::Stormfront => assert!(live_fire),
+            Shot::Broadside | Shot::Stormfront | Shot::Brace => assert!(live_fire),
+            Shot::Pivot => {
+                let frame = sim.active_frame().unwrap();
+                assert!((frame.yaw - std::f32::consts::FRAC_PI_2).abs() < 0.01);
+                assert!(frame.position.z < 13.5 && frame.position.x < -9.);
+            }
             _ => {}
         }
     }
+}
+
+#[test]
+fn moving_reload_keeps_the_support_hand_free_and_fires_after_seating() {
+    use orbital_rebellion_engine::{PilotTuning, SectorScene};
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let mut scene = SectorScene::load_glb(assets.join("scenes/colonial_courtyard.glb")).unwrap();
+    let shot = Shot::Reload;
+    shot.dress_set(&mut scene);
+    let tuning = PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap();
+    let mut sim = HeadlessSimulation::new(&scene, tuning);
+    shot.prepare_scene(&mut sim, &scene);
+    let initial = sim.snapshot().weapon;
+    let mut strafed = [false; 2];
+    for n in 0..204 {
+        if shot.tick(n as f32 + 1.).floor() > shot.tick(n as f32).floor() {
+            sim.step(shot.input(n), FIXED_DT);
+        }
+        assert!(sim.nearby_frame().is_none());
+        let pilot = sim.snapshot();
+        strafed[0] |= pilot.velocity.x > 3.;
+        strafed[1] |= pilot.velocity.x < -3. && pilot.weapon.reload_remaining > 0.;
+    }
+    assert_eq!(strafed, [true; 2]);
+    let end = sim.snapshot().weapon;
+    assert_eq!(end.reserve_ammo, initial.reserve_ammo - 3);
+    assert_eq!(end.ammo_in_mag, initial.ammo_in_mag - 1);
+    assert_eq!(end.reload_remaining, 0.);
 }
 
 #[test]
@@ -1456,6 +3117,88 @@ fn traversal_takes_use_both_walls_and_release_the_ledge_and_chimney() {
             Shot::Mantle => assert!(end.grounded && end.position.y >= 3.45),
             Shot::Grapple => assert!(crest >= 8. && end.grapple_target.is_none()),
             _ => unreachable!(),
+        }
+    }
+}
+
+#[cfg(test)]
+fn staged_valley(shot: Shot) -> HeadlessSimulation {
+    use orbital_rebellion_engine::{PilotTuning, SectorScene};
+    let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+    let valley = assets.join("scenes/concord_valley.glb");
+    let order = shot.maneuver_order().unwrap();
+    let mut scene = SectorScene::load_glb(&valley).unwrap();
+    order.arrange(&mut scene, &valley).unwrap();
+    let mut sim = HeadlessSimulation::new(
+        &scene,
+        PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap(),
+    );
+    order.start(&mut sim, &scene).unwrap();
+    shot.stage_maneuver(&mut sim);
+    sim
+}
+
+#[test]
+fn vector_dash_changes_direction_without_turning_away_from_the_mill() {
+    let shot = Shot::Vector { hud: false };
+    let mut sim = staged_valley(shot);
+    let mut peak = 0_f32;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let f = sim.active_frame().unwrap();
+        assert_eq!(f.kind, FrameModelKind::Vanguard);
+        assert!((f.yaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        peak = peak.max(f.position.y);
+        let v = f.velocity;
+        match n {
+            30 => assert!(f.grounded && f.boosting() && v.z < -20., "{f:?}"),
+            128 => assert!(f.grounded && f.boosting() && v.x > 20., "{f:?}"),
+            168 => assert!(!f.grounded && v.z < -6., "{f:?}"),
+            178 => assert!(f.air_dashing() && v.z > 20., "{f:?}"),
+            285 => assert!(f.air_dashing() && v.y > 14. && v.z < -14., "{f:?}"),
+            402 => assert!(
+                f.air_dashing() && v.y < -11. && v.z > 11. && v.x < -11.,
+                "{f:?}"
+            ),
+            539 => assert!(f.grounded && f.position.y < 0.3, "{f:?}"),
+            _ => {}
+        }
+    }
+    assert!(peak > 5.);
+}
+
+#[test]
+fn skyline_boosts_past_the_carrier_hovers_and_lands_at_the_mill() {
+    let shot = Shot::Skyline;
+    let mut sim = staged_valley(shot);
+    let mut hover = Vec3::ZERO;
+    for n in 0..540 {
+        sim.step(shot.input(n), FIXED_DT);
+        let f = sim.active_frame().unwrap();
+        assert_eq!(f.kind, FrameModelKind::Spectre);
+        match n {
+            60 => assert!(f.grounded && f.boosting() && f.position.x < 56., "{f:?}"),
+            150 => assert!(
+                f.flying() && f.position.y > 20. && f.velocity.x < -20.,
+                "{f:?}"
+            ),
+            280 => {
+                assert!(
+                    f.flying() && f.position.y > 32. && f.position.x < -20.,
+                    "{f:?}"
+                );
+                hover = f.position;
+            }
+            345 => assert!(f.flying() && f.position.distance(hover) < 0.1, "{f:?}"),
+            435 => assert!(
+                f.flying() && f.velocity.y < -10. && f.velocity.x > 18.,
+                "{f:?}"
+            ),
+            539 => assert!(
+                !f.flying() && f.grounded && f.position.length() < 8.,
+                "{f:?}"
+            ),
+            _ => {}
         }
     }
 }
@@ -1535,3 +3278,6 @@ fn cover_shots_break_both_crates_on_the_score_cue() {
         assert!(sim.broken_cover().iter().all(|c| c.name.starts_with(lane)));
     }
 }
+
+#[cfg(test)]
+mod boots;

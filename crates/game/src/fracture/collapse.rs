@@ -2,6 +2,7 @@
 //! pile, scenery and moving Chassis. No impulse feeds back into gameplay.
 use super::{
     BrokenCover, DynamicMeshes, Noise, Quat, SceneVertex, Vec3,
+    impacts::{Hit, Strike},
     sections::{self, Section},
     shards::{self, Chip, Substance},
 };
@@ -31,7 +32,7 @@ struct Fall {
     start: usize,
     parts: Vec<Part>,
     tick: usize,
-    hits: Vec<(Vec3, f32, bool)>,
+    hits: Vec<(f32, Hit)>,
 }
 
 pub(crate) struct DebrisWorld {
@@ -51,6 +52,61 @@ fn rapier(v: Vec3) -> Vector {
     Vector::new(v.x, v.y, v.z)
 }
 
+// The ram can still shatter a section. Ignore it when looking for a
+// resting surface, otherwise a cloud of dust travels up the Chassis.
+fn strongest_contact(
+    world: &PhysicsWorld,
+    collider: ColliderHandle,
+    include_ram: bool,
+) -> Option<(&ContactPair, f32)> {
+    world
+        .contact_pairs_with(collider)
+        .filter_map(|pair| {
+            if !pair.has_any_active_contact() {
+                return None;
+            }
+            let other = if pair.collider1 == collider {
+                pair.collider2
+            } else {
+                pair.collider1
+            };
+            if !include_ram
+                && world.colliders[other]
+                    .parent()
+                    .is_some_and(|h| world.bodies[h].is_kinematic())
+            {
+                return None;
+            }
+            Some((pair, pair.total_impulse_magnitude()))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+fn strike(
+    world: &PhysicsWorld,
+    collider: ColliderHandle,
+    (pair, impulse): (&ContactPair, f32),
+    mass: f32,
+    material: Option<Substance>,
+) -> Option<Hit> {
+    let (manifold, contact) = pair.find_deepest_contact()?;
+    // Anchor the burst on the surface struck. Orient its normal toward
+    // the falling piece regardless of the pair order chosen by Rapier.
+    let n = manifold.data.normal;
+    let (other, local, normal) = if pair.collider1 == collider {
+        (pair.collider2, contact.local_p2, -n)
+    } else {
+        (pair.collider1, contact.local_p1, n)
+    };
+    let point = world.colliders[other].position().transform_point(local);
+    Some(Hit::Dry(Strike {
+        pos: vec3(point.x, point.y, point.z),
+        normal: vec3(normal.x, normal.y, normal.z).normalize_or(Vec3::Y),
+        speed: impulse / mass,
+        material,
+    }))
+}
+
 impl Structure {
     pub fn bake(name: &str, verts: &[SceneVertex], idx: &[u32]) -> Option<Self> {
         if name.starts_with("Crate") {
@@ -62,7 +118,12 @@ impl Structure {
         })
     }
 
-    pub fn render(&self, out: &mut DynamicMeshes, c: &BrokenCover, eye: Vec3, quality: u32) {
+    pub fn frozen(&self) -> bool {
+        // A first impact can set Part::settled while the body is still moving.
+        self.fall.as_ref().is_some_and(|f| f.tick >= MAX_TICK)
+    }
+
+    pub fn geometry(&self, out: &mut DynamicMeshes, c: &BrokenCover) {
         let Some(f) = self.fall.as_ref() else {
             return;
         };
@@ -126,7 +187,12 @@ impl Structure {
             out.outlined_indices
                 .extend(offset..offset + s.vertices.len() as u32);
         }
-        super::impacts::show(out, c, eye, quality, &f.hits);
+    }
+
+    pub fn effects(&self, out: &mut DynamicMeshes, c: &BrokenCover, eye: Vec3, quality: u32) {
+        if let Some(f) = &self.fall {
+            super::impacts::show(out, c, eye, quality, &f.hits);
+        }
     }
 }
 
@@ -434,6 +500,8 @@ impl Fall {
                 body.set_angvel(omega.clamp_length_max(max_spin), false);
             }
             let tr = body.translation();
+            let previous = p.pos;
+            let old_bottom = previous.y - (p.rot.inverse() * Vec3::Y).abs().dot(half);
             p.pos = Vec3::new(tr.x, tr.y, tr.z);
             if bridge
                 && (p.pos.x + 36.).abs() < 4.92
@@ -455,8 +523,7 @@ impl Fall {
                 continue;
             }
             let bottom = p.pos.y - (p.rot.inverse() * Vec3::Y).abs().dot(half);
-            let wet =
-                bridge && !p.splashed && (p.pos.x + 36.).abs() < 4.92 && bottom < WATER + 0.05;
+            let wet = bridge && !p.splashed && (p.pos.x + 36.).abs() < 4.92 && bottom <= WATER;
             // Revisit hard impulses even after a smaller initial knock.
             // Direct hits split the nearest courses first. Remote pieces
             // need a real high-energy contact to break a second time.
@@ -480,13 +547,13 @@ impl Fall {
                 } else {
                     4.1
                 };
-                let hit = direct
-                    || (age > 8
-                        && world.contact_pairs_with(collider).any(|pair| {
-                            pair.has_any_active_contact()
-                                && pair.total_impulse_magnitude() > mass * threshold
-                        }));
-                if hit {
+                let hard = if !direct && age > 8 {
+                    strongest_contact(world, collider, true)
+                        .filter(|(_, impulse)| *impulse > mass * threshold)
+                } else {
+                    None
+                };
+                if direct || hard.is_some() {
                     let chips = shards::split(half, material, seed);
                     if (2..=free).contains(&chips.len()) {
                         let b = &world.bodies[h];
@@ -496,7 +563,10 @@ impl Fall {
                         p.body = None;
                         p.shattered = true;
                         free -= chips.len();
-                        self.hits.push((p.pos, self.tick as f32 * DT, false));
+                        let hit = hard
+                            .and_then(|pair| strike(world, collider, pair, mass, Some(material)))
+                            .unwrap_or(Hit::Split(p.pos, material));
+                        self.hits.push((self.tick as f32 * DT, hit));
                         for chip in chips {
                             let offset = p.rot * chip.offset;
                             let inherited = v + w.cross(rapier(offset));
@@ -507,12 +577,19 @@ impl Fall {
                     }
                 }
             }
+            let mut impact_time = self.tick as f32 * DT;
             let contact = if wet {
                 p.splashed = true;
                 let body = &mut world.bodies[h];
                 body.set_linvel(body.linvel() * 0.41, true);
                 body.set_angular_damping(2.5);
-                Some(p.pos.with_y(WATER))
+                // A chip split underwater still receives drag but never
+                // crossed the surface. Sweep the others to first contact.
+                (old_bottom > WATER).then(|| {
+                    let fraction = (old_bottom - WATER) / (old_bottom - bottom);
+                    impact_time -= (1. - fraction) * DT;
+                    Hit::Water(previous.lerp(p.pos, fraction).with_y(WATER))
+                })
             } else if p.settled || p.chip.is_some() || self.tick < p.release + 8 {
                 continue;
             } else {
@@ -521,31 +598,14 @@ impl Fall {
                 let body = &world.bodies[h];
                 let collider = body.colliders()[0];
                 let mass = body.mass();
-                world.contact_pairs_with(collider).find_map(|pair| {
-                    let other = if pair.collider1 == collider {
-                        pair.collider2
-                    } else {
-                        pair.collider1
-                    };
-                    if !pair.has_any_active_contact()
-                        || pair.total_impulse_magnitude() < 0.38 * mass
-                        || world.colliders[other]
-                            .parent()
-                            .is_some_and(|h| world.bodies[h].is_kinematic())
-                    {
-                        return None;
-                    }
-                    let (_, contact) = pair.find_deepest_contact()?;
-                    let point = world.colliders[pair.collider1]
-                        .position()
-                        .transform_point(contact.local_p1);
-                    Some(vec3(point.x, point.y, point.z))
-                })
+                strongest_contact(world, collider, false)
+                    .filter(|(_, impulse)| *impulse >= 0.38 * mass)
+                    .and_then(|pair| strike(world, collider, pair, mass, sections[i].substance))
             };
-            if let Some(pos) = contact {
+            if let Some(hit) = contact {
                 p.settled = true;
                 if p.chip.is_none() || (wet && i % 7 == 0) {
-                    self.hits.push((pos, self.tick as f32 * DT, wet));
+                    self.hits.push((impact_time, hit));
                 }
             }
         }
@@ -677,10 +737,23 @@ mod tests {
                 }
             }
             let when = elapsed.expect("no secondary break");
+            let impacts = &s.fall.as_ref().unwrap().hits;
             if direct {
                 assert!(when <= 8);
+                assert!(matches!(impacts[0].1, Hit::Split(_, Substance::FiredClay)));
             } else {
                 assert!(when > 20);
+                let &(time, Hit::Dry(strike)) = impacts.last().unwrap() else {
+                    panic!("expected a contact on the paving");
+                };
+                assert!((time - when as f32 * DT).abs() < 1e-4);
+                assert_eq!(strike.material, Some(Substance::Timber));
+                assert!(strike.normal.y > 0.98 && strike.speed > 4.1);
+                assert!(
+                    strike.pos.y.abs() < 0.12,
+                    "dust above paving at {:?}",
+                    strike.pos
+                );
             }
             let parts = &s.fall.as_ref().unwrap().parts;
             assert!(parts[0].body.is_none() && parts.len() > 2);
@@ -690,7 +763,8 @@ mod tests {
                 && p.pos.is_finite()
                 && p.rot.is_normalized()));
             let mut out = DynamicMeshes::default();
-            s.render(&mut out, &hits[0], Vec3::ZERO, 0);
+            assert!(s.frozen());
+            s.geometry(&mut out, &hits[0]);
             assert!(!out.outlined_indices.is_empty());
             assert!(
                 out.outlined_verts
@@ -771,7 +845,12 @@ mod tests {
         assert_eq!(world.world.bodies.len(), 2);
         assert!((0.36..0.48).contains(&lower.parts[0].pos.y));
         assert!((1.15..1.37).contains(&upper.parts[0].pos.y));
-        assert!(upper.hits.iter().any(|(pos, _, wet)| !wet && pos.y > 0.72));
+        assert!(
+            upper
+                .hits
+                .iter()
+                .any(|(_, hit)| matches!(hit, Hit::Dry(s) if s.pos.y > 0.72 && s.normal.y > 0.90))
+        );
     }
 
     #[test]
@@ -793,9 +872,25 @@ mod tests {
         for step in 1..=MAX_TICK / MAX_STEPS {
             world.advance(&hits, None, std::iter::once(("BridgeDeck1", &mut deck)));
             assert_eq!(world.tick, step * MAX_STEPS);
+            assert_eq!(deck.frozen(), world.tick == MAX_TICK);
         }
         let fall = deck.fall.as_ref().unwrap();
-        assert!(fall.hits.iter().any(|(_, _, wet)| *wet));
+        let (pos, start) = fall
+            .hits
+            .iter()
+            .find_map(|&(time, hit)| match hit {
+                Hit::Water(pos) => Some((pos, time)),
+                _ => None,
+            })
+            .unwrap();
+        let mut out = DynamicMeshes::default();
+        hits[0].age = start + 0.25;
+        deck.geometry(&mut out, &hits[0]);
+        deck.effects(&mut out, &hits[0], Vec3::ZERO, 0);
+        let [x, z, age, strength] = out.water.uniforms()[0];
+        assert_eq!((x, z), (pos.x, pos.z));
+        assert!((age - 0.25).abs() < 1e-5 && strength > 0.);
+        assert!(out.particle_verts.is_empty());
         assert!((-0.6..0.1).contains(&fall.parts[0].pos.y));
         assert!(world.world.bodies[fall.parts[0].body.unwrap()].is_fixed());
         assert_eq!(
@@ -809,6 +904,7 @@ mod tests {
         );
         world.advance(&[], None, std::iter::once(("BridgeDeck1", &mut deck)));
         assert!(deck.fall.is_none() && world.world.bodies.is_empty());
+        assert!(!deck.frozen());
         assert!(world.world.colliders.iter().all(|(_, c)| c.is_enabled()));
     }
 }

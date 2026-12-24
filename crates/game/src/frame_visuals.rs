@@ -237,30 +237,105 @@ pub(crate) fn hammer_lower(aim: Vec3, roll: f32, reach: f32) -> Vec3 {
     (Quat::from_axis_angle(-shaft, roll) * down + shaft * reach).normalize()
 }
 
-/// Builds articulated sub-mesh draw calls for all 7m Tactical Frames and tumbling severed debris,
-/// plus dynamic equipment (7m weapons, buckler shields, dropped heavy pickups, sparks, smoke).
-#[allow(clippy::too_many_arguments)]
-pub fn build_frame_visuals(
-    frame_draws: &mut Vec<FrameDrawCall>,
-    outlined_verts: &mut Vec<SceneVertex>,
-    outlined_indices: &mut Vec<u32>,
-    frames: &[FrameSnapshot],
-    combats: &[FrameCombatSnapshot],
-    strides: &std::collections::HashMap<u32, crate::motion::Stride>,
-    debris: &[SeveredLimbDebrisSnapshot],
-    dropped_weapons: &[DroppedFrameWeaponSnapshot],
-    variants: &FrameVariantCatalog,
-    skip_frame_id: Option<u32>,
-    overloaded_frame_id: Option<u32>,
-    time_sec: f32,
-    eye: Vec3,
-) {
-    frame_draws.clear();
+/// Scratch memory belongs to a snapshot slot, independent of worker assignment.
+/// Local indices are rebased once, during the upload to the GPU.
+#[derive(Default)]
+pub(crate) struct EquipmentBatch {
+    pub(crate) vertices: Vec<SceneVertex>,
+    pub(crate) indices: Vec<u32>,
+    draws: Vec<FrameDrawCall>,
+    pub(crate) pack: Option<crate::renderer::rigid::Pose>,
+    graft: Option<(u32, Vec3, Quat, f32)>,
+    worker: usize,
+}
 
-    // Active magnetic Field Graft targets keyed by debris_id so each pulled limb levitates smoothly.
-    let mut active_graft_targets: Vec<(u32, Vec3, Quat, f32)> = Vec::new();
+pub(crate) struct EquipmentInput<'a> {
+    pub frames: &'a [FrameSnapshot],
+    pub combats: &'a [FrameCombatSnapshot],
+    pub strides: &'a std::collections::HashMap<u32, crate::motion::Stride>,
+    pub variants: &'a FrameVariantCatalog,
+    pub skip_frame_id: Option<u32>,
+    pub overloaded_frame_id: Option<u32>,
+    pub time_sec: f32,
+    pub eye: Vec3,
+}
 
-    for combat in combats {
+#[derive(Default)]
+pub(crate) struct Equipment {
+    pub batches: Vec<EquipmentBatch>,
+    active_grafts: Vec<(u32, Vec3, Quat, f32)>,
+}
+
+impl Equipment {
+    /// Let the Infantry and first-person pass overlap with independent Frames.
+    /// Only the owner thread assembles draw calls, in simulation order.
+    pub fn prepare(
+        &mut self,
+        pool: Option<&rayon::ThreadPool>,
+        input: EquipmentInput<'_>,
+        actors: impl FnOnce() + Send,
+    ) {
+        use rayon::prelude::*;
+        let batches = &mut self.batches;
+        batches.resize_with(input.combats.len(), EquipmentBatch::default);
+        if let Some(pool) = pool.filter(|_| !batches.is_empty()) {
+            pool.install(|| {
+                rayon::join(actors, || {
+                    batches
+                        .par_iter_mut()
+                        .zip(input.combats)
+                        .for_each(|(batch, combat)| {
+                            batch.worker = rayon::current_thread_index().unwrap_or(0);
+                            batch.prepare(&input, combat);
+                        });
+                })
+            });
+        } else {
+            actors();
+            for (batch, combat) in batches.iter_mut().zip(input.combats) {
+                batch.worker = 0;
+                batch.prepare(&input, combat);
+            }
+        }
+    }
+
+    pub fn worker_mask(&self) -> u64 {
+        self.batches
+            .iter()
+            .filter(|b| !b.draws.is_empty())
+            .fold(0, |mask, b| mask | (1 << b.worker))
+    }
+
+    pub fn collect_draws(&mut self, frame_draws: &mut Vec<FrameDrawCall>) {
+        frame_draws.clear();
+        self.active_grafts.clear();
+        for batch in &self.batches {
+            frame_draws.extend_from_slice(&batch.draws);
+            self.active_grafts.extend(batch.graft);
+        }
+    }
+}
+
+impl EquipmentBatch {
+    fn prepare(&mut self, input: &EquipmentInput<'_>, combat: &FrameCombatSnapshot) {
+        let EquipmentInput {
+            frames,
+            strides,
+            variants,
+            skip_frame_id,
+            overloaded_frame_id,
+            time_sec,
+            eye,
+            ..
+        } = *input;
+        self.graft = None;
+        self.pack = None;
+        let frame_draws = &mut self.draws;
+        let outlined_verts = &mut self.vertices;
+        let outlined_indices = &mut self.indices;
+        frame_draws.clear();
+        outlined_verts.clear();
+        outlined_indices.clear();
         let frame_snap = frames.iter().find(|f| f.id == combat.frame_id);
         let powered =
             frame_snap.is_some_and(|f| matches!(f.power, ChassisPowerState::Powered { .. }));
@@ -293,11 +368,11 @@ pub fn build_frame_visuals(
                 ArmSide::Left => combat.left_arm_pose.shoulder,
                 ArmSide::Right => combat.right_arm_pose.shoulder,
             };
-            active_graft_targets.push((graft.debris_id, target_pos, tilt_rot, graft.progress()));
+            self.graft = Some((graft.debris_id, target_pos, tilt_rot, graft.progress()));
         }
 
         if skip_frame_id == Some(combat.frame_id) {
-            continue;
+            return;
         }
 
         let mut cosmetic = *combat;
@@ -342,7 +417,7 @@ pub fn build_frame_visuals(
             indices: outlined_indices,
             rotation: tilt_rot,
         };
-        fittings.pack(neck, powered, combat.kind, time_sec);
+        self.pack = Some(fittings.pack_pose(neck, powered, combat.kind, time_sec));
         if crate::chassis::available(combat.kind) {
             if combat.kind.role() == FrameRole::Recon {
                 let lift = if combat.kind == FrameModelKind::Spectre {
@@ -505,7 +580,20 @@ pub fn build_frame_visuals(
             );
         }
     }
+}
 
+#[allow(clippy::too_many_arguments)]
+pub fn append_debris(
+    equipment: &Equipment,
+    frame_draws: &mut Vec<FrameDrawCall>,
+    outlined_verts: &mut Vec<SceneVertex>,
+    outlined_indices: &mut Vec<u32>,
+    debris: &[SeveredLimbDebrisSnapshot],
+    dropped_weapons: &[DroppedFrameWeaponSnapshot],
+    variants: &FrameVariantCatalog,
+    time_sec: f32,
+) {
+    let active_graft_targets = &equipment.active_grafts;
     // 5. Tumbling severed limbs (including forearm/hand + mounted gear) & magnetic Field Graft pull-in arcs.
     for d in debris {
         let mut draw_pos = d.position;
@@ -654,6 +742,29 @@ pub fn build_frame_visuals(
         );
     }
 }
+// The metal bells stay on the backpack. Bend the plume into the slipstream,
+// limiting deflection so a reverse cannot fire it back through the Chassis.
+fn plume_axis(nozzle: Vec3, velocity: Vec3) -> Vec3 {
+    (nozzle - (velocity * 0.021).clamp_length_max(0.43)).normalize()
+}
+
+#[test]
+fn burst_plumes_trail_the_maneuver_but_clear_the_nozzle() {
+    let nozzle = armor::AXIS;
+    for velocity in [
+        Vec3::X,
+        Vec3::NEG_X,
+        Vec3::Y,
+        Vec3::NEG_Y,
+        Vec3::Z,
+        Vec3::NEG_Z,
+    ] {
+        let plume = plume_axis(nozzle, velocity * 38.);
+        assert!(plume.is_normalized() && plume.dot(nozzle) > 0.9);
+        assert!(plume.dot(velocity) < nozzle.dot(velocity));
+    }
+}
+
 pub fn append_exhaust(
     out: &mut crate::combat_visuals::DynamicMeshes,
     frames: &[FrameSnapshot],
@@ -676,7 +787,7 @@ pub fn append_exhaust(
         }
         let rot = c.tilt_rotation();
         let neck = c.position + rot * FrameRigDimensions::for_kind(c.kind).neck;
-        let power = if frame.dash_remaining > 0. || !frame.grounded {
+        let power = if frame.boosting() || !frame.grounded {
             1.5
         } else {
             (frame.velocity.length() * 0.08).min(0.75)
@@ -687,18 +798,18 @@ pub fn append_exhaust(
         } else {
             Vec3::new(1., 0.43, 0.14)
         };
+        let nozzle = rot * armor::AXIS;
+        let axis = if frame.boosting() {
+            plume_axis(nozzle, frame.velocity)
+        } else {
+            nozzle
+        };
         let spill = neck + rot * Vec3::new(0., -1.24, 1.25);
-        out.lights[1].include(
-            camera.eye,
-            spill,
-            2.03,
-            jet * (0.68 + power),
-        );
+        out.lights[1].include(camera.eye, spill, 2.03, jet * (0.68 + power));
         for sign in [-1., 1.] {
             let emitter =
                 neck + rot * (armor::BELL * Vec3::new(sign, 1., 1.) + armor::AXIS * 0.028);
             let flicker = 0.92 + 0.08 * (time * 48. + sign * 2.).cos();
-            let axis = rot * armor::AXIS;
             let view = (camera.eye - emitter).normalize_or(Vec3::Z);
             let side = view.cross(axis).normalize_or(Vec3::X);
             let len = (0.49 + power * 0.98) * flicker;
@@ -727,7 +838,8 @@ pub fn append_exhaust(
                     emitter + axis * (len * 0.5),
                     side * 0.31,
                     axis * (len * 0.5),
-                    jet.extend((projected * 3.8).min(1.) * (0.57 + power * 0.20)).to_array(),
+                    jet.extend((projected * 3.8).min(1.) * (0.57 + power * 0.20))
+                        .to_array(),
                     43,
                 );
             }

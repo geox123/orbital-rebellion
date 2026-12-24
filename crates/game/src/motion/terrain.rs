@@ -132,13 +132,25 @@ impl Motion {
         }
         // Probe the fixed world directly. Avoid eight full weapon traces
         // against the limbs and Infantry of the whole Sector per Frame.
-        let airborne = track.in_flight;
-        let floor = |p: Vec3| {
-            if airborne {
-                return None;
+        if track.in_flight {
+            // A jump releases both contacts. A missing span, in contrast,
+            // must unload just the unsupported side of a grounded Frame.
+            track.footing = Footing::default();
+            if track.vertical_speed < 0.
+                && let Some(y) = sim.ground_below(c.position + Vec3::Y * 0.1, 1.4)
+            {
+                // Open the legs for touchdown but leave the torso in flight
+                // until the simulation reports an actual landing.
+                let height = (c.position.y - y).max(0.);
+                let reach = lod * ease(-track.vertical_speed / 3.) * ease(1. - height / 1.3);
+                for (foot, toe) in stride.feet.iter_mut().zip(&mut stride.toe) {
+                    foot.y *= 1. - reach;
+                    *toe *= 1. - reach;
+                }
             }
-            sim.ground_below(p + Vec3::Y * 0.85, 1.7)
-        };
+            return;
+        }
+        let floor = |p: Vec3| sim.ground_below(p + Vec3::Y * 0.85, 1.7);
         track.footing.fit(
             stride,
             c,
@@ -417,6 +429,58 @@ mod tests {
         for rate in [30, 144] {
             assert!((height(rate) - y).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn vertical_hop_reaches_for_the_street_then_loads_both_boots() {
+        use orbital_rebellion_engine::{FIXED_DT, PilotInput};
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
+        let mut scene =
+            SectorScene::load_glb(assets.join("scenes/colonial_courtyard.glb")).unwrap();
+        let shot = crate::showcase::Shot::Pivot;
+        shot.dress_set(&mut scene);
+        let mut sim = HeadlessSimulation::new(
+            &scene,
+            PilotTuning::load_ron(assets.join("tuning/pilot.ron")).unwrap(),
+        );
+        shot.prepare_scene(&mut sim, &scene);
+        let mut motion = Motion::default();
+        let mut descending = false;
+        let mut landed = false;
+        for tick in 0..120 {
+            sim.step(
+                PilotInput {
+                    jump: tick == 2,
+                    ..Default::default()
+                },
+                FIXED_DT,
+            );
+            let frame = sim.active_frame().unwrap();
+            let mut combat = sim
+                .frame_combat_snapshots()
+                .into_iter()
+                .find(|c| c.frame_id == frame.id)
+                .unwrap();
+            let mut stride = motion.step(&[frame], FIXED_DT)[&frame.id];
+            let tuck = stride.feet[1].y;
+            motion.ground(&mut stride, &combat, &sim, combat.position, FIXED_DT);
+            if !frame.grounded && frame.velocity.y < -4. && frame.position.y < 0.45 {
+                assert!(stride.feet[1].y < tuck * 0.4);
+                assert_eq!(stride.footing, 0.);
+                descending = true;
+            } else if descending && frame.grounded {
+                stride.brace(&mut combat);
+                let model =
+                    Mat4::from_rotation_translation(combat.tilt_rotation(), combat.position);
+                assert!(stride.impact > 0.);
+                for [_, y, _, _] in stride.sole_capsules(frame.kind, model) {
+                    assert!((y - frame.position.y).abs() < 0.025, "sole height {y}");
+                }
+                landed = true;
+                break;
+            }
+        }
+        assert!(landed);
     }
 
     #[test]
