@@ -1,13 +1,15 @@
 # Orbital Rebellion — Custom Rust Engine Design & Technical Blueprint (Approach A)
 
-*Revision 2 — December 22, 2026. Switched from Godot 4.8 to **Approach A: bespoke, zero-framework pure-Rust custom engine** (`rustc 1.96.0`) per project direction. Every crate version, dependency constraint, and API signature below was verified against primary Rust sources (`crates.io`, `docs.rs`, `doc.rust-lang.org`, `blender.org`).*
+*Revision 6 — Local visual preview `v0.1.5`. [Mockup 07](mockups/07_third_person_7m_mech_gameplay.jpg) sets the rendering direction. Section 4B documents the current implementation. The roadmap and performance targets remain design goals.*
+
+*Revision 2 — December 22, 2026. The project moved from Godot 4.8 to a custom Rust engine (`rustc 1.96.0`).*
 
 ---
 
 ## 1. Intent, Goals, Non-Goals & Anti-Goals
 
 ### Intent & Why
-Bring all **14 *Orbital Rebellion* mockups** to life—agile *Titanfall*-style FPS gunplay, **7m original Bandai-safe tactical mechs** (*Minuteman Mk.III* vs. *Royal Dragoon*), **Knox's portable brass "Lantern" AI Core**, *Battlefield*-style combined-arms switching, an **Appalachian hollow vs. gilded Orbital Crown** world, and the headless one-armed **"Last Shooting" sacrifice finale**—on top of a **lean, zero-bloat custom Rust engine** that you and your friend own 100%.
+Bring the [*Orbital Rebellion* concept archive](../README.md#concept-archive) to life—agile *Titanfall*-style FPS gunplay, **7m original Bandai-safe tactical mechs** (*Minuteman Mk.III* vs. *Royal Dragoon*), **Knox's portable brass "Lantern" AI Core**, *Battlefield*-style combined-arms switching, an **Appalachian hollow vs. gilded Orbital Crown** world, and the headless one-armed **"Last Shooting" sacrifice finale**—on top of a **lean, zero-bloat custom Rust engine** that you and your friend own 100%.
 
 ### Goals
 - **Rock-solid performance:** Target **60–120 FPS at 1080p** on the audited development PC (`AMD Radeon 780M` integrated GPU, `15.3 GB` shared RAM).
@@ -19,7 +21,7 @@ Bring all **14 *Orbital Rebellion* mockups** to life—agile *Titanfall*-style F
 ### Non-Goals
 - Building a standalone general-purpose GUI game/level editor (Blender 5.2 + in-game `egui` `F1` debug inspector cover our needs).
 - 64-human-player dedicated-server MMO matchmaking or anti-cheat in v1.
-- Photorealistic raytraced global illumination, Nanite-style micropolygon streaming, or organic facial lip-sync animation (we embrace the **stylized cel-shaded / "illustrated gritty" aesthetic** from Mockup 06 Left + Mockup 11).
+- Photorealistic raytraced global illumination, Nanite-style micropolygon streaming, or organic facial lip-sync animation.
 
 ### Anti-Goals (Would Count As Failure Even If It Compiles)
 - Pulling in a 300-crate engine framework monolith that bloats `target/` past 10+ GB and recreates third-party engine lock-in.
@@ -32,7 +34,7 @@ Bring all **14 *Orbital Rebellion* mockups** to life—agile *Titanfall*-style F
 
 | Approach | Summary | Tradeoffs | Decision |
 | :--- | :--- | :--- | :--- |
-| **Approach A — Zero-Framework Custom Rust Micro-Engine** | ~15 focused direct crates (`winit`, `wgpu`, `hecs`, `rapier3d`, `rerecast`+`polyanya`, `gltf`, `kira`, `egui`, `renet`+`steamworks`), own `main()` loop, own WGSL toon renderer. | **Highest performance & ownership**, tiny binary & `target/`, zero framework churn. Costs upfront renderer/IK/netcode plumbing (~2–4 months of core engine work). | **CHOSEN** |
+| **Approach A — Zero-Framework Custom Rust Micro-Engine** | ~15 focused direct crates (`winit`, `wgpu`, `hecs`, `rapier3d`, `rerecast`+`polyanya`, `gltf`, `kira`, `egui`, `renet`+`steamworks`), own `main()` loop, custom WGSL forward renderer. | **Highest performance & ownership**, tiny binary & `target/`, zero framework churn. Costs upfront renderer/IK/netcode plumbing (~2–4 months of core engine work). | **CHOSEN** |
 | **Approach B — Stripped-Down Code-Only `Bevy 0.20`** | Pure Rust ECS framework with `default-features = false`, `avian3d`, `bevy_rerecast`, `lightyear`, `bevy_skein`. | Faster Day-1 co-op/glTF/shadows, but pulls ~300 transitive crates, heavy `target/` cache (8–12 GB), and frequent `0.2x` breaking churn. | Rejected (bloat/churn) |
 | **Godot 4.8 / Unity `6000.5.0f1` GUI Engines** | Turnkey editors, physics, animation trees, and netcode. | Fastest path to a greybox, but introduces third-party engine runtime bloat and non-Rust scripting/build layers. | Rejected (user wants pure Rust, zero bloat) |
 
@@ -63,7 +65,8 @@ Every version below is pinned specifically to prevent duplicate `wgpu`, `winit`,
 | `gltf` | **`1.4.1`** | `.glb` meshes, nodes, transforms, `extras` JSON | Drives Blender 5.2 rigid mech hierarchies & level tag spawning. |
 | `kira` | **`0.12.6`** | Spatial audio, adaptive stems, radio DSP | Supports layered combat tracks & filter effects for Knox's brass-lantern voice. |
 | `bytemuck` | **`1.25.2`** | Zero-copy vertex/uniform buffer casting | `Pod` / `Zeroable` structs sent straight to `wgpu` buffers. |
-| `image` | **`0.25.10`** | Texture decoding (`.png`/`.jpg`/heightmaps) | Loads albedo/ramp/heightmap textures into `wgpu::Texture`. |
+| `image` | **`0.25.10`** | Texture decoding | JPEG surface maps and a Radiance HDR sky. |
+| `png` | **`0.18.1`** | Smoke-test captures | Writes the final frame, including the HUD, when `ORBITAL_CAPTURE` is set. |
 | `pollster` | **`1.0.3`** | Tiny blocking executor for `wgpu` init | Minimal alternative to pulling in `tokio` just for adapter/device creation. |
 | `ron` + `serde` | **`0.12.3`** / **`1.0.230`** | Human-readable tuning & hangar loadout files | Weapons, limb HP, factions, and Knox dialogue lines live in Git-friendly `.ron` files. |
 | `steamworks` + `renet` + `renet_netcode` + `renet_steam` | **`0.13.1`** / **`2.0.1`** / **`2.0.1`** / **`4.0.0`** | Zero-port-forwarding P2P co-op (Milestone 5) | `renet_steam 4.0.0` matches `steamworks 0.13.1`. Standalone (no Bevy!). Confirm single `renet` version via `cargo tree` when adding `renet_steam`. *(Optional direct UDP fallback: `quinn 0.11.12`.)* |
@@ -84,7 +87,7 @@ debug = 0                  # Drop symbol tables on unchanged dependency crates t
 
 ---
 
-## 4. Custom Engine Architecture & How All 14 Mockups Work
+## 4. Custom Engine Architecture & Art Direction
 
 ```mermaid
 flowchart TD
@@ -97,8 +100,8 @@ flowchart TD
     NavM["NavMap B: 7.0m Mech (rerecast 0.5 + polyanya)"]
     AI["Knox AI Brain (Rust Enum HSM + Portable Lantern Core)"]
     Rig["Rigid glTF Hierarchy + Analytic Two-Bone IK (glam)"]
-    Ren["wgpu 30 WGSL Renderer (Shadow / Toon / Outline / Sky / FX)"]
-    UI["Diegetic Post Shader + egui 0.38 HUD & Hangar"]
+    Ren["wgpu 30 WGSL Renderer (Shadows / Reflections / Sky / Surfaces / FX)"]
+    UI["HDR Resolve + egui 0.38 HUD & Hangar"]
     Audio["kira 0.12 (Adaptive Stems + Knox Radio Filter)"]
 
     Main --> Net
@@ -123,22 +126,42 @@ flowchart TD
 
 ---
 
-### B. Purpose-Built `wgpu 30` WGSL Render Pipeline *(Mockups 01, 04, 06, 11, 14)*
+Solo practice uses the [deployment screen](../crates/game/src/deployment.rs) and [Sector setup](../crates/game/src/practice.rs). Breach Yard takes the workshop from Colonial Courtyard and a row of five brick bays from Concord Valley. It preserves their authored coordinates and collision names. A reset reconstructs gameplay from the cached spawn and collider data. The renderer rewinds debris and reuses the meshes and fracture cuts already on the GPU or in memory. The [melee simulation](../crates/engine/src/sim/melee.rs) owns hit timing and follow-up input. [Impact feedback](../crates/game/src/impact.rs) consumes the resulting contacts. No multiplayer packet fields were added.
 
-Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*Mockup 06 Left* paired with *Mockup 11*'s bold silhouettes), our entire renderer stays ~2,000 lines of clean Rust + WGSL with **6 focused passes**:
+### B. The `wgpu` render pipeline in `v0.1.15`
 
-1. **Cascaded Directional Shadow Pass (2 cascades):** Near cascade (`0–35m`, sharp cockpit/courtyard shadows around Knox and brick balconies) + far cascade (`35–160m`, rolling Appalachian ridges).
-2. **Stylized Toon-Lit Opaque Pass:** Single uber-shader using quantized 3-band diffuse shading (`step` / smooth-stepped `N·L` ramp), crisp metallic rim specular, tri-mask faction color tinting (`Minuteman` indigo/buckskin vs. `Royal Dragoon` porcelain/crimson/gold), and distance-tinted autumn atmospheric fog.
-3. **Inverted-Hull Outline Pass:** Second draw of opaque hero/prop meshes with **front-face culling** and small view-distance-clamped vertex extrusion along smoothed normals in dark ink charcoal (`#12151e`), locking in the *Mockup 06 Left* graphic-novel mecha readability.
-4. **Procedural Orbital Crown Sky Pass:** Fullscreen triangle WGSL shader rendering the twilight/overcast gradient, the giant **gilded Orbital Crown ring arching overhead** (*Mockups 01 & 04*), twinkling estate lights, and animated white-gold re-entry drop trails at near-zero VRAM/GPU cost.
-5. **Additive FX, Thruster Trails & Vertical Beam Pass:** Instanced camera-facing billboard quads for sparks, smoke plumes, muzzle flashes, and *Mockup 14*'s colossal golden-blue Rail-Musket sky beam (`Trail3D`-style ribbon geometry updated from ring buffers).
-6. **Diegetic Damage Post Pass + `egui` HUD Pass:** Fullscreen WGSL pass driving cockpit spiderweb cracks, static glitch scanlines, and amber impact vignette directly from `hull_damage_ratio: f32` (*Mockup 02*), followed by crisp `egui 0.38` overlays for the tactical compass, `KNOX` comms card, Barn Hangar loadout, and live overhead map (*Mockups 05, 09, 12*).
+**[Mockup 07](mockups/07_third_person_7m_mech_gameplay.jpg) sets the target for gritty semi-realism.** At shoulder height, a seven-meter Tactical Frame should fill the foreground while Infantry, doorways and the clock tower establish scale down the street. Wet cobbles catch broken reflections, cold mist softens distant roofs and warm light picks out worn armor. Preserve the faction silhouettes from [18](mockups/18_continental_militia_4_variants.jpg), [19](mockups/19_orbital_crown_futuristic_4_variants.jpg) and [20](mockups/20_direct_lineage_minuteman_vs_vanguard.jpg). The cel shading and ink outlines explored in Mockup 06 are retired.
+
+The [game renderer](../crates/game/src/renderer.rs) draws into a linear `Rgba16Float` scene target. The headless engine supplies poses, camera and gameplay state.
+
+1. **Directional shadows.** Outdoor Sectors support zero, one or two camera-centered cascades. The near map is 1536² with a 32 m projection radius. The far map is 1024² with a 135 m radius. The Barn Hangar uses at most one fixed 14 m projection. [Texel alignment](../crates/game/src/renderer/lighting.rs) keeps the shadows stable as the camera moves. The shadow quality in `lighting.y` selects Off, Near, Far or Ultra. Far uses a four-sample blocker search. Ultra reuses the two maps and filters a 3 × 3 neighborhood with quadratic weights and a depth correction for sloped receivers. Both searches drive nine comparison taps and fade out between 16 and 22 metres. The forward mirror uses distance to the physical camera for cascade selection and shadow softness. Each leaf uses the same wind and cutout coordinates in the main and shadow passes.
+2. **Local light transport.** Either Ultra reflections or global illumination activates a [camera-local 3D field](../crates/game/src/renderer/radiance.rs). After shadow rendering, three orthographic projections inject light from current world geometry into the same grid. Each cell tracks the outgoing light and opacity of six faces independently. A compute pass adds a short-range estimate of a second diffuse bounce. Four reductions composite each face in depth order before averaging across the projected area. Global illumination gathers diffuse bounce, sky occlusion and a low-frequency mist contribution. Ultra reflections sample narrower cones on metal, glass and wet materials. See [Desktop Ultra](PERFORMANCE_ART.md#desktop-ultra) for bounds and trade-offs.
+3. **Wet reflections.** On High an optional [outdoor pass](../crates/game/src/renderer/reflection.rs) mirrors the Sector and Frames across the local water plane or courtyard paving at about half the window width and height, rounded up to multiples of eight and capped at 1280 × 720. Ultra uses the forward material shader, reflected sky, tracers and particles, at window resolution up to 2560 × 1440. Its extra clip-space X flip preserves front faces. Three center-weighted reductions filter radiance and coverage together. A clamped sampler keeps highlights within the mirror. Ultra widens the filter with the projected footprint of the surface and retains more stone relief under thin water. At the Fort, the main pass fades the mirror weight in `sun_dir_reflect.w` to zero before the mirror changes from terrace to ocean height. The river and ocean use moving crests above a fixed resting waterline.
+4. **Sky and surfaces.** [The sky shader](../assets/shaders/sky_crown.wgsl) moves an overcast panorama behind the Crown Ring. [The forward shader](../assets/shaders/surface.wgsl) uses nine spherical harmonic coefficients for diffuse sky light, GGX highlights and distance haze. The CPU tags each wall lantern with its cover and removes its contribution after a breach. The forward pass receives the ends of both animated sole capsules for each of up to eight visible Frames. Inside the Barn Hangar, pendant lamps and a flickering furnace warm the steel beneath cool skylight.
+5. **Motion and atmosphere.** Foliage bends in the wind. [Atmospheric effects](../crates/game/src/atmosphere.rs) include rain streaks, mist, drifting leaves and chimney smoke outdoors, with dust and embers in the Barn Hangar. The renderer blends particles back to front with depth testing enabled and depth writes disabled. The [cockpit overlay](../assets/shaders/cockpit_crack.wgsl) draws after the particles when the Pilot switches to first person.
+6. **Post-processing and HUD.** [Post-processing](../assets/shaders/post.wgsl) combines filmic tone mapping with optional half-resolution horizon-based ambient occlusion, bloom, edge anti-aliasing and color grading. The renderer draws `egui` last to keep HUD text sharp.
+
+**Outdoor materials.** [Texture loading](../crates/game/src/renderer/lighting.rs) packs roughness in the linear alpha channel of each sRGB color tile. For the five photographed building and paving surfaces, the second array stores tangent normal XY, ambient occlusion and displacement. The shader reconstructs normal Z. `lighting.w` gates short parallax searches within 14 m, ray intersections behind six-over-six sashes within 28 m and [EON diffuse](https://jcgt.org/published/0014/01/06/paper.pdf) on porous outdoor surfaces. These calculations leave vertex positions and the depth buffer unchanged. A 4- or 7-step search interpolates the first crossing. Fracture pieces keep their own UVs. Particle IDs 47 and 48 select the rotating lighthouse beam and wind-driven rain.
+
+**Frame finishes.** In the surface pass, IDs 30–37 use the eight Chassis atlases. Before mesh partitioning the loader measures [signed curvature](../crates/game/src/chassis/wear.rs) across shared positions. The color channels on these meshes carry local lens coordinates, an optic selector and the bend mask. IDs 38 and 39 refer to Gen-II and Gen-IV enamel on moving fittings. The ninth layer of the linear normal array is a [generated tile](../crates/game/src/renderer/finish.rs) with slopes in RG, scrape depth in B and paint breakup in A. The relief and gloss use local UVs with explicit gradients. The graphics switch travels in `lighting.z`. Lighting for the Barn Hangar approximates reflected windows and pendant lamps analytically. The clear coat follows the layered material approach in [Filament](https://google.github.io/filament/main/filament.html#materialsystem/clearcoatmodel). The particle shader handles booster plumes separately with material 43.
+
+**Material authoring.** Each of the eight lineup models supplies its own atlas layer. The 28-joint decoder in `rig.rs` also loads both human uniforms. `chassis.rs` partitions Frame meshes into rigid socket parts at startup. The character renderer closes the hands around equipment attached at the wrist. These transforms affect appearance only. The headless engine retains the authoritative combat ray and collision dimensions. Standing surfaces use world-space projection. Moving fragments keep the projected texture coordinates they had at rest, including the inner faces of individual masonry pieces. The first part of each glTF material name selects its treatment. For example, `brick_`, `cobble_` and `timber_` select tiled surfaces, while `leaves_` and `blades_` enable wind motion. Keep the names in sync with `surface_kind` in `renderer/lighting.rs`. The [texture credits](../assets/textures/SOURCES.txt) list the eight diffuse and normal map pairs and the overcast sky.
+
+**Lighting in motion.** The nearest muzzle flash and thruster pair cast short-lived light on nearby surfaces. The weapon follows the posed wrist while its tracer ends at the simulation's hit point. The reflection, shadow and tactical cameras share the same geometry for Infantry, weapons and armor. They skip the first-person hands and weapon.
+
+**Rendering references.** [Microsoft's cascaded shadow guide](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/cascaded-shadow-maps) explains the texel alignment used to keep moving shadows stable. The bloom pass draws on [LearnOpenGL's multiresolution approach](https://learnopengl.com/Guest-Articles/2022/Phys.-Based-Bloom). After reviewing [AMD's contrast adaptive sharpening](https://gpuopen.com/fidelityfx-cas/), we used the edge filter's existing samples to restore a little texture detail in low-contrast midtones. This custom filter adds no SDK dependency.
+
+**Visual checks.** Start with High in Graphics to see both shadow cascades and wet reflections. Use the [camera capture instructions](../README.md#capture-a-camera-check) to compare the same street on foot, in chase view and from the cockpit. Check that the reticle stays readable through rain and smoke, armor keeps its surface detail in shadow and the Frame's feet meet the road during a stride.
 
 ---
 
 ### C. Rigid `.glb` Mech Rig, Analytic Two-Bone IK & Limb Loss *(Mockups 05, 07, 08, 11, 14)*
 
-- **Zero Vertex Skinning Required for Mechs:** Export *Minuteman Mk.III* and *Royal Dragoon* from **Blender 5.2** with rigid armor meshes parented via **`Object > Parent > Bone Relative`** to the skeleton. On `.glb` load via `gltf 1.4.1`, each bone/mesh node becomes a plain `hecs` entity with `LocalTransform` + `Parent` + `WorldTransform`—no GPU skinning palette needed for rigid steel plates, making rendering blazingly fast!
+The local preview draws Frame parts from glTF models. When a Frame strides, the surface and shadow shaders apply the same thigh, shin and foot transforms. The same donor-specific geometry feeds the mirror pass. The two faction lineages share arm mounting conventions while preserving each donor's armor.
+
+**Navigation and structural failure.** The engine resolves breakable solids with Rapier contacts and ray hits, drops dependent members and attached grapple points, scatters Infantry and rebuilds affected routes in solo play. The game crate uses the same workspace Rapier dependency for a separate cosmetic world. Standing surfaces disappear together in shadow, reflection and main passes. The renderer prepares clipped sections with closed backs and edge surfaces, then animates them in the shared debris simulation. Large impacts can replace a section with smaller Rapier bodies inheriting its motion. Parent colliders retire after all contacts for that tick have been read. Loose bricks and boards remain in the pile. Smaller chips, dust and spray scale with the particle setting. See [destruction research](DESTRUCTION.md) and [animation and rendering](PERFORMANCE_ART.md) for scope, tests and limitations.
+
+- **Rigid armor hierarchy.** Parent individual plates to bones in Blender with `Object > Parent > Bone Relative`. Preserve the hierarchy on glTF export for socket-based attachment and detachment.
 - **Closed-Form Two-Bone IK (~30 lines of `glam`):** Use exact law-of-cosines triangle solving for mech arms (aiming the Rail-Musket straight at the 3rd-person reticle convergence point) and legs (planting feet on uneven Appalachian slopes & stone ramparts).
 - **Modular Limb-Loss & Barn Hangar (`MechLimbSpec` in `.ron`):**
   - Each socket (`Head`, `LeftArm`, `RightArm`, `LeftPauldron`, `Core`) is a separate child entity holding `LimbHealth { current, max }`, `PartMeshHandle`, and `OriginFaction`.
@@ -158,9 +181,9 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 
 ### E. Dual `[V]` Camera & Throttled Tactical PiP *(Mockups 02, 07, 09, 10)*
 
-- **3rd-Person Chase Cam (`7m` scale readability):** Over-the-shoulder boom clamped by a `rapier3d` raycast against **environment collision groups only** (never snapping on allied infantry!). Aim raycast from camera center gives muzzle convergence so the Rail-Musket always fires where the crosshair sits.
-- **1st-Person Panoramic Cockpit:** Switches directly to an internal cockpit camera offset rendering a lightweight low-poly cockpit frame (lever stenciled `LIBERTY OR EJECT`, analog switches, amber spark emitters) + damage-driven WGSL cracked-glass overlay in the **same render pass**—zero expensive multi-viewport overhead on the Radeon 780M.
-- **Overhead Tactical Map PiP *(Mockup 09)*:** Render a secondary `480×270` offscreen `wgpu::Texture` **only while the map screen is open**, throttled to **10 Hz (`0.1s` timer)** and displayed inside `egui`—live visual feel at <3% frame budget.
+- **Third-person chase.** Collision probes clamp the shoulder offset and boom length so the camera can follow a Frame past walls and through narrow streets.
+- **First-person cockpit.** The camera moves to the Frame's eye point. A screen-space canopy and damage-driven glass cracks render in the main scene pass.
+- **Overhead tactical map.** While the skirmish map is open, the renderer updates a 480×270 offscreen preview at most ten times per second for display in `egui`.
 
 ---
 
@@ -182,7 +205,7 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 
 - Export colonial town blocks, foundry courtyards, barns, and *Concord Valley* slices from **Blender 5.2** as `.glb` files using **glTF custom properties (`extras`)** on Blender Empties and meshes:
   - `{"collider": "trimesh"}` / `{"collider": "convex"}` / `{"collider": "cuboid"}` / `{"collider": "none"}`
-  - `{"grapple_anchor": "rooftop" | "balcony" | "chimney" | "frame_hatch"}`
+  - `{"grapple_anchor": "rooftop" | "balcony" | "ledge" | "chimney" | "frame_hatch"}`
   - `{"target_dummy": "armored", "max_health": 100.0}`
   - `{"weapon_pickup": "m76_minuteman_rifle" | "crown_coil_carbine" | "pilot_rail_musket"}`
   - `{"frame_weapon_pickup": "frame_rail_musket" | "crown_heavy_autocannon"}`
@@ -190,8 +213,8 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
   - `{"spawner": "royal_dragoon", "team": "crown"}`
   - `{"capture_zone": "B_FOUNDRY", "radius": 18.0}`
   - `{"knox_socket": "chest_core"}` / `{"limb_socket": "left_arm"}`
-- **`F5` Live Hot-Reload (Huge DX Multiplier):** Pressing `F5` (or optional file-mtime polling in dev builds) re-reads `.wgsl` shaders (with safe fallback on compile error so the game never crashes!), `.ron` weapon/mech specs, and `.glb` scene chunks immediately—giving you near-editor iteration speed with zero custom GUI editor code.
-- **Appalachian Terrain & Autumn Forests:** Single heightmap PNG (`1024×1024` covering a `1 km × 1 km` valley slice) turned into a chunked vertex-grid mesh + matching `rapier3d` `ColliderBuilder::heightfield`, topped with **GPU-instanced** autumn pine and maple tree meshes drawn in ~3–5 draw calls total (no per-tree CPU draw overhead).
+- **Reloading assets.** The [watcher](../crates/game/src/watcher.rs) tracks `surface.wgsl`, `sky_crown.wgsl`, `cockpit_crack.wgsl`, tuning files and the Colonial Courtyard scene. `F5` requests all watched assets, including the Courtyard. Rebuild the game after editing `post.wgsl`, `reflection.wgsl`, `inject.wgsl` or `radiance.wgsl`, which are embedded at compile time. Reloading `surface.wgsl` also rebuilds the injection pipeline with the new shared functions.
+- **Terrain and forests.** The [Blender scripts](../scripts/) build the current [Sector scenes](../assets/scenes/) with authored terrain, architecture and autumn vegetation. Keep decorative geometry separate from collision and navigation tags. A chunked heightfield and GPU-instanced trees remain options for larger valley maps.
 
 ---
 
@@ -210,7 +233,7 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 - **Pinned single-version crate graph** (`wgpu 30.0.2`, `winit 0.30.13`, `glam 0.33`, `rerecast 0.5` + `polyanya 0.18.0`, `rapier3d 0.36.1`) + disk-safe `[profile.dev]` to stay under `~3 GB` in `target/`.
 - **Blender 5.2 + `.glb` `extras` + `F5` live hot-reload** instead of building a custom GUI level editor.
 - **Rigid `Bone Relative` `.glb` hierarchy + closed-form Two-Bone IK** before tackling soft-skinned organic human character animation (boxy/low-poly articulated pilot silhouettes first).
-- **Stylized toon + inverted-hull outlines + procedural WGSL Orbital Crown sky** (*Mockup 06 Left* aesthetic).
+- **Mockup 07 lighting and materials.** Use textured armor, directional shadows, wet surfaces and overcast daylight to establish scale and depth.
 - **2–4P co-op + 24v24 bots** over `renet_steam` (with `renet_netcode` loopback for local dev) before any 64P PvP ambition.
 - **`.ron` text files** for all weapons, limb parts, hangar loadouts, and Knox dialogue lines.
 
@@ -220,14 +243,14 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 - **Bot tiering & ballistics:** Out of 48 combatants, **~4–8 full-fidelity 7m mechs** (per-limb rigid colliders synced to IK pose + limb detachment) + **~40 lightweight infantry** (single capsule collider, throttled AI tick). **Hitscan rays + visible tracer ribbons** for kinetic rifles/rail-muskets; physical projectiles only for slow arcing ordnance.
 - **Destructible mech limbs & gameplay penalties:** `Head` (degrades reticle/comms static), `LeftArm` (drops shield/off-hand), `RightArm` (drops primary weapon, forcing sidearm/eject), `LeftPauldron`/`RightPauldron` (armor buffer), `Core` (critical reactor eject warning).
 - **Offline navmesh baking (`cargo run --bin bake_nav`) & static geometry:** Binary `.nav` files baked offline and loaded instantaneously at runtime (`1.8m` pilot navmesh covers **combat town/interior islands**, not open `1 km²` woods; `7.0m` mech navmesh covers streets/courtyards). Level geometry is **static in v1** (no runtime navmesh carving).
-- **Animation strategy:** Rigid `.glb` transform hierarchies + procedural/code-driven IK & springs first (no GPU vertex skinning shaders until organic human silhouettes demand it).
-- **Lighting budget:** **1 shadowed directional sun (2 cascades) + up to 8 nearest unshadowed local point lights + hemisphere ambient** in a single-pass forward toon shader (no forward+/clustered pass or baked lightmaps).
+- **Animation strategy.** Use rigid Frame parts and procedural motion. The current stride blends leg transforms in the vertex shader.
+- **Lighting budget.** One directional light supports up to two shadow cascades outdoors. Barn Hangar lamps and furnace light use local unshadowed contributions.
 - **Mech locomotion & boarding:** Grounded agile walker with **short horizontal boost-dash & thruster hop** (no sustained flight); **brief ~0.4s context-key camera blend** for boarding/ejecting/core transfer plus upward ballistic eject launch.
-- **`F5` hot-reload semantics:** `.wgsl` shaders and `.ron` data reload **in-place**; reloading a `.glb` level **resets the active scene** cleanly while restoring the player spawn/camera transform (no complex live ECS structural diff/rebind).
+- **Shader reload.** Validate each watched WGSL pipeline before replacing the previous working version. See Section 4G for the files covered by `F5`.
 
 ### Left to the Builder
 - Binary wire codec for `renet` packets (e.g., `postcard` or `bincode` over `serde`).
-- Exact cel-shade lighting band thresholds, outline thickness scaling curve, and autumn color grading LUT.
+- Tune shadow range, wet reflections, particle density and grading against Mockup 07 while measuring frame time on the target GPU.
 - Exact keybind remapping persistence format and audio clip asset sourcing/recording pipeline.
 - Whether to stay on `rerecast 0.5 + polyanya 0.18.0` long-term or upgrade to `rerecast 1.0.0` once `polyanya` bumps its `rerecast` constraint (or write a ~120-line A\*/funnel query directly over `PolygonNavmesh`).
 
@@ -242,38 +265,35 @@ Because we're targeting the crisp **cel-shaded / "illustrated gritty"** look (*M
 
 ```text
 orbital-rebellion/
-├── .gitattributes              # Git LFS for *.glb, *.blend, *.png, *.wav, *.ogg, *.exr
 ├── docs/                       # Concept mockups + TECHNICAL_BLUEPRINT.md
-├── engine/                     # Lean reusable custom Rust engine crate (~12 modules)
-│   ├── src/
-│   │   ├── app.rs              # winit loop, fixed 60 Hz accumulator, F5 hot-reload
-│   │   ├── gfx/                # wgpu 30 device, shadow/toon/outline/sky/FX/post passes
-│   │   ├── ecs.rs              # hecs helpers, Transform hierarchy propagation
-│   │   ├── physics.rs          # rapier3d 0.36 wrapper, KCC & BroadPhaseBvh queries
-│   │   ├── nav.rs              # dual 1.8m / 7.0m rerecast + polyanya maps
-│   │   ├── assets.rs           # gltf 1.4 loader, extras JSON tag parser, image loader
-│   │   ├── audio.rs            # kira 0.12 mixer + Knox radio DSP bus
-│   │   └── ui.rs               # egui 0.38 integration & F1 inspector
-│   └── shaders/                # toon.wgsl, outline.wgsl, sky_crown.wgsl, cockpit_crack.wgsl
-└── game/                       # Orbital Rebellion game binary crate
-    ├── src/
-    │   ├── pilot.rs            # wall-run, slide, grapple, M76 gunplay
-    │   ├── mech.rs             # 7m sockets, limb attrition, 2-bone IK, [V] cameras
-    │   ├── knox.rs             # portable Lantern Core resource, HSM AI & barks
-    │   ├── director.rs         # Battlefield possession swap, capture zones, finale
-    │   ├── net.rs              # renet_netcode loopback + renet_steam P2P co-op
-    │   └── main.rs
-    └── data/                   # .ron tuning tables (weapons, limbs, Knox lines) & .glb/.png
+├── assets/
+│   ├── models/                  # Frame meshes and armor atlases
+│   ├── scenes/                  # Sector GLBs
+│   ├── shaders/                 # surface, sky_crown, reflection, inject, radiance, cockpit_crack, post
+│   ├── textures/                # Surface maps, HDR sky and credits
+│   └── tuning/                  # Gameplay and dialogue tables
+├── scripts/                     # Blender scene builders
+└── crates/
+    ├── engine/src/              # Headless simulation, physics, AI, navigation and scene data
+    └── game/src/
+        ├── main.rs              # winit loop, fixed ticks and rendering
+        ├── renderer.rs          # wgpu pipelines and frame submission
+        ├── renderer/            # Lighting, reflections, post-processing and capture
+        ├── graphics.rs          # Graphics preferences
+        ├── frame_visuals.rs     # Frame poses and equipment
+        ├── combat_visuals.rs    # Infantry, weapons and combat effects
+        ├── atmosphere.rs        # Weather, smoke, dust and embers
+        └── watcher.rs           # Live asset reload
 ```
 
 ### 6-Milestone Vertical Slice Roadmap
 
 | Milestone | Playable Goal | Friend A (Engine / Net / AI) | Friend B (World / Art / Design) |
 | :--- | :--- | :--- | :--- |
-| **1. First Triangle to Greybox Courtyard** | `wgpu` toon + Orbital Crown sky running at 120 FPS; sprint, wall-run & grapple in a Blender-exported colonial courtyard; hop into a 7m box-mech; pull out a glowing cylinder core and drop it into a second box-mech. | `engine/` (`winit` + `wgpu 30` + `hecs` + `rapier3d 0.36` + `F5` reload) + `pilot.rs` + core transfer. | Blender 5.2 courtyard `.glb` (`2m/3.5m/7m` grid + `extras` tags) + `.ron` weapon/mech specs. |
+| **1. First Triangle to Greybox Courtyard** | Render the Colonial Courtyard and Crown Ring in `wgpu`. Sprint, wall-run, grapple, board a seven-meter Frame and transfer the Lantern Core to another Chassis. | `crates/game` for `winit`, `wgpu` and asset reload. `crates/engine` for movement and core transfer. | Blender 5.2 courtyard `.glb` (`2m/3.5m/7m` grid + `extras` tags) + `.ron` weapon/mech specs. |
 | **2. Knox Comes Alive** | Knox autonomously fights a target enemy in the courtyard while you flank on the 2nd-story balcony (*Mockup 12*) with `[Q]` orders & radio barks. | Dual `rerecast 0.5`/`polyanya` navmaps (`1.8m` & `7.0m`) + `knox.rs` Rust HSM + `kira` radio filter. | Combat bark `.ron` table + 15 recorded placeholder voice clips. |
 | **3. Original 7m Heroes** | Real Bandai-safe *Minuteman Mk.III* and *Royal Dragoon* frames with rigid limbs, analytic Two-Bone IK, detachable debris, and `[V]` 1P/3P camera (*Mockups 11, 13*). | `gltf` rigid hierarchy + 2-bone `glam` IK + `rapier3d` detached limb debris + `SpringArm` 3P cam. | Mockup 11 → Tripo/Meshy `.glb` → Blender 5.2 `Bone Relative` cleanup & palette masks. |
-| **4. Attrition & Barn Hangar** | Cracked-glass WGSL cockpit sparks as hull drops (*Mockup 02*); salvage enemy arms inside the `egui` Barn Hangar (*Mockup 05*). | `cockpit_crack.wgsl` post pass, eject launch, `egui` Hangar loadout serializer. | Barn Hangar `.glb` interior + walnut `M76` & Rail-Musket models. |
+| **4. Attrition & Barn Hangar** | Cracked-glass WGSL cockpit sparks as hull drops (*Mockup 02*); salvage enemy arms inside the `egui` Barn Hangar (*Mockup 05*). | `cockpit_crack.wgsl` overlay, eject launch, `egui` Hangar loadout serializer. | Barn Hangar `.glb` interior + walnut `M76` & Rail-Musket models. |
 | **5. Co-Op & Concord Valley** | 2-player online co-op fighting alongside 24v24 AI bots across autumn Appalachian hills with a throttled `480×270` PiP tactical map (*Mockup 09*). | `renet_netcode` -> `renet_steam` P2P co-op, `PlayerControlSwap` RPCs, offscreen PiP pass. | `1024×1024` heightmap + brick mill/bridge/crashed carrier `.glb`s + autumn tree meshes. |
 | **6. "Last Shooting" Vertical Slice** | Scripted campaign-finale demo matching Mockup 14: headless, left-armless vertical golden-blue Rail-Musket pillar into the Orbital flagship! | Socket detach finale sequence, skyward IK lock, instanced ribbon beam & audio swell. | Star-fort rampart `.glb`, flagship dreadnought mesh, finale music stems. |
 

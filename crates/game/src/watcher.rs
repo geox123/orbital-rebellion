@@ -7,7 +7,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(500);
 #[derive(Default)]
 pub struct ChangedAssets {
     pub sky_shader: bool,
-    pub toon_shader: bool,
+    pub surface_shader: bool,
     pub cockpit_shader: bool,
     pub pilot_tuning: bool,
     pub frame_tuning: bool,
@@ -20,7 +20,7 @@ pub struct ChangedAssets {
 impl ChangedAssets {
     pub fn any(&self) -> bool {
         self.sky_shader
-            || self.toon_shader
+            || self.surface_shader
             || self.cockpit_shader
             || self.pilot_tuning
             || self.frame_tuning
@@ -33,7 +33,7 @@ impl ChangedAssets {
 
 pub struct WatchedPaths {
     pub sky_shader: PathBuf,
-    pub toon_shader: PathBuf,
+    pub surface_shader: PathBuf,
     pub cockpit_shader: PathBuf,
     pub pilot_tuning: PathBuf,
     pub frame_tuning: PathBuf,
@@ -46,7 +46,7 @@ pub struct WatchedPaths {
 pub struct AssetWatcher {
     paths: WatchedPaths,
     sky_mtime: Option<SystemTime>,
-    toon_mtime: Option<SystemTime>,
+    surface_mtime: Option<SystemTime>,
     cockpit_mtime: Option<SystemTime>,
     tuning_mtime: Option<SystemTime>,
     frame_tuning_mtime: Option<SystemTime>,
@@ -61,7 +61,7 @@ impl AssetWatcher {
     pub fn new(paths: WatchedPaths) -> Self {
         Self {
             sky_mtime: file_mtime(&paths.sky_shader),
-            toon_mtime: file_mtime(&paths.toon_shader),
+            surface_mtime: file_mtime(&paths.surface_shader),
             cockpit_mtime: file_mtime(&paths.cockpit_shader),
             tuning_mtime: file_mtime(&paths.pilot_tuning),
             frame_tuning_mtime: file_mtime(&paths.frame_tuning),
@@ -82,7 +82,7 @@ impl AssetWatcher {
         self.last_poll = Instant::now();
 
         changed.sky_shader = is_modified(&self.paths.sky_shader, self.sky_mtime);
-        changed.toon_shader = is_modified(&self.paths.toon_shader, self.toon_mtime);
+        changed.surface_shader = is_modified(&self.paths.surface_shader, self.surface_mtime);
         changed.cockpit_shader = is_modified(&self.paths.cockpit_shader, self.cockpit_mtime);
         changed.pilot_tuning = is_modified(&self.paths.pilot_tuning, self.tuning_mtime);
         changed.frame_tuning = is_modified(&self.paths.frame_tuning, self.frame_tuning_mtime);
@@ -98,8 +98,8 @@ impl AssetWatcher {
         if done.sky_shader {
             self.sky_mtime = file_mtime(&self.paths.sky_shader);
         }
-        if done.toon_shader {
-            self.toon_mtime = file_mtime(&self.paths.toon_shader);
+        if done.surface_shader {
+            self.surface_mtime = file_mtime(&self.paths.surface_shader);
         }
         if done.cockpit_shader {
             self.cockpit_mtime = file_mtime(&self.paths.cockpit_shader);

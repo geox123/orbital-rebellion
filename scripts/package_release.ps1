@@ -15,7 +15,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 function Get-RepoVersion {
     param([string]$CargoTomlPath)
     if (-not (Test-Path -LiteralPath $CargoTomlPath)) {
-        return "0.1.0"
+        throw "Missing workspace manifest: $CargoTomlPath"
     }
     $inWorkspacePackage = $false
     foreach ($line in Get-Content -LiteralPath $CargoTomlPath) {
@@ -28,7 +28,7 @@ function Get-RepoVersion {
             return $Matches[1]
         }
     }
-    return "0.1.0"
+    throw "Missing workspace version: $CargoTomlPath"
 }
 
 function Get-DirectorySizeBytes {
@@ -168,7 +168,7 @@ foreach ($sceneName in $RequiredScenes) {
     }
 }
 
-$AllowedExtensions = @(".glb", ".nav", ".ron", ".wgsl")
+$AllowedExtensions = @(".glb", ".nav", ".ron", ".wgsl", ".jpg", ".hdr", ".txt")
 $StagingRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("orbital-rebellion-stage-" + [Guid]::NewGuid().ToString("N"))
 
 try {
@@ -178,6 +178,8 @@ try {
     # Copy executable and Steam runtime DLL
     Copy-Item -LiteralPath $ExePath -Destination (Join-Path $StagingRoot "orbital-rebellion-game.exe") -Force
     Copy-Item -LiteralPath $SteamDllPath -Destination (Join-Path $StagingRoot "steam_api64.dll") -Force
+
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Compare-Graphics.cmd") -Destination $StagingRoot
 
     # Write steam_appid.txt (exact content: 480, UTF-8 without BOM)
     $Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -200,7 +202,7 @@ try {
             $CopiedAssetCount++
         }
     }
-    Write-Host "[stage] Copied $CopiedAssetCount runtime asset files (.glb, .nav, .ron, .wgsl)."
+    Write-Host "[stage] Copied $CopiedAssetCount runtime asset and attribution files."
 
     # Guard against stray editor/source files inside staged assets
     $StrayFiles = @(
@@ -223,17 +225,50 @@ HOW TO PLAY (WINDOWS QUICKSTART)
 ---------------------
 - Unzip the entire archive into its own folder. Keep orbital-rebellion-game.exe,
   steam_api64.dll, steam_appid.txt, and the assets\ folder together.
+- To compare High and Ultra, run Compare-Graphics.cmd from the extracted
+  folder. Close the game first. Leave both runs visible and let them finish.
+  Open the new Graphics-report file beside the executable. Higher average
+  FPS and lower p95 frame times indicate better performance on this PC.
+  The test uses the same 1600 x 900 street shot twice and keeps your settings.
 - Double-click orbital-rebellion-game.exe.
 - You will arrive on the live 3D Barn Hangar Title Screen with these choices:
+    * FRAME DEPLOYMENT — Inspect all eight Frames in the Barn Hangar.
+      Drag to rotate, scroll to zoom, double-click to reset. Left/Right select
+      a Frame, Up/Down change Sector, Space switches starting position.
+      Choose IN FRAME or ON FOOT, then press Enter to deploy.
     * SOLO STORY MODE (or CONTINUE CAMPAIGN / NEW CAMPAIGN) — Lead Pilot +
       Knox campaign in the Prototype Frame.
     * MULTIPLAYER SKIRMISH — Host or join a 2-4 Pilot Sector skirmish.
     * BARN HANGAR FOUNDRY — Repair damaged Chassis and refit salvaged limbs.
     * PRACTICE SECTORS — Direct solo drop into Colonial Courtyard,
       Concord Valley, or Coastal Star-Fort.
+    * GRAPHICS — High is the default, with soft shadows and filtered reflections.
+      For a dedicated desktop GPU, choose Ultra for dynamic bounce lighting,
+      glossy armor and detailed wet reflections. Ultra shadows soften edges
+      and shade distant mist. Select Far to keep both shadow maps at lower cost.
+      On slower hardware, try
+      High reflections with Global illumination on before switching to High.
+      Ambient occlusion adds contact shading beneath moving boots.
+      Armor detail adds worn edges and reflected lights. Low switches it off.
+      Surface depth adds close relief, window interiors and rough surface
+      lighting on High and Ultra. Medium and Low switch it off.
+      Set particle density to Off to hide rain streaks and booster plumes.
+      Try Medium or Low for faster play. Individual switches are also available
+      in the Esc menu. Preferences are stored in saves\graphics.ron.
     * QUIT
 - Progress saves automatically to the saves\ folder next to the executable.
 
+
+TRY THE IRONWALL SAPPER IN SOLO PRACTICE
+- Choose FRAME DEPLOYMENT, then press Enter to start aboard the Ironwall
+  Sapper in Breach Yard. Hold F until the bar turns gold. Release to strike.
+  Walk into the opening, then press Shift + F to smash the far wall.
+- Press T to restore the yard. Face north for the brick wall or west to
+  practise combinations against a stationary Chassis. F3 returns to deployment.
+- For a covered bridge, deploy in Concord Valley. Ram a bridge span or
+  use the Foundry Breach Cannon on one of the mill bays. Only selected
+  structures can break. Reload a Sector to restore them.
+- Network matches keep structures intact.
 
 2. PLAYING WITH FRIENDS (STEAM FRIENDS OR ROOM CODE)
 ----------------------------------------------------
@@ -288,7 +323,19 @@ Movement & Combat
   V                   Toggle 1st-Person / 3rd-Person Camera
 
 Pilot & Tactical Frame Systems
-  F                   Grapple Anchor
+  F                   Grapple Anchor (Pilot)
+                      At Coastal Star Fort, aim at a marked watchtower anchor.
+                      The cable attaches to your wrist.
+  F or Middle Mouse   Strike (solo Frame). Hold to charge and release to hit.
+                      Tap during recovery to chain a return swing and finisher.
+                      Minuteman draws its right-hand salvage pick. Vanguard
+                      draws its left-hand boarding axe. Both stow automatically.
+                      The rifle is ready again once the tool is back on the belt.
+  Shift + F           Boost lunge with dash ready
+  Right Click + F     Shield bash with a working shield
+  Space then F        Aerial plunge
+  T                   Restore Breach Yard
+  F3                  Return to Frame Deployment from solo practice
   E                   Board / Pick Up or Swap Weapon / Insert Lantern Core
   X                   Eject from Tactical Frame
   G                   Extract Lantern Core (Knox)
@@ -354,6 +401,13 @@ Menus & Overlays
         "steam_api64.dll",
         "steam_appid.txt",
         "HOW_TO_PLAY.txt",
+        "Compare-Graphics.cmd",
+        "assets/shaders/surface.wgsl",
+        "assets/shaders/sky_crown.wgsl",
+        "assets/shaders/cockpit_crack.wgsl",
+        "assets/textures/overcast_soil_puresky_2k.hdr",
+        "assets/textures/SOURCES.txt",
+        "assets/fonts/DejaVu-License.txt",
         "assets/scenes/colonial_courtyard.glb",
         "assets/scenes/concord_valley.glb",
         "assets/scenes/barn_hangar.glb",

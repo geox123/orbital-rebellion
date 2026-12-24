@@ -1,0 +1,10 @@
+Orbital Rebellion | Continental Militia field uniform
+
+Generated with Meshy for this project from a field-coat character reference based on the right-hand Pilot in mockup 20.
+Model task   01a2a3b7-d17a-7376-ac17-10b512743558
+Rig task     01a2a3b9-c811-76f4-8499-129b82460aab
+
+The GLB contains the rest mesh, its 28-joint skin and the base color atlas.
+The game animates the skin at runtime in crates/game/src/combat_visuals/infantry/field.rs.
+The imported GLB faces +Z. The game rotates the bind pose to face -Z.
+Keep joint order intact when re-exporting, or update the rig map and tests.

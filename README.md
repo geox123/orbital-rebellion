@@ -1,4 +1,4 @@
-# Orbital Rebellion — Game Concept Pitch & Visual Mockups
+# Orbital Rebellion
 
 **[View Live Interactive Pitch & Lightbox Gallery ->](https://geox123.github.io/orbital-rebellion/)** · **[Vote on the 6 Core Gameplay Calls (Interactive Poll) ->](https://geox123.github.io/orbital-rebellion/decisions.html)** · **[Read the Full Technical Blueprint ->](docs/TECHNICAL_BLUEPRINT.md)**
 
@@ -10,9 +10,148 @@
 2. **Invite or Join a Friend:** Keep Steam open for **Steam Friends** (1-click **Join** & **Invite** via Spacewar dev AppID `480`), or share a **Room Code** (`ORB-XXXX-XXXX-XXXX-XXXX` for Steam P2P relay, or `LOC-127.0.0.1:27015` for local loopback tests). If Steam is closed, Solo Story Mode, **Barn Hangar** Foundry, Practice **Sectors**, and local loopback still run cleanly.
 3. **Staging Lobby (Co-Op or PvP):** Pick **Continental Militia** (Co-Op together — *Minuteman*, *Ranger Courier*, *Ironwall Sapper*, *Longhunter Rifleman*) or **Orbital Crown** (Head-to-Head PvP — *Vanguard*, *Spectre*, *Aegis*, *Arbalest*), toggle **Ready**, and deploy into *Concord Valley*. See the bundled `HOW_TO_PLAY.txt` inside the `.zip` for full **Pilot** and **Tactical Frame** controls (including **Field Grafting** with `H`).
 
+## Local playable preview · `v0.1.15`
+
+In **Coastal Star-Fort**, walk toward the north parapet and watch the lighthouse reflection leave the wet granite as the sea comes into view. **Graphics → Shadows → Ultra** adds softer transitions near the feet of a Frame and carries sunlight and shade through distant mist. Choose **Far** to retain both shadow maps with the lighter filter. Existing saves keep their shadow setting. Select Ultra again to try the new filter.
+
+Choose **Graphics → Ultra** on a desktop with a dedicated GPU. In the Colonial Courtyard, move past the lantern and watch the reflected windows slide across the wet cobbles. Fire across the square to see the flash catch the rain. Watch the vapor hang in the air as the barrel kicks back. Under an awning, look for the warm color of the adjacent shopfront on the armor. Ultra tracks light from six directions and adds a short second bounce.
+
+**High** remains the default. You can keep **Global illumination** on and set **Reflections** to **High** to save the cost of a second full material pass outdoors. Ultra reflections alone still build the local 3D light map for glossy surfaces. For the lighter combination, use High reflections with global illumination off. [Rendering details and limitations](docs/PERFORMANCE_ART.md#desktop-ultra).
+
+To test your desktop, extract the Windows preview and run `Compare-Graphics.cmd` beside the game. Leave both windows visible in turn. The script runs the same path on High and Ultra, then writes `Graphics-report-*.txt` next to the game. It leaves your graphics settings alone.
+
+**High** enables contact-hardening shadows, ambient occlusion and filtered HDR reflections. **Medium** keeps the sky lighting, lanterns and a simpler near shadow. Each option can also be adjusted in **Graphics**.
+
+Start in **Colonial Courtyard** on **High**. Follow the reflections on the cobbles toward the white meetinghouse. Move past the shop windows to see the curtains shift against the rooms behind them. In **Concord Valley**, look back at the braced bridge from the riverbank. At **Coastal Star-Fort**, watch the lighthouse sweep through the mist above the schooner.
+
+**Graphics → Surface depth** controls close surface relief, window interiors and the extra diffuse lighting on rough materials. High enables it. Medium and Low disable it. The effect is visual and leaves collision, cover and destruction intact.
+
+Inspect the shoulder hatches and rear vents in **Frame Deployment**. Both factions have moving knee pistons and powered cooling fans. The Continental Militia has scuffed paint and amber exhaust. The Orbital Crown has a smoother ceramic finish and blue exhaust. Toggle **Graphics → Armor detail** to compare the surface response under the hangar lights. The Low preset disables the extra shading. Set **Particle density** to **Off** to hide the exhaust plumes.
+
+Compare all eight Frames in **Frame Deployment**. The breachers stand over a wider base than the scouts. Spectre has a tapered waist and swept hip guards. Each Frame has its own shoulder armor, with flight packs and sights mounted independently. Split armor plates lift over each thigh, and the boot soles settle independently on ramps and ledges. The [proportions table](docs/PERFORMANCE_ART.md#frame-proportions) gives the dimensions for each Chassis.
+
+On foot, hold **Shift + W** to sprint, then press **Ctrl** or **C** to slide. Jump alongside a wall for a wall run. Jump again to kick away. Approach a low ledge in the air to see the Pilot reach over it. Aim at a highlighted grapple anchor and press **F** or **right click** to cast the line from the wrist. Four watchtower anchors are active in Coastal Star Fort.
+
+In **Frame Deployment**, choose **Minuteman Mk.II** for the right-hand salvage pick or **Vanguard Mk.IV** for the left-hand boarding axe. In solo play, tap **F** or middle mouse to draw and strike. Tap again after each hit to chain a backhand and an overhead finisher. Stop attacking to stow the tool and take up the rifle. Press **F** during the return to pull it clear again. Firing and weapon swaps wait until the tool is stowed.
+
+All eight Frames have longer upper arms and forearms. The [motion notes](docs/PERFORMANCE_ART.md#frame-proportions) explain the proportions and how to check the reach.
+
+In **Frame Deployment**, turn the Ironwall Sapper or Aegis to see the hammer resting at its side. The thumb closes across the fingers toward the head. Board the Frame and watch it lift the hammer into guard, clear the shield and recover from a swing. The [handling reference](docs/PERFORMANCE_ART.md#weapon-handling-references) explains the motion and how to check each grip.
+
+The visual preview runs from this working tree. The published Windows ZIP above is still **v0.1.0**.
+
+The art direction is **gritty semi-realism**. [Mockup 07](docs/mockups/07_third_person_7m_mech_gameplay.jpg) sets the scale and mood. From just behind a seven-meter Tactical Frame, you should see Infantry moving below its knees, the clock tower over the rooftops and reflected light on rain-soaked cobbles. Worn steel, brick, timber and brass should each catch the light differently. The earlier cel-shading proposal in the [technical blueprint](docs/TECHNICAL_BLUEPRINT.md) is retired.
+
+### First minute in the Breach Yard
+
+Select **Frame Deployment** on the title screen. The default is **Ironwall Sapper → Breach Yard → In Frame**. Press **Enter** or select **Deploy**. Hold **F** until the charge bar turns gold, then release to smash the workshop. Walk into the opening with **W** and tap **Shift + F** to break through the other side. Breaking both walls drops the roof. Press **T** to reset the entire yard. Turn north for five masonry bays or west for a stationary sparring Chassis.
+
+Press **F3** from solo practice to return to Frame Deployment. In the Barn Hangar, drag to inspect the Chassis, scroll to zoom and double-click to restore the view. Left and right cycle the eight standard Frames, up and down change the Sector, and Space switches between **In Frame** and **On Foot**. On foot you start within boarding distance. Press **E** to enter. A practice choice leaves your saved refit and campaign alone.
+
+| Solo Frame action | Input |
+| --- | --- |
+| Strike or charge | Tap **F** or middle mouse. Hold to charge, then release. |
+| Three-hit combination | Tap again during recovery for the return swing, then again for the finisher. |
+| Shield bash | With a working shield, hold right mouse and press **F**. |
+| Boost lunge | Press **Shift + F** with dash ready. Direction keys steer the dash. |
+| Aerial plunge | Press **Space** and tap **F** while airborne. The impact resolves on landing. |
+| Reset yard or change Frame | **T** rebuilds Breach Yard. **F3** returns to deployment and ends the current practice run. |
+
+Ironwall and Aegis can break structural sections with a single hammer hit. Other Frames can breach with a full charge, a finisher or a plunge. A stationary attack still needs to be in reach. Only Ironwall automatically rams through walls. In Concord Valley the selected Frame determines your faction. In Coastal Star-Fort all practice Frames defend the fort. Multiplayer retains the existing combat and collision rules.
+
+Watch a mill pier come apart in staggered courses. Pieces caught by the Ironwall Sapper or hitting the ground can split into individual bricks and torn lengths of timber. The `shatter` recording follows the hammer hand and the collapse at close range. Shoulder plates now track the upper arms. The Minuteman and Longhunter Rifleman carry fitted canvas over their left pauldron.
+
+### Try the new visuals
+
+From the repository root, run `rtk proxy cargo run -p orbital-rebellion-game`. The examples use the project's optional RTK wrapper. Omit `rtk proxy` to run Cargo directly.
+
+1. Start in the [Barn Hangar](docs/mockups/05_rebel_hangar_ui.jpg). Open **Barn Hangar Foundry** to inspect the Chassis and its refit options.
+2. Choose **Practice Sectors → Colonial Courtyard**. Click to capture the mouse, approach the Minuteman near the well and press `E` to board. Press `V` to compare the chase camera with the [cockpit](docs/mockups/10_camera_toggle_1p_vs_3p_split.jpg).
+3. On foot, take the timber ramp for [the balcony view](docs/mockups/12_autonomous_ai_companion_gameplay.jpg). Try **Concord Valley** for the covered bridge and a full skirmish, or **Coastal Star-Fort** for the burning watchtowers.
+
+| Action | Controls |
+| --- | --- |
+| Move, sprint or dash, jump or hop | `WASD`, `Shift`, `Space` |
+| Fire, reload | Left mouse, `R` |
+| Grapple on foot, block in a Frame with a shield | Right mouse. `F` also grapples |
+| Board or interact, eject, extract the Lantern Core | `E`, `X`, `G` |
+| Start Field Grafting near a compatible arm | Hold `H` |
+| Give Knox an order | `Q` cycles orders. `1`–`5` select Follow, Guard, Suppress, Hold or Embark |
+| View controls, open the Barn Hangar, pause | Hold `F1`, press `F2`, press `Esc` |
+
+**Graphics** is available from the title screen and the `Esc` menu. Select **Low**, **Medium**, **High** or **Ultra**. Reflections have Off, High and Ultra levels. Global illumination, bloom, ambient occlusion, anti-aliasing, armor detail, surface depth and color grading each have their own switch. You can also adjust shadow distance and particle density. Changes apply immediately and save to `saves/graphics.ron`. For the rain, drifting mist and wet street lighting, use **High**. **Medium** keeps nearby shadows and weather while turning off bloom, ambient occlusion and wet reflections.
+
+### Frame lineups and field uniforms
+
+Use the [Gen-II sheet](docs/mockups/18_continental_militia_4_variants.jpg) and [Gen-IV sheet](docs/mockups/19_orbital_crown_futuristic_4_variants.jpg) for Frame silhouettes. Each of the eight Frames has its own textured model. Standard sockets let grafted parts keep their donor’s armor. Role-specific plates, thrusters, weapons and tools distinguish the four variants. The Ironwall Sapper raises its hammer and leads with its shield when approaching a structural impact. The Foundry Breach Cannon remains its ranged weapon.
+
+[The two Pilots in mockup 20](docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg) set the human uniform direction. Militia wear weathered field coats with scarves. Crown troops wear white flight suits with red trim. At close range both factions use textured, skinned models driven by the same gait and weapon grips as the lighter models at distance.
+
+### Drive the Ironwall through the workshop
+
+In **Practice Sectors** choose **Colonial Courtyard**. With the starting view unchanged, back up toward the south wall and move right to the Ironwall Sapper. Press <kbd>E</kbd> to board. Face the workshop and walk forward. Press <kbd>Shift</kbd> on approach for a dash. Stop after the first hit to inspect the breach, or drive through the rear wall and watch the roof fall.
+
+In solo **Concord Valley**, the Ironwall is ahead and to the left. Ram the side of the Covered Bridge or aim the Foundry Breach Cannon at a span. The center needs both ends. Strike an outer bay of the Foundry Mill to cut a passage while leaving the next bay intact. Three consecutive Frame rail shots into the same structural member also cause failure.
+
+[Destruction research and tests](docs/DESTRUCTION.md) and [animation and rendering notes](docs/PERFORMANCE_ART.md) explain what the game simulates, how to check it and which experiments are still open.
+
+### Cover and movement
+
+In solo **Colonial Courtyard**, board a Frame and walk into the two timber crates by the west wall, or aim at the stack by the east wall. Hitting the base breaks both crates. A shot to the upper crate leaves its support intact. The opening is passable on foot. Reload the Sector to restore the crates.
+
+Autonomous Frames check clearance around buildings and low roofs. Infantry can pass through the covered bridge while larger Frames travel around it. Only the marked structural groups described above can fail. The main simulation opens the passage and reroutes bots. Debris can collide with scenery and the Chassis. Pilots and shots can pass through loose rubble. Networked matches keep all structures intact.
+
+### Record a Discord clip
+
+For the five-second terrace crossing, run `rtk proxy pwsh -File scripts/record_clips.ps1 -Clip parapet -Preset ultra -Silent` after building the release. This silent check is separate from the default reel.
+
+Run the following in PowerShell 7 from the project root. The script needs FFmpeg with libx264 and drawtext, plus Python with NumPy and SciPy for the original scores. Add `-Silent` to skip Python and audio.
+
+```powershell
+rtk cargo build --locked --release -p orbital-rebellion-game
+rtk proxy pwsh -NoProfile -File scripts/record_clips.ps1 -Clip stormfront -Preset ultra
+rtk proxy pwsh -NoProfile -File scripts/record_clips.ps1 -Clip afterlight -Preset ultra
+```
+
+For a 13-second trailer, record `stormfront`, `afterlight`, `ironwall` and `rainfall` with the same preset and output folder. The editor uses FFmpeg's libass filter for the title and synthesizes a new score. It replaces `Orbital-Rebellion-trailer.mp4` in that folder.
+
+```powershell
+rtk proxy python scripts/cut_trailer.py ../orbital-rebellion-releases/Clips
+```
+
+Select `militia`, `crown`, `infantry`, `sectors`, `combat`, `breach`, `ironwall`, `aftershock`, `shatter`, `deploy`, `melee`, `grip`, `tools`, `maneuvers`, `traverse`, `pauldrons`, `machinery`, `boost`, `rainfall`, `lightfall`, `radiance`, `stormfront` or `afterlight`. Use `stormfront` for the fight at the meetinghouse and `afterlight` for the Vanguard Mk.IV in the rain and a side view of the Rail-Musket firing. Use `radiance` for the Minuteman in the square, a Vanguard close-up, the bridge approach and the lighthouse. Pass `-Preset high` or `-Preset ultra` and separate `-OutDir` folders to compare fixed shots without changing saved settings. Use `lightfall` for the low-angle Minuteman pass, the bridge lamps and the schooner. Use `rainfall` for an unobstructed tour of the wet paving, covered bridge and Atlantic coast. Use `machinery` to see the fittings in motion and `boost` for rear tracking shots of the Ironwall Sapper and Spectre. Use `pauldrons` for close views of the eight shoulder assemblies, `maneuvers` for the Ironwall Sapper and Spectre in motion, and `traverse` for first-person Pilot movement. Use `tools` to watch both handoffs at half speed with the strikes at full speed. Use `grip` for close-ups of both hammer hands followed by the Ironwall breach. Omit `-Clip` to render all twenty-three. The script replaces matching MP4s in `../orbital-rebellion-releases/Clips` or the chosen `-OutDir`. Allow about 3.1 GB of temporary space. The renderer advances at a fixed 60 steps per second and records the final 1600 × 900 image before encoding at 720p60. Playback speed is independent of GPU performance. The camera moves, lower thirds and score are specific to these recordings. The `deploy` clip includes the actual hangar interface and chase HUD. The same models, materials and gameplay effects run in the game.
+
+The recorder uses `ORBITAL_SHOT` and `ORBITAL_MOVIE` only during local smoke runs. It restores the original process environment on exit. No files are posted online.
+
+### Capture a camera check
+
+Run these commands in PowerShell from the repository root. Each smoke test exits after five rendered frames and saves the last one, including the HUD, to the PNG path in `ORBITAL_CAPTURE`. Choose a writable path in an existing folder. A capture replaces an existing file at that path.
+
+```powershell
+$env:ORBITAL_VIEW = $null
+$env:ORBITAL_CAPTURE = 'target/pilot.png'
+rtk proxy cargo run -p orbital-rebellion-game -- --sector courtyard --smoke-test-frames 5
+
+foreach ($view in 'chase', 'cockpit', 'stride') {
+    $env:ORBITAL_VIEW = $view
+    $env:ORBITAL_CAPTURE = "target/$view.png"
+    rtk proxy cargo run -p orbital-rebellion-game -- --sector courtyard --smoke-test-frames 5
+}
+$env:ORBITAL_VIEW = $null
+$env:ORBITAL_CAPTURE = $null
+```
+
+`ORBITAL_VIEW` applies only to Colonial Courtyard smoke tests. `chase` and `cockpit` board the same Frame. `stride` also moves it forward and fires. For the title screen, omit `--sector courtyard`. Other direct launches accept `--sector barn_hangar`, `--sector concord_valley` and `--sector star_fort`. Use the same graphics settings and window size for comparisons. The starting camera and inputs are repeatable, but weather and motion depend on elapsed time.
+
+### Art and sources
+
+The [Blender scripts](scripts/) build the [Sector scenes](assets/scenes/) from authored geometry. The [Tactical Frame models](assets/models/) carry the armor textures. See [environment sources and credits](assets/textures/SOURCES.txt) for the Poly Haven CC0 materials and overcast sky, and the [DejaVu license](assets/fonts/DejaVu-License.txt) for the interface fonts.
+
 ---
 
-Twenty visual concept mockups built across five rounds of brainstorming: **fast *Titanfall*/*Battlefield* combined arms**, **100% original, Bandai-safe 7m Tactical Frames** (sleek futuristic **Orbital Crown** Gen-IV evolutions sharing the exact chassis DNA of the rusted, salvaged **Continental Militia** Gen-II lineup), a ***Titanfall 2*-style autonomous AI partner ("Knox") housed in a portable brass "Lantern" Core**, and an **inverted orbital-elites story** culminating in a heroic **"Last Shooting" sacrifice finale**.
+## Concept archive
+
+These twenty images document five rounds of exploration. They include early designs, proposed mechanics and interface studies. Use [07](docs/mockups/07_third_person_7m_mech_gameplay.jpg) for the rendering target and [18](docs/mockups/18_continental_militia_4_variants.jpg), [19](docs/mockups/19_orbital_crown_futuristic_4_variants.jpg) and [20](docs/mockups/20_direct_lineage_minuteman_vs_vanguard.jpg) for the latest faction silhouettes.
 
 ## The Pitch at a Glance
 
@@ -179,8 +318,8 @@ flowchart LR
 - **05 · Barn Hangar & Salvage UI:** Brick-and-timber underground foundry where mismatched captured arms and quarry reactors are bolted onto your frame.
 - **06 · Art Direction Split:** `CEL-SHADED ANIME` (fast, cohesive for a 2-person team) vs. `REALISTIC GRITTY` (grounded PBR weight).
 
-> [!TIP]
-> Combining **cel-shaded/illustrated rendering (Mockup 06 Left)** with the **original Round 3 *Minuteman* & *Royal Dragoon* silhouettes (Mockup 11)** gives a small two-person team a signature, legally bulletproof visual identity that is way faster to build consistently than photorealism.
+> [!NOTE]
+> The right half of Mockup 06 is the closer reference for materials. Mockup 07 guides lighting, composition and the relationship between a Frame and the surrounding architecture.
 
 ---
 
@@ -188,7 +327,7 @@ flowchart LR
 
 We audited the host machine (`Ryzen 9 8945HS`, `15.3 GB` shared RAM, `Radeon 780M` iGPU, `30 GB` free disk, `rustc 1.96.0`, `Blender 5.2 LTS`) and chose **Approach A: a lean, zero-framework custom Rust engine**:
 
-- **Core Engine & Renderer:** **`winit 0.30.13`** + **`wgpu 30.0.2`** (custom 6-pass WGSL toon/outline/Orbital-Crown sky renderer) + **`hecs 0.11.2`** + **`egui 0.38.1`** + **`glam 0.33`**
+- **Core Engine & Renderer** — **`winit 0.30.13`**, **`wgpu 30.0.2`**, **`hecs 0.11.2`**, **`egui 0.38.1`** and **`glam 0.33`**. The [WGSL shaders](assets/shaders/) render textured surfaces, directional shadows, wet reflections, the Crown Ring sky and cockpit damage.
 - **Physics & Dual NavMesh:** **`rapier3d 0.36.1`** (`glamx` + `BroadPhaseBvh` queries + swept KCC) + **`rerecast 0.5` + `polyanya 0.18.0`** (offline-baked `1.8m` & `7.0m` binary `.nav` maps)
 - **3D Pipeline & Audio:** **Blender 5.2 LTS** (`Bone Relative` rigid parenting, `.glb` `extras` JSON tags, `F5` live hot-reload) + **`gltf 1.4.1`** + **`kira 0.12.6`** (adaptive stems + Knox radio filter)
 - **Co-Op Networking:** **`renet 2.0.1` + `renet_steam 4.0.0` (`steamworks 0.13.1`)** zero-port-forwarding P2P co-op + 24v24 AI bots *(with `renet_netcode 2.0.1` loopback for local dev)*
@@ -197,8 +336,10 @@ We audited the host machine (`Ryzen 9 8945HS`, `15.3 GB` shared RAM, `Radeon 780
 
 ### Build, Run & Test
 
-```bash
-cargo run -p orbital-rebellion-game
-cargo nextest run --workspace    # or: cargo nt
-cargo clippy --workspace --all-targets -- -D warnings
+```powershell
+rtk proxy cargo run -p orbital-rebellion-game
+rtk proxy cargo nextest run --workspace
+rtk proxy cargo test --workspace --doc
+rtk proxy cargo clippy --workspace --all-targets -- -D warnings
+rtk proxy cargo run -p orbital-rebellion-game -- --smoke-test-frames 5
 ```

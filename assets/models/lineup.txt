@@ -1,0 +1,13 @@
+Orbital Rebellion | Production lineup
+The eight Tactical Frames and Crown Pilot were generated for this project with Meshy using the supplied faction reference sheets (see mockups 18, 19 and 20). All use an embedded base color atlas, a Mixamo-compatible skeleton and a metric rest pose. Frame hands, weapons, stowed tools and Militia cloth are separate in-engine geometry.
+
+File / Meshy source / rig
+gen2_minuteman.glb   01a2a3d0-ca14-7741-beb0-26dde0b507d7   01a2a3d1-d340-7532-a342-2b4ebc60631b
+gen2_ranger.glb   01a2a3d6-f7bc-71c8-9838-0b561f68bd9f   01a2a3d8-109d-76c2-8c59-f6299371cb5e
+gen2_ironwall.glb   01a2a3d7-0228-740d-b85b-c80ccf015145   01a2a3d8-1895-7102-84ef-0f50353a49af
+gen2_longhunter.glb   01a2a3d7-0d6e-71ea-a674-461d53c93e3b   01a2a3d8-1517-739e-a2a0-32758eff3956
+gen4_vanguard.glb   01a2a3d0-c2ab-724a-a0eb-d1b8554246f9   01a2a3d2-1c9c-73e4-a6c4-323ebda32743
+gen4_spectre.glb   01a2a3d7-15a2-7408-970e-0ef27b9aff28   01a2a3d8-63ae-73b0-ac5f-77cb91abd653
+gen4_aegis.glb   01a2a3d7-1f55-7159-b729-defdc4433331   01a2a3d8-5e7a-74c3-b66e-2da688f2d2b5
+gen4_arbalest.glb   01a2a3d7-294d-70f6-b82b-35d8b56b9aa7   01a2a3d8-68e1-7719-b625-113d59152299
+crown_pilot.glb   01a2a3d0-1ff3-716d-b970-69c8b6af2e00   01a2a3d1-d7be-75be-8c4b-88fef4e51e8f

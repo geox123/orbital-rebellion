@@ -6,7 +6,7 @@ use glam::{Mat3, Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::EngineError;
-use crate::frame_combat::{FrameWeaponKind, FrameWeaponSpec};
+use crate::frame_combat::{FrameRigDimensions, FrameWeaponKind, FrameWeaponSpec};
 use crate::scene::{SceneMesh, SceneVertex, compute_smooth_outline_normals};
 
 /// Faction allegiance in the Orbital Rebellion conflict.
@@ -162,14 +162,14 @@ impl FrameModelKind {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Minuteman => "MINUTEMAN MK.III",
+            Self::Minuteman => "MINUTEMAN MK.II",
             Self::RangerCourier => "RANGER COURIER",
             Self::IronwallSapper => "IRONWALL SAPPER",
             Self::LonghunterRifleman => "LONGHUNTER RIFLEMAN",
-            Self::Vanguard => "VANGUARD DRAGOON",
-            Self::Spectre => "SPECTRE INTERCEPTOR",
-            Self::Aegis => "AEGIS BASTION",
-            Self::Arbalest => "ARBALEST MARKSMAN",
+            Self::Vanguard => "VANGUARD MK.IV",
+            Self::Spectre => "SPECTRE MK.IV",
+            Self::Aegis => "AEGIS MK.IV",
+            Self::Arbalest => "ARBALEST MK.IV",
             Self::Prototype => "LIBERTY PROTOTYPE XF-01",
         }
     }
@@ -427,6 +427,8 @@ impl Default for FrameTuning {
 #[derive(Clone, Debug)]
 pub struct FramePrototype {
     pub kind: FrameModelKind,
+    /// The two production rigs each use one shared base color atlas across all sockets.
+    pub albedo: Option<gltf::image::Data>,
     pub mesh: SceneMesh,
     pub parts: FrameRigParts,
     pub joint_names: Vec<String>,
@@ -472,7 +474,7 @@ impl FramePrototype {
         }
 
         let find_pivot = |name: &str| named_pivots.get(name).copied().unwrap_or(Vec3::ZERO);
-        let pivots = RigJointPivots {
+        let mut pivots = RigJointPivots {
             neck: find_pivot("mixamorig:Neck"),
             head: find_pivot("mixamorig:Head"),
             left_pauldron: find_pivot("mixamorig:LeftShoulder"),
@@ -484,6 +486,19 @@ impl FramePrototype {
             right_elbow: find_pivot("mixamorig:RightForeArm"),
             right_wrist: find_pivot("mixamorig:RightHand"),
         };
+        // The GLB stays in its source bind pose. Partition at the original
+        // pivots, then fit each rigid sleeve to the same rig used by IK.
+        let source = pivots;
+        FrameRigDimensions::extend_arm(
+            pivots.left_shoulder,
+            &mut pivots.left_elbow,
+            &mut pivots.left_wrist,
+        );
+        FrameRigDimensions::extend_arm(
+            pivots.right_shoulder,
+            &mut pivots.right_elbow,
+            &mut pivots.right_wrist,
+        );
         let left_arm_rig = ArmRigGeometry::from_joints(
             pivots.left_shoulder,
             pivots.left_elbow,
@@ -529,12 +544,23 @@ impl FramePrototype {
 
         compute_smooth_outline_normals(&mut vertices);
 
-        let meshes = partition_rig_meshes(kind, &vertices, &indices, &vertex_parts, pivots)?;
+        let meshes = partition_rig_meshes(kind, &vertices, &indices, &vertex_parts, source)?;
 
+        let albedo = document
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .find_map(|prim| {
+                prim.material()
+                    .pbr_metallic_roughness()
+                    .base_color_texture()
+            })
+            .and_then(|info| images.into_iter().nth(info.texture().source().index()));
         Ok(Self {
             kind,
+            albedo,
             mesh: SceneMesh {
                 name: kind.display_name().to_string(),
+                material_name: None,
                 vertices,
                 indices,
             },
@@ -833,6 +859,25 @@ fn partition_rig_meshes(
                 part.label()
             )));
         }
+        use FramePartKind::*;
+        let sleeve = match part {
+            LeftUpperArm => Some((pivots.left_elbow - pivots.left_shoulder, FrameRigDimensions::UPPER_SCALE)),
+            RightUpperArm => Some((pivots.right_elbow - pivots.right_shoulder, FrameRigDimensions::UPPER_SCALE)),
+            LeftForearm => Some((pivots.left_wrist - pivots.left_elbow, FrameRigDimensions::FORE_SCALE)),
+            RightForearm => Some((pivots.right_wrist - pivots.right_elbow, FrameRigDimensions::FORE_SCALE)),
+            _ => None,
+        };
+        if let Some((axis, scale)) = sleeve {
+            let axis = axis.normalize_or_zero();
+            for vertex in &mut part_verts[p_idx] {
+                let p = Vec3::from_array(vertex.position);
+                let n = Vec3::from_array(vertex.normal);
+                vertex.position = (p + axis * p.dot(axis) * (scale - 1.)).to_array();
+                vertex.normal = (n + axis * n.dot(axis) * (scale.recip() - 1.))
+                    .normalize_or(Vec3::Y)
+                    .to_array();
+            }
+        }
         compute_smooth_outline_normals(&mut part_verts[p_idx]);
     }
 
@@ -842,6 +887,7 @@ fn partition_rig_meshes(
     for part in FramePartKind::ALL {
         meshes_vec.push(SceneMesh {
             name: format!("{}_{}", kind.short_tag(), part.label()),
+            material_name: None,
             vertices: verts_iter.next().unwrap(),
             indices: idx_iter.next().unwrap(),
         });
@@ -921,6 +967,12 @@ fn collect_frame_meshes(node: &gltf::Node<'_>, parent_world: Mat4, acc: &mut Mes
                     normal: wn.to_array(),
                     color,
                     outline_normal: wn.to_array(),
+                    uv: raw_uvs
+                        .as_ref()
+                        .and_then(|uvs| uvs.get(idx))
+                        .copied()
+                        .unwrap_or_default(),
+                    material_id: 0,
                 });
                 acc.vertex_parts.push(part);
             }

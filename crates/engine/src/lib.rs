@@ -68,7 +68,10 @@ pub use scene::{
     SceneVertex, SectorScene, SpawnerUnitKind, TargetDummySpawn, TreeKind, UnitSpawner,
     WeaponPickupSpawn,
 };
-pub use sim::{FIXED_DT, HeadlessSimulation, PilotInput, PilotSnapshot};
+pub use sim::{
+    BrokenCover, FIXED_DT, HeadlessSimulation, MeleeHit, MeleeKind, MeleePose, PilotInput,
+    PilotSnapshot,
+};
 pub use skirmish::{
     CaptureZoneState, FRAME_TICKET_COST, InfantryBotSnapshot, MatchOutcome, PILOT_MAX_HEALTH,
     PILOT_RESPAWN_DURATION_SEC, PILOT_TICKET_COST, RespawnSectorChoice, SkirmishConfig,

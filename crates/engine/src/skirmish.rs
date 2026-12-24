@@ -74,6 +74,22 @@ pub(crate) struct InfantryRuntime {
     pub snap: InfantryBotSnapshot,
     pub home: Vec3,
     pub fire_cooldown: f32,
+    pub path: Vec<Vec3>,
+    pub path_timer: f32,
+    pub scatter: Option<Scatter>,
+}
+
+pub(crate) struct Scatter {
+    pub direction: Vec3,
+    pub remaining: f32,
+    pub fall_speed: f32,
+}
+
+impl InfantryRuntime {
+    pub fn reset_route(&mut self) {
+        self.path.clear();
+        self.path_timer = 0.0;
+    }
 }
 
 /// Runtime AI state for an active hero Tactical Frame managed by `SectorDirector`.
@@ -220,6 +236,9 @@ impl SectorDirector {
                     },
                     home: sp.position,
                     fire_cooldown: 0.4 + (next_inf_id % 7) as f32 * 0.12,
+                    path: Vec::new(),
+                    path_timer: 0.0,
+                    scatter: None,
                 });
                 next_inf_id += 1;
             }
@@ -424,13 +443,14 @@ impl SectorDirector {
         }
     }
 
-    pub fn step_infantry(&mut self, dt: f32) -> (Vec<InfantryTracer>, Vec<usize>) {
+    pub fn step_infantry(
+        &mut self,
+        dt: f32,
+        mut advance: impl FnMut(&mut InfantryRuntime, &CaptureZoneState),
+    ) -> Vec<InfantryTracer> {
         self.ai_tick_counter += 1;
         let mut tracers = Vec::new();
-        let mut moved_indices = Vec::new();
         let count = self.infantry.len();
-        let zone_positions: Vec<(CapturePointId, Vec3)> =
-            self.zones.iter().map(|z| (z.id, z.position)).collect();
 
         let alive_snap: Vec<(u32, Faction, Vec3)> = self
             .infantry
@@ -451,27 +471,17 @@ impl SectorDirector {
                     self.infantry[idx].snap.alive = true;
                     self.infantry[idx].snap.health = INFANTRY_MAX_HEALTH;
                     self.infantry[idx].snap.position = self.infantry[idx].home;
-                    moved_indices.push(idx);
+                    self.infantry[idx].scatter = None;
+                    self.infantry[idx].reset_route();
                 }
                 continue;
             }
 
-            if self.outcome == MatchOutcome::InProgress {
-                let obj = self.infantry[idx].snap.objective;
-                if let Some(&(_, goal)) = zone_positions.iter().find(|(id, _)| *id == obj) {
-                    let to_goal = Vec3::new(
-                        goal.x - self.infantry[idx].snap.position.x,
-                        0.0,
-                        goal.z - self.infantry[idx].snap.position.z,
-                    );
-                    let dist = to_goal.length();
-                    if dist > 4.5 {
-                        let dir_to_goal = to_goal / dist;
-                        self.infantry[idx].snap.position += dir_to_goal * INFANTRY_MOVE_SPEED * dt;
-                        self.infantry[idx].snap.yaw = (-dir_to_goal.x).atan2(-dir_to_goal.z);
-                        moved_indices.push(idx);
-                    }
-                }
+            let bot = &mut self.infantry[idx];
+            if self.outcome == MatchOutcome::InProgress
+                && let Some(zone) = self.zones.iter().find(|zone| zone.id == bot.snap.objective)
+            {
+                advance(bot, zone);
             }
 
             if !self.multiplayer_managed {
@@ -511,7 +521,7 @@ impl SectorDirector {
         for (t_idx, dmg) in pending_damage {
             self.damage_infantry(t_idx, dmg);
         }
-        (tracers, moved_indices)
+        tracers
     }
 }
 

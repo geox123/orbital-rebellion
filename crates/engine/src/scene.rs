@@ -18,11 +18,14 @@ pub struct SceneVertex {
     pub normal: [f32; 3],
     pub color: [f32; 4],
     pub outline_normal: [f32; 3],
+    pub uv: [f32; 2],
+    pub material_id: u32,
 }
 
 #[derive(Clone, Debug)]
 pub struct SceneMesh {
     pub name: String,
+    pub material_name: Option<String>,
     pub vertices: Vec<SceneVertex>,
     pub indices: Vec<u32>,
 }
@@ -55,6 +58,7 @@ pub enum GrappleAnchorKind {
     Balcony,
     Chimney,
     TacticalFrameHatch,
+    Ledge,
 }
 
 #[derive(Clone, Debug)]
@@ -210,6 +214,12 @@ impl SectorScene {
             )));
         }
 
+        // The hangar loadout replaces the first deployed Chassis. Keep the
+        // dedicated Ironwall Sapper available regardless of glTF node order.
+        if scene_out.frame_spawns.iter().any(|f| f.kind == FrameModelKind::Minuteman) {
+            scene_out.frame_spawns.sort_by_key(|f| f.kind == FrameModelKind::IronwallSapper);
+        }
+
         Ok(scene_out)
     }
 }
@@ -260,6 +270,7 @@ fn visit_node(
             "balcony" => Some(GrappleAnchorKind::Balcony),
             "chimney" => Some(GrappleAnchorKind::Chimney),
             "frame_hatch" => Some(GrappleAnchorKind::TacticalFrameHatch),
+            "ledge" => Some(GrappleAnchorKind::Ledge),
             other => {
                 eprintln!("[scene] unknown grapple_anchor tag {other:?} on node {node_name:?}");
                 None
@@ -509,6 +520,8 @@ fn visit_node(
                     normal: wn.to_array(),
                     color: base_color,
                     outline_normal: wn.to_array(),
+                    uv: [0.0; 2],
+                    material_id: 0,
                 });
                 tri_vertices.push(wp);
             }
@@ -524,6 +537,7 @@ fn visit_node(
 
             out.meshes.push(SceneMesh {
                 name: node_name.clone(),
+                material_name: primitive.material().name().map(str::to_owned),
                 vertices,
                 indices,
             });

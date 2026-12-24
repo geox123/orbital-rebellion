@@ -1,5 +1,8 @@
 # Orbital Rebellion — Agent Guide
 
+## Rendering research
+Use Gemini Carbon through `agy` for rendering and gameplay improvements. Select the Carbon model explicitly when using Gemini Assist. Verify recommendations against primary sources and in-engine captures.
+
 ## Verification Commands
 - Run unit and integration tests with `cargo nextest run --workspace` (alias: `cargo nt`). Run `cargo test --workspace --doc` when verifying doctests.
 - Run lints with `cargo clippy --workspace --all-targets -- -D warnings`.

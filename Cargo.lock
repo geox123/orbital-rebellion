@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "orbital-rebellion-engine"
-version = "0.1.0"
+version = "0.1.15"
 dependencies = [
  "bytemuck",
  "glam 0.33.12",
@@ -2562,19 +2562,25 @@ dependencies = [
 
 [[package]]
 name = "orbital-rebellion-game"
-version = "0.1.0"
+version = "0.1.15"
 dependencies = [
  "bytemuck",
  "egui",
  "egui-wgpu",
  "egui-winit",
  "glam 0.33.12",
+ "gltf",
+ "image",
  "kira",
  "orbital-rebellion-engine",
+ "png",
  "pollster",
+ "rapier3d",
  "renet",
  "renet_netcode",
  "renet_steam",
+ "ron",
+ "serde",
  "steamworks",
  "wgpu",
  "winit",

@@ -5,7 +5,9 @@ use kira::effect::filter::{FilterBuilder, FilterMode};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
 use kira::track::{TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Frame, Tween};
-use orbital_rebellion_engine::KnoxBarkEvent;
+use orbital_rebellion_engine::{FrameModelKind, KnoxBarkEvent};
+
+mod effects;
 
 const SAMPLE_RATE: u32 = 44_100;
 
@@ -14,6 +16,7 @@ const SAMPLE_RATE: u32 = 44_100;
 pub struct KnoxRadioAudio {
     _manager: Option<AudioManager<DefaultBackend>>,
     radio_track: Option<TrackHandle>,
+    effects: Option<effects::Effects>,
     exploration_stem: Option<StaticSoundHandle>,
     combat_stem: Option<StaticSoundHandle>,
     climax_stem: Option<StaticSoundHandle>,
@@ -29,6 +32,7 @@ impl KnoxRadioAudio {
             return Self {
                 _manager: None,
                 radio_track: None,
+                effects: None,
                 exploration_stem: None,
                 combat_stem: None,
                 climax_stem: None,
@@ -59,20 +63,34 @@ impl KnoxRadioAudio {
             }
         };
 
-        let play_stem = |mgr: &mut AudioManager<DefaultBackend>, label: &str, data| match mgr.play(data) {
-            Ok(handle) => Some(handle),
-            Err(err) => {
-                eprintln!("[audio] failed to start {label} music stem: {err}");
-                None
-            }
-        };
-        let exploration_stem = play_stem(&mut manager, "exploration", synthesize_music_stem(110.0, 1.0, false));
-        let combat_stem = play_stem(&mut manager, "combat", synthesize_music_stem(146.75, 2.5, true));
-        let climax_stem = play_stem(&mut manager, "climax", synthesize_music_stem(164.75, 4.0, true));
+        let play_stem =
+            |mgr: &mut AudioManager<DefaultBackend>, label: &str, data| match mgr.play(data) {
+                Ok(handle) => Some(handle),
+                Err(err) => {
+                    eprintln!("[audio] failed to start {label} music stem: {err}");
+                    None
+                }
+            };
+        let exploration_stem = play_stem(
+            &mut manager,
+            "exploration",
+            synthesize_music_stem(110.0, 1.0, false),
+        );
+        let combat_stem = play_stem(
+            &mut manager,
+            "combat",
+            synthesize_music_stem(146.75, 2.5, true),
+        );
+        let climax_stem = play_stem(
+            &mut manager,
+            "climax",
+            synthesize_music_stem(164.75, 4.0, true),
+        );
 
         Self {
             _manager: Some(manager),
             radio_track,
+            effects: Some(effects::Effects::new()),
             exploration_stem,
             combat_stem,
             climax_stem,
@@ -107,6 +125,38 @@ impl KnoxRadioAudio {
         }
     }
 
+    pub fn belt_tool(&mut self, pose: Option<(u32, f32)>, kind: Option<FrameModelKind>) {
+        if let (Some(manager), Some(fx)) = (&mut self._manager, &mut self.effects)
+            && let Some(sound) = fx.belt_tool(pose, kind)
+        {
+            let _ = manager.play(sound);
+        }
+    }
+
+    pub fn swing(&mut self) {
+        if let (Some(manager), Some(fx)) = (&mut self._manager, &mut self.effects) {
+            let _ = manager.play(fx.contact(0, 1.));
+        }
+    }
+
+    pub fn strike(&mut self, power: f32, blocked: bool) {
+        if let (Some(manager), Some(fx)) = (&mut self._manager, &mut self.effects) {
+            let _ = manager.play(fx.contact(if blocked {2} else {1}, power));
+        }
+    }
+
+    pub fn play_shot(&mut self, frame: bool) {
+        if let (Some(manager), Some(fx)) = (&mut self._manager, &mut self.effects) {
+            let _ = manager.play(fx.shot(frame));
+        }
+    }
+
+    pub fn play_collapse(&mut self, bridge: bool, brick: bool, distance: f32) {
+        if let (Some(manager), Some(fx)) = (&mut self._manager, &mut self.effects) {
+            let _ = manager.play(fx.collapse(bridge, brick, distance));
+        }
+    }
+
     pub fn play_bark(&mut self, bark: &KnoxBarkEvent) {
         let Some(track) = self.radio_track.as_mut() else {
             return;
@@ -136,7 +186,9 @@ fn synthesize_radio_bark(pitch_hz: f32, duration_sec: f32) -> StaticSoundData {
     let click_len = (0.025 * SAMPLE_RATE as f32) as usize;
     let mut noise_seed: u32 = 0x9E37_79B9;
     let mut next_noise = || {
-        noise_seed = noise_seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        noise_seed = noise_seed
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
         ((noise_seed >> 16) as f32 / 32_768.0) - 1.0
     };
 
@@ -177,12 +229,21 @@ fn synthesize_music_stem(root_hz: f32, pulse_hz: f32, percussive: bool) -> Stati
         let pad = (t * std::f32::consts::TAU * root_hz).sin() * 0.25
             + (t * std::f32::consts::TAU * root_hz * 1.4983).sin() * 0.14;
         let pulse = if percussive {
-            let beat = (t * std::f32::consts::TAU * pulse_hz).sin().max(0.0).powf(4.0);
+            let beat = (t * std::f32::consts::TAU * pulse_hz)
+                .sin()
+                .max(0.0)
+                .powf(4.0);
             beat * 0.22
         } else {
             0.08 + 0.04 * (t * std::f32::consts::TAU * 0.25).sin()
         };
-        let s = (pad * (0.55 + pulse) + if percussive { (t * std::f32::consts::TAU * root_hz * 0.5).sin() * pulse * 0.45 } else { 0.0 }) * 0.35;
+        let s = (pad * (0.55 + pulse)
+            + if percussive {
+                (t * std::f32::consts::TAU * root_hz * 0.5).sin() * pulse * 0.45
+            } else {
+                0.0
+            })
+            * 0.35;
         frames.push(Frame::new(s, s));
     }
     StaticSoundData {

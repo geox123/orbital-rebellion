@@ -1,0 +1,26 @@
+Orbital Rebellion environment materials
+Poly Haven, CC0 1.0 Universal, https://polyhaven.com/license
+1K diffuse and OpenGL normal textures, original JPGs
+Brick Wall 001, Cobblestone Pavement, Wood Planks, Old Stone Wall and Grey Roof Tiles
+also include the original 1K displacement and packed AO/roughness/metallic JPGs.
+
+Brick Wall 001 by Dimitrios Savva and Rob Tuytel
+https://polyhaven.com/a/brick_wall_001
+Cobblestone Pavement by Charlotte Baglioni
+https://polyhaven.com/a/cobblestone_pavement
+Wood Planks by Amal Kumar
+https://polyhaven.com/a/wood_planks
+Old Stone Wall by Charlotte Baglioni
+https://polyhaven.com/a/old_stone_wall
+Grey Roof Tiles by Rob Tuytel
+https://polyhaven.com/a/grey_roof_tiles
+Withered Grass by Charlotte Baglioni
+https://polyhaven.com/a/withered_grass
+Brown Mud Leaves 01 by Rob Tuytel
+https://polyhaven.com/a/brown_mud_leaves_01
+Rusty Metal 02 by Rob Tuytel
+https://polyhaven.com/a/rusty_metal_02
+
+2K Radiance panorama
+Overcast Soil (Pure Sky) by Sergej Majboroda, sky edits by Jarod Guest
+https://polyhaven.com/a/overcast_soil_puresky

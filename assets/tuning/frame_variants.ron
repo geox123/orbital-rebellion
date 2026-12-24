@@ -7,7 +7,7 @@
         // ------------------------------------------------------------------
         (
             kind: Minuteman,
-            display_name: "MINUTEMAN MK.III",
+            display_name: "MINUTEMAN MK.II",
             faction: ContinentalMilitia,
             role: Assault,
             generation_label: "GEN-II SALVAGED",
@@ -133,7 +133,7 @@
         // ------------------------------------------------------------------
         (
             kind: Vanguard,
-            display_name: "VANGUARD DRAGOON",
+            display_name: "VANGUARD MK.IV",
             faction: OrbitalCrown,
             role: Assault,
             generation_label: "GEN-IV AEROSPACE",
@@ -163,7 +163,7 @@
         ),
         (
             kind: Spectre,
-            display_name: "SPECTRE INTERCEPTOR",
+            display_name: "SPECTRE MK.IV",
             faction: OrbitalCrown,
             role: Recon,
             generation_label: "GEN-IV AEROSPACE",
@@ -193,7 +193,7 @@
         ),
         (
             kind: Aegis,
-            display_name: "AEGIS BASTION",
+            display_name: "AEGIS MK.IV",
             faction: OrbitalCrown,
             role: Breacher,
             generation_label: "GEN-IV AEROSPACE",
@@ -223,7 +223,7 @@
         ),
         (
             kind: Arbalest,
-            display_name: "ARBALEST MARKSMAN",
+            display_name: "ARBALEST MK.IV",
             faction: OrbitalCrown,
             role: Sniper,
             generation_label: "GEN-IV AEROSPACE",

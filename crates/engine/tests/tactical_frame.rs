@@ -72,7 +72,12 @@ fn loads_both_7m_rigged_prototypes_and_courtyard_frame_spawns() {
     }
 
     let scene = SectorScene::load_glb(repo_path("assets/scenes/colonial_courtyard.glb")).unwrap();
-    assert_eq!(scene.frame_spawns.len(), 2, "expected 2 courtyard frame spawns");
+    assert_eq!(
+        scene.frame_spawns.len(),
+        3,
+        "expected 3 courtyard frame spawns"
+    );
+    assert_eq!(scene.frame_spawns[2].kind, FrameModelKind::IronwallSapper);
     assert!(
         scene
             .frame_spawns
@@ -95,7 +100,7 @@ fn loads_both_7m_rigged_prototypes_and_courtyard_frame_spawns() {
 fn empty_chassis_refuses_operation_until_lantern_core_slots_and_boots() {
     let mut sim = load_frame_sim();
     let frames = sim.frames();
-    assert_eq!(frames.len(), 2);
+    assert_eq!(frames.len(), 3);
     let minuteman = frames
         .iter()
         .find(|f| f.kind == FrameModelKind::Minuteman)
@@ -386,7 +391,7 @@ fn camera_v_toggle_clamps_3p_chase_ignores_infantry_converges_aim_and_tracks_hul
     );
     assert_eq!(sim.snapshot().camera_mode, CameraMode::ThirdPersonChase);
 
-    // 3P chase boom (7.8m back -> z=25.3) must clamp inside WallSouth (z < 20.0).
+    // The chase boom must clamp inside WallSouth (z < 20.0).
     let clamped_cam = sim
         .compute_frame_camera(frame_id, 0.0, 0.0, CameraMode::ThirdPersonChase)
         .unwrap();

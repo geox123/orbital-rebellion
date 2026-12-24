@@ -300,6 +300,48 @@ fn aim_yaw_pitch(from: Vec3, to: Vec3) -> (f32, f32) {
 }
 
 #[test]
+fn coastal_watchtower_ledges_accept_grapples_from_the_terrace() {
+    let scene = SectorScene::load_glb(repo_path("assets/scenes/coastal_star_fort.glb")).unwrap();
+    let tuning = PilotTuning::load_ron(repo_path("assets/tuning/pilot.ron")).unwrap();
+    let mut sim = HeadlessSimulation::new(&scene, tuning);
+    let mut count = 0;
+    for anchor in &scene.grapple_anchors {
+        if anchor.kind != GrappleAnchorKind::Ledge {
+            continue;
+        }
+        count += 1;
+        let target = anchor.position;
+        let start = (target * 0.5).with_y(0.05);
+        let (yaw, pitch) = aim_yaw_pitch(start + Vec3::Y * sim.tuning().eye_height, target);
+        sim.set_pilot_pose(start, yaw, pitch);
+        settle(&mut sim, 10);
+        sim.step(
+            PilotInput {
+                grapple: true,
+                ..PilotInput::default()
+            },
+            FIXED_DT,
+        );
+        assert_eq!(
+            sim.snapshot().grapple_target,
+            Some(target),
+            "{}",
+            anchor.name
+        );
+        for _ in 0..90 {
+            if sim.snapshot().grapple_target.is_none() {
+                break;
+            }
+            sim.step(PilotInput::default(), FIXED_DT);
+        }
+        let snap = sim.snapshot();
+        assert!(snap.grapple_target.is_none());
+        assert!(snap.position.distance(target) < 2.2, "{}", anchor.name);
+    }
+    assert_eq!(count, 4);
+}
+
+#[test]
 fn grapple_latches_valid_anchors_and_reels_pilot_to_perches_and_frame_hatch() {
     let scene = SectorScene::load_glb(repo_path("assets/scenes/colonial_courtyard.glb")).unwrap();
     let tuning = PilotTuning::load_ron(repo_path("assets/tuning/pilot.ron")).unwrap();

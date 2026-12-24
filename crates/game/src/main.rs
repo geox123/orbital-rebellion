@@ -1,12 +1,26 @@
+mod atmosphere;
 mod audio;
+mod chassis;
 mod combat_visuals;
+mod deployment;
+mod impact;
+mod fonts;
+mod fracture;
 mod frame_visuals;
+mod graphics;
 mod hangar_ui;
+mod mantle;
 mod menu_ui;
+mod motion;
 mod net_steam;
+mod pilot_hud;
+mod practice;
 mod renderer;
+mod rig;
+mod showcase;
 mod story_ui;
 mod tactical_map;
+mod tools_of_war;
 mod watcher;
 
 use std::collections::HashSet;
@@ -17,11 +31,11 @@ use std::time::{Duration, Instant};
 
 use audio::KnoxRadioAudio;
 use combat_visuals::{
-    DynamicMeshes, ViewmodelState, append_infantry_bots, append_remote_pilots,
+    DynamicMeshes, RemotePilotPose, ViewmodelState, append_infantry_bots, append_remote_pilots,
     append_skyward_rail_beam, build_combat_visuals,
 };
 use frame_visuals::build_frame_visuals;
-use glam::{Mat4, Vec3, Vec4};
+use glam::Vec3;
 use menu_ui::{
     AppScreen, MatchEndedAction, MatchEndedState, MultiplayerModalAction, MultiplayerModalState,
     PauseAction, StagingLobbyAction, StagingLobbyState, StorySaveSummary, TitleAction,
@@ -31,16 +45,16 @@ use net_steam::{SharedSteamSession, SteamRelayClient, SteamRelayHost};
 use orbital_rebellion_engine::{
     ArmPoseSnapshot, ArmSide, BarnHangarProfile, CameraMode, ChassisPowerState,
     ClientConnectionState, ClientNetSession, ClientSessionCore, CombatEvent, DeploymentSector,
-    DroppedFrameWeaponSnapshot, DroppedWeaponSnapshot, DualScaleNavMaps, FIXED_DT, Faction,
-    FinaleConfig, FinaleEvent, FrameCombatEvent, FrameCombatSnapshot, FrameEvent, FrameModelKind,
-    FramePrototype, FrameSnapshot, FrameTuning, FrameVariantCatalog, GameMode, HeadlessSimulation,
-    HostNetSession, HostSessionCore, KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent,
-    KnoxPosture, KnoxSnapshot, LimbSocket, LobbyPlayerSummary, MAX_HUMAN_PLAYERS, MatchPhase,
-    NetInputFrame, PilotInput, PilotSnapshot, PilotTuning, PlayerId, PlayerNetState, RoomCode,
-    SectorScene, SeveredLimbDebrisSnapshot, SkirmishConfig, SkirmishEvent, StoryCampaignState,
-    StoryEvent, TacticalCommand, TraversalState, WeaponCatalog, WeaponSpec,
+    DualScaleNavMaps, FIXED_DT, Faction, FinaleConfig, FinaleEvent, FrameCombatEvent,
+    FrameCombatSnapshot, FrameEvent, FrameModelKind, FramePrototype, FrameSnapshot, FrameTuning,
+    FrameVariantCatalog, GameMode, HeadlessSimulation, HostNetSession, HostSessionCore,
+    KnoxBarkCatalog, KnoxBarkEvent, KnoxCoreState, KnoxEvent, KnoxPosture, LimbSocket,
+    LobbyPlayerSummary, MAX_HUMAN_PLAYERS, MatchPhase, NetInputFrame, PilotInput, PilotSnapshot,
+    PilotTuning, PlayerId, PlayerNetState, RoomCode, SectorScene, SkirmishConfig, SkirmishEvent,
+    StoryCampaignState, StoryEvent, TacticalCommand, TraversalState, WeaponCatalog,
     clamp_multiplayer_frame, normalize_frame_for_faction,
 };
+use pilot_hud::{HudParams, draw_pilot_hud};
 use renderer::{
     CameraView, CockpitOverlayState, FrameDrawCall, FrameStatus, GpuRenderer, RenderFrameParams,
 };
@@ -57,7 +71,7 @@ const CAMERA_BLEND_SEC: f32 = 0.35;
 
 struct AssetPaths {
     sky_shader: PathBuf,
-    toon_shader: PathBuf,
+    surface_shader: PathBuf,
     cockpit_shader: PathBuf,
     pilot_tuning: PathBuf,
     frame_tuning: PathBuf,
@@ -75,6 +89,7 @@ struct AssetPaths {
     star_fort_pilot_nav: PathBuf,
     star_fort_frame_nav: PathBuf,
     hangar_save_file: PathBuf,
+    graphics_file: PathBuf,
     story_save_file: PathBuf,
     minuteman_model: PathBuf,
     royal_dragoon_model: PathBuf,
@@ -105,7 +120,7 @@ impl AssetPaths {
         let root = resolve_asset_root(exe_dir.as_deref(), Some(Path::new(".")), &manifest_fallback);
         Self {
             sky_shader: root.join("assets/shaders/sky_crown.wgsl"),
-            toon_shader: root.join("assets/shaders/toon_outline.wgsl"),
+            surface_shader: root.join("assets/shaders/surface.wgsl"),
             cockpit_shader: root.join("assets/shaders/cockpit_crack.wgsl"),
             pilot_tuning: root.join("assets/tuning/pilot.ron"),
             frame_tuning: root.join("assets/tuning/frame.ron"),
@@ -123,6 +138,7 @@ impl AssetPaths {
             star_fort_pilot_nav: root.join("assets/nav/coastal_star_fort_pilot.nav"),
             star_fort_frame_nav: root.join("assets/nav/coastal_star_fort_frame.nav"),
             hangar_save_file: root.join("saves/barn_hangar_profile.ron"),
+            graphics_file: root.join("saves/graphics.ron"),
             story_save_file: root.join("saves/story_campaign.ron"),
             minuteman_model: root.join(FrameModelKind::Minuteman.default_glb_path()),
             royal_dragoon_model: root.join(FrameModelKind::RoyalDragoon.default_glb_path()),
@@ -269,7 +285,7 @@ impl GameNetRuntime {
         matches!(self, Self::UdpHost(_) | Self::SteamHost(_))
     }
 
-    fn hud_state(&self) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
+    fn hud_state(&self) -> (Vec<RemotePilotPose>, Option<String>, Option<String>) {
         match self {
             Self::UdpHost(h) => host_hud_state(&h.core, "UDP HOST"),
             Self::SteamHost(h) => {
@@ -281,12 +297,15 @@ impl GameNetRuntime {
     }
 }
 
-fn host_hud_state(core: &HostSessionCore, label: &str) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
+fn host_hud_state(
+    core: &HostSessionCore,
+    label: &str,
+) -> (Vec<RemotePilotPose>, Option<String>, Option<String>) {
     let remote = core
         .all_players()
         .into_iter()
         .filter(|p| p.player_id != PlayerId(1))
-        .map(|p| (Vec3::from_array(p.position), p.yaw))
+        .filter_map(|p| RemotePilotPose::on_foot(&p, Vec3::from_array(p.position)))
         .collect();
     let badge = format!(
         "ONLINE {label} — {}/{MAX_HUMAN_PLAYERS} PILOTS · CORE #1",
@@ -298,7 +317,7 @@ fn host_hud_state(core: &HostSessionCore, label: &str) -> (Vec<(Vec3, f32)>, Opt
 fn client_hud_state(
     core: &ClientSessionCore,
     label: &str,
-) -> (Vec<(Vec3, f32)>, Option<String>, Option<String>) {
+) -> (Vec<RemotePilotPose>, Option<String>, Option<String>) {
     match &core.state {
         ClientConnectionState::Connecting => {
             (Vec::new(), Some(format!("ONLINE {label} — CONNECTING...")), None)
@@ -314,7 +333,7 @@ fn client_hud_state(
                         let pos = core
                             .interpolated_remote_player(p.player_id, alpha)
                             .unwrap_or_else(|| Vec3::from_array(p.position));
-                        remote.push((pos, p.yaw));
+                        remote.extend(RemotePilotPose::on_foot(p, pos));
                     }
                 }
             }
@@ -602,6 +621,7 @@ fn launch_multiplayer_session(
     apply_active_loadout(&mut sim, &state.hangar_profile);
     configure_sector_mode(&mut sim, ActiveSector::ConcordValley, &scene);
     state.renderer.upload_scene(&scene);
+    state.dynamic_meshes.set_surfaces(&scene);
 
     let code = initial_room_code(Some(&rt), Some(mode));
     state.room_code = code;
@@ -635,6 +655,7 @@ struct AppState {
     window: Arc<Window>,
     renderer: GpuRenderer,
     egui_ctx: egui::Context,
+    graphics: graphics::GraphicsSettings,
     egui_state: egui_winit::State,
     sim: HeadlessSimulation,
     watcher: AssetWatcher,
@@ -659,6 +680,14 @@ struct AppState {
 
     dynamic_meshes: DynamicMeshes,
     frame_draws: Vec<FrameDrawCall>,
+    deployment: deployment::Deck,
+    sortie: Option<practice::Sortie>,
+    yard_layout: Option<SectorScene>,
+    melee_queue: bool,
+    melee_mouse: bool,
+    contact: impact::Feedback,
+    motion: motion::Motion,
+    check_stride: bool,
     hit_marker_timer: f32,
     kill_marker_timer: f32,
 
@@ -669,6 +698,7 @@ struct AppState {
     prev_snap: PilotSnapshot,
     prev_frames: Vec<FrameSnapshot>,
     prev_frame_combats: Vec<FrameCombatSnapshot>,
+    prev_belt: Option<(u32, f32)>,
     accumulator: f32,
     last_frame: Instant,
     start_time: Instant,
@@ -702,7 +732,45 @@ struct AppState {
     finale_subtitle: Option<String>,
 }
 
+/// Wall time between successful presents includes simulation, submission,
+/// driver back-pressure and scheduling. The scripted simulation clock stays
+/// independent of these measurements.
+#[derive(Default)]
+struct FrameTiming {
+    previous: Option<Instant>,
+    intervals: Vec<Duration>,
+}
+
+impl FrameTiming {
+    const WARMUP: u64 = 32;
+
+    fn presented(&mut self, frame: u64, now: Instant) {
+        if frame >= Self::WARMUP
+            && let Some(last) = self.previous.replace(now)
+        {
+            self.intervals.push(now.duration_since(last));
+        }
+    }
+
+    fn metrics(&mut self) -> Option<(f64, f64, f64)> {
+        let n = self.intervals.len();
+        let elapsed = self.intervals.iter().sum::<Duration>().as_secs_f64();
+        if n == 0 || elapsed == 0.0 {
+            return None;
+        }
+        self.intervals.sort_unstable();
+        let ms = |index: usize| self.intervals[index].as_secs_f64() * 1000.;
+        let median = (ms((n - 1) / 2) + ms(n / 2)) * 0.5;
+        let p95 = ms((n * 95).div_ceil(100) - 1);
+        Some((n as f64 / elapsed, median, p95))
+    }
+}
+
 struct App {
+    shot: Option<showcase::Shot>,
+    movie: Option<std::fs::File>,
+    capture_graphics: Option<graphics::GraphicsSettings>,
+    benchmark: Option<FrameTiming>,
     paths: AssetPaths,
     sector: ActiveSector,
     smoke_test_frames: Option<u64>,
@@ -725,6 +793,10 @@ impl App {
         startup_toast: Option<String>,
     ) -> Self {
         Self {
+            shot: None,
+            movie: None,
+            capture_graphics: None,
+            benchmark: None,
             paths,
             sector,
             smoke_test_frames,
@@ -754,8 +826,15 @@ impl ApplicationHandler for App {
             }
         };
         let attrs = Window::default_attributes()
-            .with_title(title)
+            .with_title(format!("{title}  ·  v{}", env!("CARGO_PKG_VERSION")))
             .with_inner_size(LogicalSize::new(1280.0, 720.0));
+        let attrs = if self.shot.is_some() {
+            attrs
+                .with_inner_size(winit::dpi::PhysicalSize::new(1600, 900))
+                .with_resizable(false)
+        } else {
+            attrs
+        };
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => {
@@ -766,7 +845,7 @@ impl ApplicationHandler for App {
         };
 
         let (scene_path, nav_paths) = self.paths.sector_paths(self.sector);
-        let scene = match SectorScene::load_glb(scene_path) {
+        let mut scene = match SectorScene::load_glb(scene_path) {
             Ok(s) => s,
             Err(e) => {
                 self.init_error = Some(e.to_string());
@@ -774,6 +853,9 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        if let Some(shot) = self.shot {
+            shot.dress_set(&mut scene);
+        }
         let tuning = match PilotTuning::load_ron(&self.paths.pilot_tuning) {
             Ok(t) => t,
             Err(e) => {
@@ -844,9 +926,12 @@ impl ApplicationHandler for App {
             &scene,
             &minuteman,
             &dragoon,
-            &self.paths.sky_shader,
-            &self.paths.toon_shader,
-            &self.paths.cockpit_shader,
+            [
+                &self.paths.sky_shader,
+                &self.paths.surface_shader,
+                &self.paths.cockpit_shader,
+            ],
+            self.benchmark.is_some(),
         ) {
             Ok(r) => r,
             Err(e) => {
@@ -857,6 +942,7 @@ impl ApplicationHandler for App {
         };
 
         let egui_ctx = egui::Context::default();
+        egui_ctx.set_fonts(fonts::game_fonts());
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -900,6 +986,41 @@ impl ApplicationHandler for App {
             sim.set_nav_maps(nav);
         }
         configure_sector_mode(&mut sim, self.sector, &scene);
+        // Reproducible camera checks go through the actual boarding and camera controls.
+        let test_view = match self.shot {
+            Some(showcase::Shot::Action) => Some("chase".to_owned()),
+            Some(_) => None,
+            None => env::var("ORBITAL_VIEW").ok(),
+        };
+        if self.smoke_test_frames.is_some()
+            && self.sector == ActiveSector::Courtyard
+            && let Some(view) = test_view
+            && matches!(view.as_str(), "chase" | "cockpit" | "stride")
+            && let Some(frame) = sim.frames().first()
+        {
+            sim.set_pilot_pose(frame.position + Vec3::new(0.0, 0.05, 2.2), frame.yaw, -0.12);
+            sim.step(
+                PilotInput {
+                    interact: true,
+                    ..Default::default()
+                },
+                FIXED_DT,
+            );
+            sim.step(
+                PilotInput {
+                    toggle_camera: view == "cockpit",
+                    ..Default::default()
+                },
+                FIXED_DT,
+            );
+            assert!(
+                sim.active_frame().is_some(),
+                "smoke test failed to board a Frame"
+            );
+        }
+        if let Some(shot) = self.shot {
+            shot.prepare_scene(&mut sim, &scene);
+        }
         let knox_audio = KnoxRadioAudio::new();
         let prev_snap = sim.snapshot();
         let prev_frames = sim.frames();
@@ -912,7 +1033,7 @@ impl ApplicationHandler for App {
         };
         let watcher = AssetWatcher::new(WatchedPaths {
             sky_shader: self.paths.sky_shader.clone(),
-            toon_shader: self.paths.toon_shader.clone(),
+            surface_shader: self.paths.surface_shader.clone(),
             cockpit_shader: self.paths.cockpit_shader.clone(),
             pilot_tuning: self.paths.pilot_tuning.clone(),
             frame_tuning: self.paths.frame_tuning.clone(),
@@ -962,6 +1083,9 @@ impl ApplicationHandler for App {
             window,
             renderer,
             egui_ctx,
+            graphics: self
+                .capture_graphics
+                .unwrap_or_else(|| graphics::GraphicsSettings::load(&self.paths.graphics_file)),
             egui_state,
             sim,
             watcher,
@@ -982,8 +1106,18 @@ impl ApplicationHandler for App {
             jettison_queued: false,
             knox_posture_queued: None,
             cycle_knox_posture_queued: false,
-            dynamic_meshes: DynamicMeshes::default(),
+            dynamic_meshes: DynamicMeshes::for_scene(&scene),
             frame_draws: Vec::new(),
+            deployment: deployment::Deck::default(),
+            sortie: None,
+            yard_layout: None,
+            melee_queue: false,
+            melee_mouse: false,
+            contact: impact::Feedback::default(),
+            motion: motion::Motion::default(),
+            check_stride: self.smoke_test_frames.is_some()
+                && self.sector == ActiveSector::Courtyard
+                && env::var("ORBITAL_VIEW").as_deref() == Ok("stride"),
             hit_marker_timer: 0.0,
             kill_marker_timer: 0.0,
             last_cam_key: (prev_snap.active_frame_id, prev_snap.camera_mode),
@@ -992,6 +1126,7 @@ impl ApplicationHandler for App {
             prev_snap,
             prev_frames,
             prev_frame_combats,
+            prev_belt: None,
             accumulator: 0.0,
             last_frame: Instant::now(),
             start_time: Instant::now(),
@@ -1025,6 +1160,13 @@ impl ApplicationHandler for App {
             overdrive_queued: false,
             finale_subtitle: None,
         });
+        if let Some(shot) = self.shot
+            && let Some(state) = self.state.as_mut()
+            && let Err(err) = shot.practice(state, &self.paths)
+        {
+            self.init_error = Some(err);
+            event_loop.exit();
+        }
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -1032,6 +1174,22 @@ impl ApplicationHandler for App {
             return;
         };
 
+        // Ignore gameplay and menu hotkeys during a timed shot. Closing the
+        // window or pressing Escape aborts the comparison before the next run.
+        if self.benchmark.is_some() {
+            match &event {
+                WindowEvent::CloseRequested
+                | WindowEvent::RedrawRequested
+                | WindowEvent::Resized(_) => {}
+                WindowEvent::KeyboardInput { event, .. }
+                    if event.physical_key == PhysicalKey::Code(KeyCode::Escape) =>
+                {
+                    event_loop.exit();
+                    return;
+                }
+                _ => return,
+            }
+        }
         let _ = state.egui_state.on_window_event(&state.window, &event);
 
         match event {
@@ -1044,6 +1202,8 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(size) => state.renderer.resize(size.width, size.height),
             WindowEvent::Focused(false) => {
+                state.melee_queue = false;
+                state.melee_mouse = false;
                 set_cursor_capture(&state.window, &mut state.cursor_captured, false);
                 state.keys.clear();
                 state.fire_held = false;
@@ -1093,12 +1253,23 @@ impl ApplicationHandler for App {
                     state.rmb_held = false;
                 }
             }
+            WindowEvent::MouseInput { state: button, button: MouseButton::Middle, .. } => {
+                state.melee_mouse = button == ElementState::Pressed && state.cursor_captured
+                    && state.screen == AppScreen::Playing && state.sim.active_frame().is_some();
+                state.melee_queue |= state.melee_mouse;
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     match event.state {
                         ElementState::Pressed => {
                             if code == KeyCode::Escape && !event.repeat {
+                                if menu_ui::dismiss_graphics(&state.egui_ctx) {
+                                    return;
+                                }
+                                state.melee_queue = false;
+                                state.melee_mouse = false;
                                 match state.screen {
+                                    AppScreen::Deployment => state.screen = AppScreen::TitleMenu,
                                     AppScreen::Playing => {
                                         if state.tactical_map_open {
                                             state.tactical_map_open = false;
@@ -1141,7 +1312,7 @@ impl ApplicationHandler for App {
                             } else if code == KeyCode::F5 && !event.repeat {
                                 let all = ChangedAssets {
                                     sky_shader: true,
-                                    toon_shader: true,
+                                    surface_shader: true,
                                     cockpit_shader: true,
                                     pilot_tuning: true,
                                     frame_tuning: true,
@@ -1166,10 +1337,28 @@ impl ApplicationHandler for App {
                                     );
                                     state.fire_held = false;
                                 }
+                            } else if code == KeyCode::F3 && !event.repeat
+                                && state.net_runtime.is_none() && state.story_campaign.is_none()
+                                && !state.hangar_ui_open
+                            {
+                                if let Err(err) = practice::open(state, &self.paths) {
+                                    state.toast = Some((err, Instant::now()));
+                                }
+                            } else if code == KeyCode::KeyT && !event.repeat
+                                && !state.hangar_ui_open && state.net_runtime.is_none()
+                                && let Some(order) = state.sortie.filter(|s| s.yard)
+                            {
+                                if let Err(err) = practice::deploy(state, &self.paths, order, true) {
+                                    state.toast = Some((err, Instant::now()));
+                                }
                             } else if code == KeyCode::Space && !event.repeat {
                                 state.jump_queued = true;
                             } else if code == KeyCode::KeyF && !event.repeat {
-                                state.grapple_queued = true;
+                                if state.sim.active_frame().is_some() && state.net_runtime.is_none() {
+                                    state.melee_queue = true;
+                                } else {
+                                    state.grapple_queued = true;
+                                }
                             } else if code == KeyCode::KeyR && !event.repeat {
                                 state.reload_queued = true;
                             } else if code == KeyCode::KeyE && !event.repeat {
@@ -1225,7 +1414,8 @@ impl ApplicationHandler for App {
                                     if let Some(ref mut camp) = state.story_campaign {
                                         camp.hangar_profile.harvest_combat_salvage(&state.sim);
                                         let _ = camp.save_ron(&self.paths.story_save_file);
-                                    } else {
+                                    } else if !state.sortie.is_some_and(|s| s.yard) {
+                                        // A resettable sparring partner cannot generate persistent salvage.
                                         state.hangar_profile.harvest_combat_salvage(&state.sim);
                                         let _ = state.hangar_profile.save_ron(&self.paths.hangar_save_file);
                                     }
@@ -1248,12 +1438,26 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 let now = Instant::now();
-                let dt = now.duration_since(state.last_frame).as_secs_f32().min(MAX_FRAME_DT);
+                let dt = if let Some(shot) = self.shot {
+                    let frame = state.frames_rendered as f32;
+                    (shot.tick(frame + 1.) - shot.tick(frame)) * FIXED_DT
+                } else {
+                    now.duration_since(state.last_frame)
+                        .as_secs_f32()
+                        .min(MAX_FRAME_DT)
+                };
                 state.last_frame = now;
                 if dt > 1e-4 {
                     state.fps_smooth = state.fps_smooth * 0.9 + (1.0 / dt) * 0.1;
                 }
 
+                if let Some(showcase::Shot::Rehearsal) = self.shot
+                    && let Err(err) = showcase::rehearse(state, &self.paths)
+                {
+                    self.init_error = Some(err);
+                    event_loop.exit();
+                    return;
+                }
                 let changed = state.watcher.poll();
                 if changed.any() {
                     apply_reloads(state, &self.paths, changed);
@@ -1282,9 +1486,20 @@ impl ApplicationHandler for App {
                         state.prev_snap = snap_sim.snapshot();
                         state.prev_frames = snap_sim.frames();
                         state.prev_frame_combats = snap_sim.frame_combat_snapshots();
+                        state.prev_belt = snap_sim.belt_tool_pose();
                     }
                     let in_active_play = state.screen == AppScreen::Playing;
-                    let input = if in_active_play {
+                    let input = if let Some(shot) = self.shot {
+                        shot.input(state.frames_rendered)
+                    } else if state.check_stride {
+                        PilotInput {
+                            move_forward: 1.0,
+                            fire: self
+                                .smoke_test_frames
+                                .is_some_and(|n| n <= state.frames_rendered + 2),
+                            ..Default::default()
+                        }
+                    } else if in_active_play {
                         build_pilot_input(state)
                     } else {
                         PilotInput::default()
@@ -1314,10 +1529,40 @@ impl ApplicationHandler for App {
                         )
                     });
                     if in_active_play && !is_net_client && !is_net_host && !story_failed {
+                        let intact = state.sim.broken_cover().len();
+                        let (held, pressed) = if let Some(shot) = self.shot {
+                            shot.melee(state.frames_rendered)
+                        } else {
+                            (state.melee_mouse || state.keys.contains(&KeyCode::KeyF), state.melee_queue)
+                        };
+                        state.sim.set_melee_input(held, pressed);
                         state.sim.step(input, FIXED_DT);
+                        state.contact.tick(&mut state.sim, &mut state.knox_audio, &mut state.hit_marker_timer);
+                        if let Some(part) = state
+                            .sim
+                            .broken_cover()
+                            .iter()
+                            .skip(intact)
+                            .find(|p| fracture::is_root(&p.name))
+                        {
+                            state.knox_audio.play_collapse(
+                                part.name.starts_with("BridgeDeck"),
+                                part.name.starts_with("Foundry"),
+                                part.impact.distance(state.last_rendered_cam.eye),
+                            );
+                        }
                     }
                     for ev in state.sim.drain_events() {
                         match ev {
+                            CombatEvent::WeaponFired { origin, end, .. } => {
+                                state
+                                    .knox_audio
+                                    .play_shot(state.sim.active_frame().is_some());
+                                if let Some(frame) = state.sim.active_frame() {
+                                    state.motion.fire(frame.id);
+                                    state.dynamic_meshes.frame_shot(frame.id, origin, end);
+                                }
+                            }
                             CombatEvent::DummyDamaged { .. } => {
                                 state.hit_marker_timer = 0.14;
                             }
@@ -1477,6 +1722,7 @@ impl ApplicationHandler for App {
                         state.knox_audio.set_music_intensity(sk.combat_intensity, 0.0);
                     }
                     state.pending_look = (0.0, 0.0);
+                    state.melee_queue = false;
                     state.jump_queued = false;
                     state.grapple_queued = false;
                     state.reload_queued = false;
@@ -1643,7 +1889,11 @@ impl ApplicationHandler for App {
                     state.toast = Some(("DEPLOYED TO CONCORD VALLEY".to_string(), Instant::now()));
                 }
 
-                let time_sec = state.start_time.elapsed().as_secs_f32();
+                let time_sec = if let Some(shot) = self.shot {
+                    shot.tick(state.frames_rendered as f32) * FIXED_DT
+                } else {
+                    state.start_time.elapsed().as_secs_f32()
+                };
                 if state.screen == AppScreen::MultiplayerModal
                     && state.steam_session.is_online()
                     && (time_sec - state.mp_modal.last_friends_refresh_sec) >= 5.0
@@ -1678,7 +1928,7 @@ impl ApplicationHandler for App {
                     state.prev_snap.pitch = curr.pitch;
                 }
                 let alpha = (state.accumulator / FIXED_DT).clamp(0.0, 1.0);
-                let yaw = state.prev_snap.yaw + (curr.yaw - state.prev_snap.yaw) * alpha;
+                let yaw = lerp_angle(state.prev_snap.yaw, curr.yaw, alpha);
                 let base_pitch =
                     state.prev_snap.pitch + (curr.pitch - state.prev_snap.pitch) * alpha;
                 let recoil_pitch = state.prev_snap.recoil_pitch_offset
@@ -1724,22 +1974,29 @@ impl ApplicationHandler for App {
 
                 let in_menu_backdrop = matches!(
                     state.screen,
-                    AppScreen::TitleMenu | AppScreen::StagingLobby
+                    AppScreen::TitleMenu | AppScreen::Deployment | AppScreen::StagingLobby
                 ) || (state.screen == AppScreen::MultiplayerModal
                     && !state.mp_return_to_pause
                     && !state.mp_return_to_lobby);
                 let in_lobby_backdrop = state.screen == AppScreen::StagingLobby
                     || (state.screen == AppScreen::MultiplayerModal && state.mp_return_to_lobby);
-                let (camera, blend_t) = if in_lobby_backdrop
+                let (camera, blend_t) = if state.screen == AppScreen::Deployment {
+                    state.cam_blend = None;
+                    if let Some(showcase::Shot::Deck) = self.shot {
+                        showcase::turntable(&mut state.deployment, state.frames_rendered);
+                    }
+                    (state.deployment.camera(time_sec), 1.0)
+                } else if in_lobby_backdrop
                     && state.current_sector == ActiveSector::ConcordValley
                 {
                     state.cam_blend = None;
                     (concord_valley_lobby_camera(time_sec), 1.0)
-                } else if in_menu_backdrop
-                    && state.current_sector == ActiveSector::BarnHangar
-                {
+                } else if in_menu_backdrop && state.current_sector == ActiveSector::BarnHangar {
                     state.cam_blend = None;
                     (barn_hangar_orbit_camera(time_sec), 1.0)
+                } else if state.hangar_ui_open && state.current_sector == ActiveSector::BarnHangar {
+                    state.cam_blend = None;
+                    (menu_ui::barn_hangar_refit_camera(), 1.0)
                 } else {
                     let cam_key = (curr.active_frame_id, curr.camera_mode);
                     if cam_key != state.last_cam_key {
@@ -1769,9 +2026,15 @@ impl ApplicationHandler for App {
                         (target_camera, 1.0)
                     }
                 };
-                state.last_rendered_cam = camera;
-
-                let view_proj = state.renderer.view_proj_matrix(camera);
+                let camera = if let Some(shot) = self.shot {
+                    let last = self.smoke_test_frames.unwrap_or(1).saturating_sub(1).max(1);
+                    let u = state.frames_rendered as f32 / last as f32;
+                    shot.camera(u, active_sim, active_frame, camera)
+                } else {
+                    camera
+                };
+                let camera = fracture::shake(camera, active_sim.broken_cover());
+                let camera = state.contact.shake(camera);
                 let grapple_hint = if curr.active_frame_id.is_some() || curr.grapple_target.is_some()
                 {
                     None
@@ -1787,6 +2050,13 @@ impl ApplicationHandler for App {
                 let nearby_frame_weapon = active_sim.nearby_dropped_frame_weapon();
                 let nearby_debris = active_sim.nearby_salvageable_debris();
                 let raw_combats = active_sim.frame_combat_snapshots();
+                if let Some(id) = curr.active_frame_id
+                    && let Some(t) = fracture::charge_time(active_sim)
+                {
+                    state.motion.breach(id, t);
+                }
+                state.motion.melee(active_sim.melee_pose());
+                let mut strides = state.motion.step(&frames, dt);
                 let combats: Vec<FrameCombatSnapshot> = raw_combats
                     .iter()
                     .map(|c| {
@@ -1807,13 +2077,72 @@ impl ApplicationHandler for App {
                             interp.right_arm_pose =
                                 lerp_arm_pose(prev.right_arm_pose, c.right_arm_pose, alpha);
                         }
+                        frame_visuals::seat_arms(&mut interp);
+                        if state.current_sector == ActiveSector::BarnHangar
+                            || frames.iter().any(|f| {
+                                f.id == c.frame_id
+                                    && f.power == ChassisPowerState::Inert
+                                    && !c.downed
+                            })
+                        {
+                            let preview = match self.shot {
+                                Some(showcase::Shot::Grip(kind)) => Some((kind, 0.)),
+                                Some(showcase::Shot::Hangar(i) | showcase::Shot::Portrait(i)) => {
+                                    Some((FrameModelKind::ROSTER_ALL[i], 0.))
+                                }
+                                _ if state.screen == AppScreen::Deployment => {
+                                    Some((state.deployment.kind, state.deployment.turn()))
+                                }
+                                _ => None,
+                            };
+                            if let Some((kind, turn)) = preview {
+                                interp = FrameCombatSnapshot::new_from_variant(
+                                    interp.frame_id,
+                                    active_sim.frame_variants().spec(kind),
+                                    interp.position,
+                                    interp.yaw + turn,
+                                );
+                            }
+                            frame_visuals::rest_in_foundry(&mut interp, time_sec);
+                        } else if frames.iter().any(|f| {
+                            f.id == c.frame_id
+                                && matches!(f.power, ChassisPowerState::Powered { .. })
+                        }) {
+                            frame_visuals::brace_weapon(&mut interp, time_sec);
+                        }
+                        chassis::align(&mut interp);
+                        if curr.active_frame_id == Some(c.frame_id) {
+                            state
+                                .dynamic_meshes
+                                .recoil(&mut interp, active_sim.active_tracers());
+                        }
+                        if let Some(stride) = strides.get_mut(&c.frame_id) {
+                            stride.stagger(active_sim.stagger(c.frame_id));
+                            if let Some((id, lift)) = active_sim.belt_tool_pose()
+                                && id == c.frame_id
+                            {
+                                let prev = state.prev_belt.filter(|b| b.0 == id).map_or(0., |b| b.1);
+                                stride.lift = prev + (lift - prev) * alpha;
+                            }
+                            state.motion.ground(stride, &interp, active_sim, camera.eye, dt);
+                            stride.brace(&mut interp);
+                        }
                         interp
                     })
                     .collect();
+                let camera = match (self.shot, combats.first()) {
+                    (Some(showcase::Shot::Grip(_)), Some(c)) => {
+                        showcase::grip_camera(c.right_arm_pose, state.frames_rendered)
+                    }
+                    _ => camera,
+                };
+                state.last_rendered_cam = camera;
+                let view_proj = state.renderer.view_proj_matrix(camera);
                 let active_combat = curr
                     .active_frame_id
                     .and_then(|id| combats.iter().find(|c| c.frame_id == id).copied());
-                let show_cockpit = curr.camera_mode == CameraMode::FirstPersonCockpit
+                let show_cockpit = !state.hangar_ui_open
+                    && curr.camera_mode == CameraMode::FirstPersonCockpit
                     && curr.active_frame_id.is_some()
                     && blend_t >= 0.55;
                 let skip_frame_id = if show_cockpit {
@@ -1847,22 +2176,64 @@ impl ApplicationHandler for App {
                 let hazards = active_sim.socket_hazards();
                 let vm = ViewmodelState {
                     camera,
+                    // A lingering tracer must not follow the now-empty trigger hand.
+                    frame: active_combat.as_ref().filter(|c| {
+                        !strides.get(&c.frame_id).is_some_and(|s| {
+                            s.belt.is_some_and(|draw| draw.supported_rifle.is_some())
+                        })
+                    }),
+                    cockpit: show_cockpit,
                     weapon: curr.weapon,
                     spec: &weapon_spec,
                     move_speed,
                     grounded: curr.grounded,
+                    traversal: curr.traversal,
+                    mantle: active_sim.pilot_mantle(),
+                    vertical_speed: curr.velocity.y,
+                    particles: state.graphics.particles,
+                    dt,
                     time_sec,
-                    hide_viewmodel: curr.active_frame_id.is_some() || in_menu_backdrop,
+                    core_in_hand: curr.has_lantern_core
+                        && nearby_frame.is_some_and(|f| f.power == ChassisPowerState::Inert)
+                        && nearby_pickup.is_none(),
+                    hide_viewmodel: self.shot.is_some_and(|shot| !shot.pilot_view())
+                        || curr.active_frame_id.is_some()
+                        || in_menu_backdrop
+                        || state.hangar_ui_open
+                        || in_lobby_backdrop,
                 };
+                let mut skirmish_snap = active_sim.skirmish_snapshot();
+                let net_snapshot = state
+                    .net_runtime
+                    .as_ref()
+                    .and_then(GameNetRuntime::client_core)
+                    .and_then(|core| core.latest_snapshot.as_ref());
+                let infantry = skirmish_snap
+                    .as_ref()
+                    .filter(|_| net_snapshot.is_none())
+                    .map_or(&[][..], |sk| &sk.infantry[..]);
+                let storm_detail = state.graphics.particles == 2
+                    && state.graphics.global_illumination
+                    && state.graphics.enhanced_reflections;
+                state.dynamic_meshes.storm_detail = storm_detail;
                 build_combat_visuals(
                     &mut state.dynamic_meshes,
                     &vm,
                     &dummies,
                     &pickups,
                     tracers,
-                    &frames,
-                    skip_frame_id,
+                    infantry,
                 );
+                state.contact.draw(&mut state.dynamic_meshes, camera, state.graphics.particles);
+                let broken = active_sim.broken_cover();
+                state.renderer.set_broken_cover(
+                    broken,
+                    &mut state.dynamic_meshes,
+                    camera.eye,
+                    state.graphics.particles,
+                    active_frame.map(|f| f.position),
+                );
+                fracture::append(&mut state.dynamic_meshes, broken, state.graphics.particles);
                 let finale_snap = active_sim.finale_snapshot();
                 let overloaded_frame_id = finale_snap
                     .filter(|f| f.core_overloaded)
@@ -1873,14 +2244,33 @@ impl ApplicationHandler for App {
                     &mut state.dynamic_meshes.outlined_indices,
                     &frames,
                     &combats,
+                    &strides,
                     &debris,
                     &dropped_frame_weapons,
-                    &hazards,
                     state.sim.frame_variants(),
                     skip_frame_id,
                     overloaded_frame_id,
                     time_sec,
+                    camera.eye,
                 );
+                for c in &combats {
+                    if skip_frame_id == Some(c.frame_id) {
+                        continue;
+                    }
+                    let speed = frames
+                        .iter()
+                        .find(|f| f.id == c.frame_id)
+                        .map_or(0., |f| f.velocity.length());
+                    let stride = strides.get(&c.frame_id).copied().unwrap_or_default();
+                    let mut cloth = *c;
+                    if stride.belt.is_some() {
+                        // Both elbows are already solved. Cloth follows the same
+                        // pauldron as the mesh, including the handoff at the hip.
+                        cloth.primary_weapon = None;
+                    }
+                    state.motion.mantle(&mut state.dynamic_meshes, &cloth, time_sec, speed, dt);
+                    tools_of_war::append(&mut state.dynamic_meshes, c, stride);
+                }
                 if let Some(ref fin) = finale_snap
                     && let Some(beam) = fin.active_skyward_beam
                 {
@@ -1888,10 +2278,7 @@ impl ApplicationHandler for App {
                 }
                 let storm_flagship_factor =
                     finale_snap.map_or(0.0, |f| f.storm_flagship_factor);
-                let mut skirmish_snap = active_sim.skirmish_snapshot();
-                if let Some(c_core) = state.net_runtime.as_ref().and_then(GameNetRuntime::client_core)
-                    && let Some(net_snap) = &c_core.latest_snapshot
-                {
+                if let Some(net_snap) = net_snapshot {
                     if let Some(ref mut sk) = skirmish_snap {
                         sk.militia_tickets = net_snap.militia_tickets;
                         sk.crown_tickets = net_snap.crown_tickets;
@@ -1918,17 +2305,13 @@ impl ApplicationHandler for App {
                             respawn_timer: 0.0,
                         })
                         .collect();
-                    append_infantry_bots(&mut state.dynamic_meshes, &net_inf);
-                } else if let Some(ref sk) = skirmish_snap {
-                    append_infantry_bots(&mut state.dynamic_meshes, &sk.infantry);
+                    append_infantry_bots(&mut state.dynamic_meshes, &net_inf, &[]);
                 }
                 let (remote_pilots, net_hud_badge, net_disconnect_reason) = state
                     .net_runtime
                     .as_ref()
                     .map_or((Vec::new(), None, None), GameNetRuntime::hud_state);
-                if !remote_pilots.is_empty() {
-                    append_remote_pilots(&mut state.dynamic_meshes, &remote_pilots);
-                }
+                append_remote_pilots(&mut state.dynamic_meshes, &remote_pilots);
                 if let Some(reason) = net_disconnect_reason.clone() {
                     leave_multiplayer_to_title(
                         state,
@@ -1937,12 +2320,26 @@ impl ApplicationHandler for App {
                     );
                     return;
                 }
-                state.renderer.upload_dynamic_meshes(
-                    &state.dynamic_meshes.outlined_verts,
-                    &state.dynamic_meshes.outlined_indices,
-                    &state.dynamic_meshes.tracer_verts,
-                    &state.dynamic_meshes.tracer_indices,
-                );
+                if state.graphics.particles != 0 {
+                    frame_visuals::append_exhaust(
+                        &mut state.dynamic_meshes,
+                        &frames,
+                        &combats,
+                        skip_frame_id,
+                        &hazards,
+                        camera,
+                        time_sec,
+                    );
+                    atmosphere::append_atmosphere(
+                        &mut state.dynamic_meshes,
+                        state.current_sector,
+                        camera,
+                        time_sec,
+                        state.graphics.particles,
+                        storm_detail.then_some(active_sim),
+                    );
+                }
+                state.renderer.upload_dynamic_meshes(&state.dynamic_meshes);
 
                 // Throttled 480x270 10 Hz overhead PiP recon preview strictly while map is open.
                 if state.tactical_map_open
@@ -1985,6 +2382,7 @@ impl ApplicationHandler for App {
                 let mut hangar_res = hangar_ui::HangarUiResult::default();
                 let mut story_res = story_ui::StoryUiResult::default();
                 let mut title_action = TitleAction::None;
+                let mut deployment_action = deployment::Action::None;
                 let mut mp_modal_action = MultiplayerModalAction::None;
                 let mut lobby_action = StagingLobbyAction::None;
                 let mut pause_action = PauseAction::None;
@@ -2014,8 +2412,15 @@ impl ApplicationHandler for App {
                     };
                 let pip_tex = state.renderer.pip_texture_id();
                 let raw_input = state.egui_state.take_egui_input(&state.window);
+                let previous_graphics = state.graphics;
                 let egui_output = state.egui_ctx.run_ui(raw_input, |ui| {
+                    if self.shot.is_some_and(|shot| !shot.with_ui()) {
+                        return;
+                    }
                     match state.screen {
+                        AppScreen::Deployment => {
+                            deployment_action = state.deployment.draw(ui.ctx(), state.sim.frame_variants());
+                        }
                         AppScreen::TitleMenu => {
                             title_action = menu_ui::draw_title_menu(
                                 ui.ctx(),
@@ -2095,6 +2500,17 @@ impl ApplicationHandler for App {
                         }
                         AppScreen::Playing | AppScreen::Paused | AppScreen::MatchEnded => {
                     let params = HudParams {
+                        sector: state.current_sector,
+                        melee: active_sim.melee_pose(),
+                        belt: active_sim.belt_tool_pose(),
+                        solo: state.net_runtime.is_none(),
+                        yard: state.sortie.is_some_and(|s| s.yard),
+                        broken: broken.len(),
+                        skirmish: skirmish_snap.as_ref(),
+                        local_player: online_hud_players.1.iter().find(|p| Some(p.player_id) == online_hud_players.0),
+                        frames: &frames,
+                        story: state.game_mode == GameMode::SoloStory,
+                        show_help: state.keys.contains(&KeyCode::F1),
                         snap: curr,
                         weapon_spec: &weapon_spec,
                         nearby_pickup: nearby_pickup.as_ref(),
@@ -2114,7 +2530,9 @@ impl ApplicationHandler for App {
                         time_sec,
                         frame_tuning: state.sim.frame_tuning(),
                     };
-                    draw_pilot_hud(ui, &params);
+                    if !state.hangar_ui_open && !state.tactical_map_open {
+                        draw_pilot_hud(ui, &params);
+                    }
                     if let Some(ref sk) = skirmish_snap {
                         if let orbital_rebellion_engine::MatchOutcome::Victory { winner } = sk.outcome {
                             let is_win = winner == sk.pilot_faction;
@@ -2129,7 +2547,7 @@ impl ApplicationHandler for App {
                                 egui::Color32::from_rgb(248, 118, 118)
                             };
                             egui::Area::new(egui::Id::unique("skirmish_outcome"))
-                                .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
+                                .anchor(egui::Align2::CENTER_TOP, [0.0, ui.ctx().content_rect().height() * 0.19])
                                 .show(ui.ctx(), |ui| {
                                     egui::Frame::new()
                                         .fill(egui::Color32::from_rgba_unmultiplied(18, 16, 22, 228))
@@ -2141,33 +2559,6 @@ impl ApplicationHandler for App {
                                         });
                                 });
                         }
-                        egui::Area::new(egui::Id::unique("skirmish_tickets"))
-                            .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
-                            .show(ui.ctx(), |ui| {
-                                let zones_text: String = sk
-                                    .zones
-                                    .iter()
-                                    .map(|z| {
-                                        let tag = match z.owner {
-                                            Some(Faction::ContinentalMilitia) => "M",
-                                            Some(Faction::OrbitalCrown) => "C",
-                                            None => "-",
-                                        };
-                                        format!("[{}:{tag}]", z.id.label())
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join(" ");
-                                egui::Frame::new()
-                                    .fill(egui::Color32::from_rgba_unmultiplied(18, 20, 26, 195))
-                                    .corner_radius(4.0)
-                                    .inner_margin(egui::Margin::symmetric(12, 4))
-                                    .show(ui, |ui| {
-                                        ui.label(format!(
-                                            "MIL {:.0}  |  {zones_text}  |  CRN {:.0}   [TAB] MAP",
-                                            sk.militia_tickets, sk.crown_tickets
-                                        ));
-                                    });
-                            });
                         if state.tactical_map_open {
                             let res = tactical_map::draw_tactical_map(
                                 ui.ctx(),
@@ -2182,31 +2573,10 @@ impl ApplicationHandler for App {
                             close_map = res.close_requested;
                         }
                     }
-                    if state.game_mode == GameMode::SoloStory
+                    if state.game_mode == GameMode::SoloStory && !state.hangar_ui_open
                         && let Some(ref camp) = state.story_campaign
                     {
                         story_res = story_ui::draw_story_hud(ui.ctx(), camp);
-                    }
-                    if let Some(af) = active_frame
-                        && af.kind == FrameModelKind::Prototype
-                    {
-                        let od = af.overdrive;
-                        let label = if od.is_active() {
-                            format!("OVERDRIVE ACTIVE ({:.1}s)", od.active_remaining)
-                        } else if od.cooldown_remaining > 0.0 {
-                            format!("OVERDRIVE VENTING ({:.1}s)", od.cooldown_remaining)
-                        } else {
-                            "OVERDRIVE READY [Z]".to_string()
-                        };
-                        egui::Area::new(egui::Id::unique("overdrive_gauge"))
-                            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
-                            .show(ui.ctx(), |ui| {
-                                ui.add(
-                                    egui::ProgressBar::new(od.heat)
-                                        .desired_width(220.0)
-                                        .text(label),
-                                );
-                            });
                     }
                     if let Some(af) = active_frame
                         && af.kind == FrameModelKind::Prototype
@@ -2404,11 +2774,39 @@ impl ApplicationHandler for App {
                         }
                     }
                     if let Some(msg) = toast_text.as_deref() {
-                        menu_ui::draw_toast(ui.ctx(), msg);
+                        menu_ui::draw_toast(ui.ctx(), msg, show_cockpit);
+                    }
+                    if matches!(state.screen, AppScreen::TitleMenu | AppScreen::Paused) {
+                        menu_ui::draw_graphics(ui.ctx(), &mut state.graphics);
                     }
                 });
+                if self.smoke_test_frames.is_none()
+                    && previous_graphics != state.graphics
+                    && let Err(error) = state.graphics.save(&self.paths.graphics_file)
+                {
+                    eprintln!("[graphics] {error}");
+                    state.toast = Some((
+                        "Graphics applied but could not be saved".into(),
+                        Instant::now(),
+                    ));
+                }
+                match deployment_action {
+                    deployment::Action::None => {}
+                    deployment::Action::Back => state.screen = AppScreen::TitleMenu,
+                    deployment::Action::Deploy => {
+                        let order = practice::Sortie::from_deck(&state.deployment);
+                        if let Err(err) = practice::deploy(state, &self.paths, order, true) {
+                            state.toast = Some((err, Instant::now()));
+                        }
+                    }
+                }
                 match title_action {
                     TitleAction::None => {}
+                    TitleAction::OpenDeployment => {
+                        if let Err(err) = practice::open(state, &self.paths) {
+                            state.toast = Some((err, Instant::now()));
+                        }
+                    }
                     TitleAction::ContinueStory => {
                         match StoryCampaignState::load_ron(&self.paths.story_save_file) {
                             Ok(mut camp) => {
@@ -2899,9 +3297,15 @@ impl ApplicationHandler for App {
 
                 let ppp = state.window.scale_factor() as f32;
                 match state.renderer.render_frame(RenderFrameParams {
+                    movie: self.movie.as_mut(),
+                    capture: self.benchmark.is_none()
+                        && self.smoke_test_frames == Some(state.frames_rendered + 1),
+                    graphics: state.graphics,
+                    indoors: state.current_sector == ActiveSector::BarnHangar,
                     camera,
                     time_sec,
                     frame_draws: &state.frame_draws,
+                    lights: state.dynamic_meshes.lights,
                     cockpit_overlay,
                     storm_flagship_factor,
                     egui_output,
@@ -2910,13 +3314,35 @@ impl ApplicationHandler for App {
                 }) {
                     FrameStatus::Rendered => {
                         state.frames_rendered += 1;
+                        if let Some(timing) = &mut self.benchmark {
+                            timing.presented(state.frames_rendered, Instant::now());
+                        }
                         if let Some(target) = self.smoke_test_frames
                             && state.frames_rendered >= target
                         {
+                            if let Some(mut timing) = self.benchmark.take() {
+                                let Some((fps, median, p95)) = timing.metrics() else {
+                                    self.init_error = Some("No timed frame intervals".into());
+                                    event_loop.exit();
+                                    return;
+                                };
+                                println!(
+                                    "FRAME_TIMING preset={} shot={} warmup={} samples={} present={:?} avg_fps={fps:.2} median_ms={median:.3} p95_ms={p95:.3}",
+                                    env::var("ORBITAL_PRESET").unwrap_or_default(),
+                                    env::var("ORBITAL_SHOT").unwrap_or_default(),
+                                    FrameTiming::WARMUP,
+                                    timing.intervals.len(),
+                                    state.renderer.present_mode(),
+                                );
+                            }
                             println!(
-                                "SMOKE_TEST_OK adapter=\"{}\" frames={}",
+                                "SMOKE_TEST_OK adapter=\"{}\" frames={} size={}x{} elapsed={:.2}s version={}",
                                 state.renderer.adapter_label(),
-                                state.frames_rendered
+                                state.frames_rendered,
+                                state.window.inner_size().width,
+                                state.window.inner_size().height,
+                                state.start_time.elapsed().as_secs_f32(),
+                                env!("CARGO_PKG_VERSION")
                             );
                             event_loop.exit();
                         }
@@ -3082,11 +3508,11 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
             Err(e) => errors.push(e),
         }
     }
-    if changed.toon_shader {
-        match state.renderer.reload_toon_shader(&paths.toon_shader) {
+    if changed.surface_shader {
+        match state.renderer.reload_surface_shader(&paths.surface_shader) {
             Ok(()) => {
-                succeeded.toon_shader = true;
-                reloaded.push("toon_outline.wgsl");
+                succeeded.surface_shader = true;
+                reloaded.push("surface.wgsl");
             }
             Err(e) => errors.push(e),
         }
@@ -3150,10 +3576,15 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
             Err(e) => errors.push(e.to_string()),
         }
     }
-    if changed.courtyard_scene {
+    if changed.courtyard_scene && (state.sortie.is_some() || state.current_sector != ActiveSector::Courtyard) {
+        state.yard_layout = None;
+        succeeded.courtyard_scene = true;
+        reloaded.push("new scene on redeployment");
+    } else if changed.courtyard_scene {
         match SectorScene::load_glb(&paths.courtyard_scene) {
             Ok(scene) => {
                 state.renderer.upload_scene(&scene);
+                state.dynamic_meshes.set_surfaces(&scene);
                 state.sim.reload_scene(&scene);
                 state.prev_frames = state.sim.frames();
                 state.prev_frame_combats = state.sim.frame_combat_snapshots();
@@ -3176,633 +3607,6 @@ fn apply_reloads(state: &mut AppState, paths: &AssetPaths, changed: ChangedAsset
         return;
     };
     state.toast = Some((msg, Instant::now()));
-}
-
-struct HudParams<'a> {
-    snap: PilotSnapshot,
-    weapon_spec: &'a WeaponSpec,
-    nearby_pickup: Option<&'a DroppedWeaponSnapshot>,
-    active_frame: Option<&'a FrameSnapshot>,
-    active_combat: Option<&'a FrameCombatSnapshot>,
-    nearby_frame: Option<&'a FrameSnapshot>,
-    nearby_frame_weapon: Option<&'a DroppedFrameWeaponSnapshot>,
-    nearby_debris: Option<&'a SeveredLimbDebrisSnapshot>,
-    knox: &'a KnoxSnapshot,
-    active_bark: Option<&'a KnoxBarkEvent>,
-    hit_marker: bool,
-    kill_marker: bool,
-    fps: f32,
-    cursor_captured: bool,
-    view_proj: Mat4,
-    grapple_hint: Option<Vec3>,
-    time_sec: f32,
-    frame_tuning: &'a FrameTuning,
-}
-
-fn project_world_to_screen(view_proj: Mat4, world: Vec3, rect: egui::Rect) -> Option<egui::Pos2> {
-    let clip = view_proj * Vec4::new(world.x, world.y, world.z, 1.0);
-    if clip.w <= 0.1 {
-        return None;
-    }
-    let ndc = clip.truncate() / clip.w;
-    if ndc.z < 0.0 || ndc.z > 1.0 {
-        return None;
-    }
-    let sx = rect.left() + (ndc.x * 0.5 + 0.5) * rect.width();
-    let sy = rect.top() + (1.0 - (ndc.y * 0.5 + 0.5)) * rect.height();
-    Some(egui::pos2(sx, sy))
-}
-
-fn draw_pilot_hud(ui: &mut egui::Ui, params: &HudParams<'_>) {
-    let ctx = ui.ctx().clone();
-    let snap = params.snap;
-    let speed = (snap.velocity.x * snap.velocity.x + snap.velocity.z * snap.velocity.z).sqrt();
-    let heading_deg = (-snap.yaw.to_degrees()).rem_euclid(360.0);
-    let cardinal = match ((heading_deg + 22.5) / 45.0) as u32 % 8 {
-        0 => "N",
-        1 => "NE",
-        2 => "E",
-        3 => "SE",
-        4 => "S",
-        5 => "SW",
-        6 => "W",
-        _ => "NW",
-    };
-
-    let state_label = match snap.traversal {
-        TraversalState::Grounded if snap.sprinting => "SPRINT",
-        TraversalState::Grounded => "GROUND",
-        TraversalState::Sliding => "SLIDE",
-        TraversalState::WallRunning { .. } => "WALL-RUN",
-        TraversalState::Mantling => "MANTLE",
-        TraversalState::Grappling { .. } => "GRAPPLE",
-        TraversalState::Airborne => "AIR",
-    };
-
-    // Minimal Pilot crosshair + projected grapple reticle/tether (subtle jitter if Head optics degraded).
-    let rect = ctx.content_rect();
-    let jitter = if params.active_combat.is_some_and(|c| c.optics_comms_degraded) {
-        egui::vec2(
-            (params.time_sec * 37.0).sin() * 3.5,
-            (params.time_sec * 29.0).cos() * 2.5,
-        )
-    } else {
-        egui::Vec2::ZERO
-    };
-    let center = rect.center() + jitter;
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Foreground,
-        egui::Id::unique("crosshair"),
-    ));
-    let stroke = egui::Stroke::new(1.6, egui::Color32::from_rgba_unmultiplied(245, 224, 178, 220));
-    painter.line_segment([center + egui::vec2(-8.0, 0.0), center + egui::vec2(-3.0, 0.0)], stroke);
-    painter.line_segment([center + egui::vec2(3.0, 0.0), center + egui::vec2(8.0, 0.0)], stroke);
-    painter.line_segment([center + egui::vec2(0.0, -8.0), center + egui::vec2(0.0, -3.0)], stroke);
-    painter.line_segment([center + egui::vec2(0.0, 3.0), center + egui::vec2(0.0, 8.0)], stroke);
-    if params.hit_marker || params.kill_marker {
-        let hm_col = if params.kill_marker {
-            egui::Color32::from_rgb(245, 72, 62)
-        } else {
-            egui::Color32::from_rgb(255, 240, 200)
-        };
-        let hm = egui::Stroke::new(2.0, hm_col);
-        for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            painter.line_segment(
-                [
-                    center + egui::vec2(dx * 5.0, dy * 5.0),
-                    center + egui::vec2(dx * 11.0, dy * 11.0),
-                ],
-                hm,
-            );
-        }
-    }
-
-    let amber = egui::Color32::from_rgb(245, 198, 92);
-    if let Some(target) = snap.grapple_target {
-        if let Some(screen) = project_world_to_screen(params.view_proj, target, rect) {
-            let wrist = egui::pos2(rect.right() - 120.0, rect.bottom() - 40.0);
-            painter.line_segment([wrist, screen], egui::Stroke::new(2.6, amber));
-            painter.circle_filled(screen, 5.0, amber);
-        }
-    } else if let Some(hint) = params.grapple_hint
-        && let Some(screen) = project_world_to_screen(params.view_proj, hint, rect)
-    {
-        let r = 10.0;
-        let pts = vec![
-            screen + egui::vec2(0.0, -r),
-            screen + egui::vec2(r, 0.0),
-            screen + egui::vec2(0.0, r),
-            screen + egui::vec2(-r, 0.0),
-        ];
-        painter.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.8, amber)));
-        painter.text(
-            screen + egui::vec2(0.0, 14.0),
-            egui::Align2::CENTER_TOP,
-            "[F/RMB] GRAPPLE",
-            egui::FontId::proportional(11.0),
-            amber,
-        );
-    }
-
-    // Top-center compass readout.
-    egui::Area::new(egui::Id::unique("compass"))
-        .anchor(egui::Align2::CENTER_TOP, [0.0, 14.0])
-        .show(&ctx, |ui| {
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 165))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(12, 4))
-                .show(ui, |ui| {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(240, 212, 148),
-                        format!("HEADING {heading_deg:03.0}° {cardinal}   ·   CROWN RING NORTH"),
-                    );
-                });
-        });
-
-    // Top-left Pilot telemetry.
-    egui::Area::new(egui::Id::unique("telemetry"))
-        .anchor(egui::Align2::LEFT_TOP, [14.0, 14.0])
-        .show(&ctx, |ui| {
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 165))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    if let Some(frame) = params.active_frame {
-                        let mode_label = match snap.camera_mode {
-                            CameraMode::ThirdPersonChase => "3P CHASE",
-                            CameraMode::FirstPersonCockpit => "1P COCKPIT",
-                        };
-                        ui.colored_label(
-                            egui::Color32::from_rgb(245, 210, 128),
-                            egui::RichText::new(format!(
-                                "FRAME // {} [{}]",
-                                frame.kind.display_name(),
-                                mode_label
-                            ))
-                            .strong(),
-                        );
-                        ui.label(format!(
-                            "SPD {:4.1} m/s  |  {:4.0} FPS",
-                            speed, params.fps
-                        ));
-                        ui.label(format!(
-                            "DASH {}  |  HOP {}",
-                            if frame.dash_cooldown <= 0.0 {
-                                "READY"
-                            } else {
-                                "CD"
-                            },
-                            if frame.hop_cooldown <= 0.0 {
-                                "READY"
-                            } else {
-                                "CD"
-                            }
-                        ));
-                        let core_ratio = (1.0 - frame.hull_damage_ratio).clamp(0.0, 1.0);
-                        ui.add(
-                            egui::ProgressBar::new(core_ratio)
-                                .desired_width(185.0)
-                                .fill(if frame.critical_eject_warning {
-                                    egui::Color32::from_rgb(220, 48, 42)
-                                } else {
-                                    egui::Color32::from_rgb(224, 168, 62)
-                                })
-                                .text(format!("CORE {:.0}/{:.0}", frame.hull, frame.max_hull)),
-                        );
-                        if let Some(combat) = params.active_combat {
-                            let fmt_limb = |label: &str, sock: LimbSocket| {
-                                let l = combat.limb(sock);
-                                if l.severed {
-                                    format!("{label} LOST")
-                                } else {
-                                    format!("{label} {:3.0}% [{}]", l.ratio() * 100.0, l.origin_kind.short_tag())
-                                }
-                            };
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}  |  {}",
-                                    fmt_limb("HEAD", LimbSocket::Head),
-                                    if combat.has_offhand_shield {
-                                        if combat.shield_raised { "SHLD UP" } else { "SHLD RDY" }
-                                    } else {
-                                        "SHLD LOST"
-                                    }
-                                ))
-                                .size(11.0),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}  |  {}",
-                                    fmt_limb("L-PLDR", LimbSocket::LeftPauldron),
-                                    fmt_limb("R-PLDR", LimbSocket::RightPauldron)
-                                ))
-                                .size(11.0),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "{}  |  {}",
-                                    fmt_limb("L-ARM", LimbSocket::LeftArm),
-                                    fmt_limb("R-ARM", LimbSocket::RightArm)
-                                ))
-                                .size(11.0),
-                            );
-                        }
-                    } else {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(245, 224, 178),
-                            egui::RichText::new("PILOT // COLONIAL COURTYARD").strong(),
-                        );
-                        ui.label(format!(
-                            "SPD {:4.1} m/s  |  {}  |  {:4.0} FPS",
-                            speed, state_label, params.fps
-                        ));
-                        ui.label(format!(
-                            "DBL-JMP {}  |  SLIDE {}  |  CORE {}",
-                            if snap.double_jump_available {
-                                "READY"
-                            } else {
-                                "SPENT"
-                            },
-                            if snap.slide_ready { "READY" } else { "CD" },
-                            if snap.has_lantern_core {
-                                "CARRIED"
-                            } else {
-                                "DOCKED"
-                            }
-                        ));
-                        ui.label(format!(
-                            "POS ({:+.1}, {:+.1}, {:+.1})",
-                            snap.position.x, snap.position.y, snap.position.z
-                        ));
-                    }
-                });
-        });
-
-    if let Some(frame) = params.active_frame
-        && frame.critical_eject_warning
-    {
-        egui::Area::new(egui::Id::unique("critical_eject_banner"))
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 56.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(120, 18, 16, 225))
-                    .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 110, 88)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(16, 6))
-                    .show(ui, |ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(255, 232, 220),
-                            egui::RichText::new("⚠ REACTOR CRITICAL — PRESS [X] TO EJECT").strong(),
-                        );
-                    });
-            });
-    }
-
-    if params.active_combat.is_some_and(|c| c.optics_comms_degraded) {
-        egui::Area::new(egui::Id::unique("optics_degraded_banner"))
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 92.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(92, 54, 16, 215))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(245, 178, 72)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(12, 4))
-                    .show(ui, |ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(255, 226, 170),
-                            "HEAD LOST — OPTICS / COMMS DEGRADED",
-                        );
-                    });
-            });
-    }
-
-    // Top-right Knox Lantern Core comms portrait & posture order card.
-    egui::Area::new(egui::Id::unique("knox_comms_card"))
-        .anchor(egui::Align2::RIGHT_TOP, [-14.0, 14.0])
-        .show(&ctx, |ui| {
-            let speaking = params.active_bark.is_some();
-            let frame_stroke = if speaking {
-                egui::Color32::from_rgb(245, 198, 92)
-            } else {
-                egui::Color32::from_rgb(138, 112, 68)
-            };
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(18, 18, 22, 195))
-                .stroke(egui::Stroke::new(1.2, frame_stroke))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_max_width(290.0);
-                    ui.horizontal(|ui| {
-                        let (port_rect, _) =
-                            ui.allocate_exact_size(egui::vec2(48.0, 48.0), egui::Sense::hover());
-                        let p = ui.painter();
-                        let c = port_rect.center();
-                        // Brass-lantern octagonal housing + glowing amber Lantern Core lens.
-                        p.rect_filled(
-                            port_rect,
-                            4.0,
-                            egui::Color32::from_rgb(28, 24, 22),
-                        );
-                        p.rect_stroke(
-                            port_rect.shrink(3.0),
-                            6.0,
-                            egui::Stroke::new(2.0, egui::Color32::from_rgb(198, 152, 74)),
-                            egui::StrokeKind::Inside,
-                        );
-                        let pulse = if speaking {
-                            0.78 + 0.22 * (params.time_sec * 18.0).sin().abs()
-                        } else {
-                            0.65
-                        };
-                        let lens = egui::Color32::from_rgb(
-                            (255.0 * pulse) as u8,
-                            (186.0 * pulse) as u8,
-                            (58.0 * pulse) as u8,
-                        );
-                        p.circle_filled(c, 11.0, lens);
-                        p.circle_stroke(
-                            c,
-                            13.0,
-                            egui::Stroke::new(1.2, egui::Color32::from_rgb(245, 222, 158)),
-                        );
-                        if speaking {
-                            for i in -2..=2 {
-                                let h = 4.0
-                                    + ((params.time_sec * 19.0 + i as f32 * 1.4).sin().abs()) * 9.0;
-                                let x = c.x + i as f32 * 5.0;
-                                p.line_segment(
-                                    [egui::pos2(x, c.y + 18.0), egui::pos2(x, c.y + 18.0 - h)],
-                                    egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 214, 118)),
-                                );
-                            }
-                        }
-                        ui.vertical(|ui| {
-                            let mode_txt = match params.knox.state {
-                                KnoxCoreState::CarriedByPilot { .. } => "ON HARNESS",
-                                KnoxCoreState::PilotedByPlayer { .. } => "CO-PILOT LINK",
-                                KnoxCoreState::AutonomousFrame { posture, .. } => {
-                                    if params.knox.embark_ready {
-                                        "READY TO EMBARK"
-                                    } else {
-                                        posture.label()
-                                    }
-                                }
-                            };
-                            ui.colored_label(
-                                egui::Color32::from_rgb(245, 212, 132),
-                                egui::RichText::new(format!("KNOX // {mode_txt}")).strong(),
-                            );
-                            if let Some(bark) = params.active_bark {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(240, 232, 214),
-                                    egui::RichText::new(format!("\"{}\"", bark.subtitle)).size(11.5),
-                                );
-                            } else {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(184, 178, 166),
-                                    egui::RichText::new(
-                                        "[Q] Cycle · [1]FLW [2]GRD [3]SUP [4]HLD [5]EMB",
-                                    )
-                                    .size(10.5),
-                                );
-                            }
-                        });
-                    });
-                });
-        });
-
-    // Bottom-right Weapon & Ammo card.
-    egui::Area::new(egui::Id::unique("weapon_hud"))
-        .anchor(egui::Align2::RIGHT_BOTTOM, [-14.0, -14.0])
-        .show(&ctx, |ui| {
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 185))
-                .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(176, 140, 74)))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    if let Some(combat) = params.active_combat {
-                        let wpn_label = combat
-                            .primary_weapon
-                            .map(|w| params.frame_tuning.weapon_spec(w).display_name)
-                            .unwrap_or_else(|| "PRIMARY OFFLINE".to_string());
-                        ui.colored_label(
-                            if combat.primary_weapon.is_some() {
-                                egui::Color32::from_rgb(245, 224, 178)
-                            } else {
-                                egui::Color32::from_rgb(242, 88, 74)
-                            },
-                            egui::RichText::new(wpn_label).strong(),
-                        );
-                        let ready = combat.primary_weapon.is_some() && snap.weapon.fire_cooldown <= 0.0;
-                        let status = if combat.primary_weapon.is_none() {
-                            "GRAFT R-ARM"
-                        } else if ready {
-                            "READY"
-                        } else {
-                            "CYCLING"
-                        };
-                        ui.colored_label(
-                            if ready {
-                                egui::Color32::from_rgb(252, 246, 232)
-                            } else {
-                                egui::Color32::from_rgb(232, 170, 74)
-                            },
-                            egui::RichText::new(status).size(20.0).strong(),
-                        );
-                    } else {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(245, 224, 178),
-                            egui::RichText::new(&params.weapon_spec.display_name).strong(),
-                        );
-                        let ammo_color = if snap.weapon.ammo_in_mag == 0 {
-                            egui::Color32::from_rgb(242, 88, 74)
-                        } else {
-                            egui::Color32::from_rgb(252, 246, 232)
-                        };
-                        ui.horizontal(|ui| {
-                            ui.colored_label(
-                                ammo_color,
-                                egui::RichText::new(format!("{:02}", snap.weapon.ammo_in_mag))
-                                    .size(22.0)
-                                    .strong(),
-                            );
-                            ui.label(
-                                egui::RichText::new(format!("/ {:03}", snap.weapon.reserve_ammo))
-                                    .size(15.0)
-                                    .color(egui::Color32::from_rgb(198, 192, 178)),
-                            );
-                        });
-                        if snap.weapon.reload_remaining > 0.0 {
-                            let dur = params.weapon_spec.reload_duration.max(0.01);
-                            let progress =
-                                (1.0 - snap.weapon.reload_remaining / dur).clamp(0.0, 1.0);
-                            ui.add(
-                                egui::ProgressBar::new(progress)
-                                    .desired_width(140.0)
-                                    .text("RELOADING"),
-                            );
-                        }
-                    }
-                });
-        });
-
-    if let Some(pickup) = params.nearby_pickup {
-        egui::Area::new(egui::Id::unique("pickup_prompt"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 18, 215))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 190, 104)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(252, 232, 180),
-                            format!(
-                                "[E] SWAP FOR {} ({}/{})",
-                                pickup.display_name, pickup.ammo_in_mag, pickup.reserve_ammo
-                            ),
-                        );
-                    });
-            });
-    } else if let Some(combat) = params.active_combat
-        && let Some(graft) = combat.active_graft
-    {
-        egui::Area::new(egui::Id::unique("graft_progress"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(16, 28, 36, 225))
-                    .stroke(egui::Stroke::new(1.5, egui::Color32::from_rgb(92, 220, 248)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(14, 8))
-                    .show(ui, |ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(185, 244, 255),
-                            format!(
-                                "FIELD GRAFTING {} ARM...",
-                                graft.origin_kind.display_name()
-                            ),
-                        );
-                        ui.add(
-                            egui::ProgressBar::new(graft.progress())
-                                .desired_width(220.0)
-                                .fill(egui::Color32::from_rgb(80, 212, 242)),
-                        );
-                    });
-            });
-    } else if let Some(debris) = params.nearby_debris
-        && let Some(combat) = params.active_combat
-        && let Some(side) = debris.salvageable_arm
-    {
-        let sock = side.socket();
-        let prompt = if combat.limb(sock).is_intact_full() {
-            format!(
-                "FIELD GRAFT BLOCKED — {} ARM INTACT",
-                match side {
-                    ArmSide::Left => "LEFT",
-                    ArmSide::Right => "RIGHT",
-                }
-            )
-        } else {
-            format!(
-                "HOLD [H] FIELD GRAFT {} ARM ({:.0} ARMOR)",
-                debris.origin_kind.display_name(),
-                debris.remaining_armor
-            )
-        };
-        egui::Area::new(egui::Id::unique("debris_prompt"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(22, 28, 34, 220))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(92, 210, 240)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.colored_label(egui::Color32::from_rgb(212, 242, 255), prompt);
-                    });
-            });
-    } else if let Some(wpn) = params.nearby_frame_weapon
-        && params.active_combat.is_some_and(|c| !c.limb(LimbSocket::RightArm).severed)
-    {
-        egui::Area::new(egui::Id::unique("frame_weapon_prompt"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(28, 22, 18, 215))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 190, 104)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(252, 232, 180),
-                            format!(
-                                "[E] PICK UP {}",
-                                params.frame_tuning.weapon_spec(wpn.kind).display_name
-                            ),
-                        );
-                    });
-            });
-    } else if let Some(frame) = params.nearby_frame {
-        let prompt = match frame.power {
-            ChassisPowerState::Inert if snap.has_lantern_core => {
-                format!("[E] SLOT LANTERN CORE & EMBARK {}", frame.kind.display_name())
-            }
-            ChassisPowerState::Inert => {
-                format!("{} INERT — LANTERN CORE REQUIRED", frame.kind.display_name())
-            }
-            ChassisPowerState::Powered { .. } if !snap.has_lantern_core => {
-                format!(
-                    "[E] EMBARK {}   ·   [G] EXTRACT LANTERN CORE",
-                    frame.kind.display_name()
-                )
-            }
-            ChassisPowerState::Powered { .. } => {
-                format!("[E] EMBARK {}", frame.kind.display_name())
-            }
-        };
-        egui::Area::new(egui::Id::unique("frame_prompt"))
-            .anchor(egui::Align2::CENTER_BOTTOM, [0.0, -86.0])
-            .show(&ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(22, 24, 30, 220))
-                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(232, 190, 104)))
-                    .corner_radius(4.0)
-                    .inner_margin(egui::Margin::symmetric(12, 6))
-                    .show(ui, |ui| {
-                        ui.colored_label(egui::Color32::from_rgb(252, 232, 180), prompt);
-                    });
-            });
-    }
-
-    // Bottom-left compact control hint.
-    egui::Area::new(egui::Id::unique("controls"))
-        .anchor(egui::Align2::LEFT_BOTTOM, [14.0, -14.0])
-        .show(&ctx, |ui| {
-            let prompt = if params.active_frame.is_some() {
-                if cfg!(debug_assertions) {
-                    "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · K/L/O Dmg (Dbg)"
-                } else {
-                    "WASD Walk · Shift Dash · Space Hop · LMB Fire · RMB/Ctrl Shield · E Pickup · H Graft · J Jettison · V Cam · X Eject · F5 Assets"
-                }
-            } else if params.cursor_captured {
-                "WASD Move  ·  LMB Fire  ·  R Reload  ·  E Swap/Embark  ·  G Extract Core  ·  Space Jump  ·  Ctrl/C Slide  ·  F/RMB Grapple  ·  F5 Assets"
-            } else {
-                "Click to lock  ·  E Swap/Embark  ·  G Extract Core  ·  V Cam  ·  X Eject  ·  Backspace Respawn  ·  F5 Assets"
-            };
-            egui::Frame::new()
-                .fill(egui::Color32::from_rgba_unmultiplied(20, 18, 24, 150))
-                .corner_radius(4.0)
-                .inner_margin(egui::Margin::symmetric(10, 5))
-                .show(ui, |ui| {
-                    ui.colored_label(egui::Color32::from_rgb(218, 212, 198), prompt);
-                });
-        });
 }
 
 fn configure_sector_mode(sim: &mut HeadlessSimulation, sector: ActiveSector, scene: &SectorScene) {
@@ -3865,8 +3669,32 @@ fn load_sector_into_state_with_profile(
     next_sector: ActiveSector,
     story_profile: Option<&BarnHangarProfile>,
 ) -> Result<(), String> {
+    load_sector(state, paths, next_sector, story_profile, None)
+}
+
+fn load_sector(
+    state: &mut AppState,
+    paths: &AssetPaths,
+    next_sector: ActiveSector,
+    story_profile: Option<&BarnHangarProfile>,
+    sortie: Option<practice::Sortie>,
+) -> Result<(), String> {
     let (scene_path, nav_paths) = paths.sector_paths(next_sector);
-    let scene = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
+    // T reuses the uploaded geometry and pre-cut debris. Only collision and
+    // spawn data are retained on the CPU, never a second set of mesh buffers.
+    let cached = state.yard_layout.as_ref().filter(|_| {
+        sortie.is_some_and(|s| s.yard) && state.sortie == sortie
+    });
+    let reset_yard = cached.is_some();
+    let mut scene = if let Some(saved) = cached {
+        saved.clone()
+    } else {
+        let mut loaded = SectorScene::load_glb(scene_path).map_err(|e| e.to_string())?;
+        if let Some(order) = sortie {
+            order.arrange(&mut loaded, &paths.concord_scene)?;
+        }
+        loaded
+    };
     let mut sim = HeadlessSimulation::with_all_catalogs(
         &scene,
         state.sim.tuning().clone(),
@@ -3879,13 +3707,48 @@ fn load_sector_into_state_with_profile(
     {
         sim.set_nav_maps(nav);
     }
-    let active_profile = story_profile.unwrap_or(&state.hangar_profile);
-    apply_active_loadout(&mut sim, active_profile);
-    if story_profile.is_some() {
-        sim.set_story_irreplaceable_frame(sim.frames().first().map(|f| f.id));
+    if let Some(order) = sortie {
+        order.start(&mut sim, &scene)?;
+    } else {
+        let active_profile = story_profile.unwrap_or(&state.hangar_profile);
+        apply_active_loadout(&mut sim, active_profile);
+        if story_profile.is_some() {
+            sim.set_story_irreplaceable_frame(sim.frames().first().map(|f| f.id));
+        }
+        configure_sector_mode(&mut sim, next_sector, &scene);
     }
-    configure_sector_mode(&mut sim, next_sector, &scene);
-    state.renderer.upload_scene(&scene);
+    state.sortie = sortie;
+    state.motion = motion::Motion::default();
+    state.contact = impact::Feedback::default();
+    state.knox_audio.belt_tool(None, None);
+    state.keys.clear();
+    state.pending_look = (0., 0.);
+    state.melee_mouse = false;
+    state.melee_queue = false;
+    state.rmb_held = false;
+    state.fire_held = false;
+    state.interact_queued = false;
+    state.eject_queued = false;
+    state.jump_queued = false;
+    state.grapple_queued = false;
+    state.hit_marker_timer = 0.;
+    state.kill_marker_timer = 0.;
+    state.toggle_camera_queued = false;
+    state.reload_queued = false;
+    state.extract_core_queued = false;
+    state.jettison_queued = false;
+    state.knox_posture_queued = None;
+    state.cycle_knox_posture_queued = false;
+    if reset_yard {
+        state.dynamic_meshes.clear_contacts();
+    } else {
+        state.renderer.upload_scene(&scene);
+        state.dynamic_meshes.set_surfaces(&scene);
+        state.yard_layout = sortie.filter(|s| s.yard).map(|_| {
+            scene.meshes = Vec::new();
+            scene
+        });
+    }
     if let Some(mut rt) = state.net_runtime.take() {
         rt.shutdown_host("Host switched Sector");
     }
@@ -3898,6 +3761,7 @@ fn load_sector_into_state_with_profile(
     state.cam_blend = None;
     state.active_bark = None;
     state.finale_subtitle = None;
+    state.last_frame = Instant::now();
     state.sim = sim;
     state.current_sector = next_sector;
     Ok(())
@@ -4066,10 +3930,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         initial_screen,
         startup_toast,
     );
+    if env::var("ORBITAL_BENCHMARK").as_deref() == Ok("1") {
+        if app.net_mode.is_some()
+            || app.game_mode == GameMode::SoloStory
+            || app.initial_screen != AppScreen::Playing
+            || smoke_test_frames.is_none_or(|n| n <= FrameTiming::WARMUP)
+            || env::var("ORBITAL_PRESET").is_err()
+            || env::var("ORBITAL_SHOT").is_err()
+        {
+            return Err("Benchmark requires an offline Sector, ORBITAL_PRESET, ORBITAL_SHOT and more than 32 smoke-test frames".into());
+        }
+        if env::var_os("ORBITAL_CAPTURE").is_some() || env::var_os("ORBITAL_MOVIE").is_some() {
+            return Err("Disable screenshot and movie recording before timing a shot".into());
+        }
+        app.benchmark = Some(FrameTiming::default());
+    }
+    if smoke_test_frames.is_some() && app.net_mode.is_none() {
+        if let Ok(name) = env::var("ORBITAL_PRESET") {
+            app.capture_graphics = Some(graphics::GraphicsSettings::capture_preset(&name)?);
+            eprintln!("[graphics] offline capture preset {name}");
+        }
+        if let Ok(name) = env::var("ORBITAL_SHOT") {
+            app.shot = Some(showcase::Shot::parse(&name, sector)?);
+            if let Some(path) = env::var_os("ORBITAL_MOVIE") {
+                app.movie = Some(std::fs::File::create_new(path)?);
+            }
+        }
+    }
     event_loop.run_app(&mut app)?;
 
     if let Some(err) = app.init_error {
         return Err(err.into());
+    }
+    if app.benchmark.is_some() {
+        return Err("Benchmark cancelled".into());
     }
     Ok(())
 }
@@ -4079,6 +3973,36 @@ mod tests {
     use super::*;
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn benchmark_skips_warmup_and_measures_actual_frame_intervals() {
+        let mut timing = FrameTiming::default();
+        let mut now = Instant::now();
+        for frame in 1..=FrameTiming::WARMUP {
+            now += Duration::from_secs(1);
+            timing.presented(frame, now);
+        }
+        assert_eq!(timing.metrics(), None);
+        // A slow outlier affects throughput but stays outside the 95th percentile.
+        for i in 1..=20 {
+            now += Duration::from_millis(if i == 1 { 110 } else { 10 });
+            timing.presented(FrameTiming::WARMUP + i, now);
+        }
+        assert_eq!(timing.intervals.len(), 20);
+        let (fps, median, p95) = timing.metrics().unwrap();
+        assert!((fps - 20. / 0.3).abs() < 1e-6);
+        assert_eq!((median, p95), (10., 10.));
+    }
+
+    #[test]
+    fn benchmark_interpolates_even_median_and_uses_nearest_rank_tail() {
+        let mut timing = FrameTiming {
+            intervals: [8, 10, 2, 4].map(Duration::from_millis).to_vec(),
+            ..Default::default()
+        };
+        let (_, median, p95) = timing.metrics().unwrap();
+        assert_eq!((median, p95), (6., 10.));
+    }
 
     fn unique_temp_dir(name: &str) -> PathBuf {
         let nanos = SystemTime::now()

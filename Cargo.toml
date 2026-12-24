@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2024"
-version = "0.1.0"
+version = "0.1.15"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
@@ -15,8 +15,10 @@ egui-winit = "0.38.1"
 glam = "0.33"
 gltf = { version = "1.4.1", features = ["extras"] }
 hecs = "0.11.2"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "hdr"] }
 kira = { version = "0.12.6", default-features = false, features = ["cpal"] }
 pollster = "1.0.3"
+png = "0.18.1"
 polyanya = { version = "0.18.0", default-features = false, features = ["recast"] }
 rapier3d = "0.36.1"
 renet = "2.0.1"

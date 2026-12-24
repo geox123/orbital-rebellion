@@ -178,8 +178,17 @@ pub struct FrameRigDimensions {
 }
 
 impl FrameRigDimensions {
+    pub(crate) const UPPER_SCALE: f32 = 1.09;
+    pub(crate) const FORE_SCALE: f32 = 1.11;
+
+    pub(crate) fn extend_arm(shoulder: Vec3, elbow: &mut Vec3, wrist: &mut Vec3) {
+        let forearm = *wrist - *elbow;
+        *elbow = shoulder + (*elbow - shoulder) * Self::UPPER_SCALE;
+        *wrist = *elbow + forearm * Self::FORE_SCALE;
+    }
+
     pub fn for_kind(kind: FrameModelKind) -> Self {
-        match kind.base_rig() {
+        let mut rig = match kind.base_rig() {
             BaseRigLineage::MilitiaGen2 => Self {
                 neck: Vec3::new(-0.013, 5.814, 0.327),
                 left_pauldron: Vec3::new(-0.207, 5.881, 0.334),
@@ -202,7 +211,16 @@ impl FrameRigDimensions {
                 right_elbow: Vec3::new(1.638, 5.076, 0.226),
                 right_wrist: Vec3::new(2.623, 5.046, 0.213),
             },
+        };
+        // Keep the neck and shoulder sockets fixed. Extend each segment
+        // along its own bind axis, shared by the skin, arm IK and grafts.
+        for (shoulder, elbow, wrist) in [
+            (rig.left_shoulder, &mut rig.left_elbow, &mut rig.left_wrist),
+            (rig.right_shoulder, &mut rig.right_elbow, &mut rig.right_wrist),
+        ] {
+            Self::extend_arm(shoulder, elbow, wrist);
         }
+        rig
     }
 
     pub fn upper_arm_len(self, side: ArmSide) -> f32 {

@@ -7,6 +7,62 @@ import sys
 import bmesh
 import bpy
 
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from sector_art import Scenery, dress_courtyard, material
+
+
+def cooperage():
+    """A timber workshop with a separate solid for the standing building.
+
+    Hollow walls and real joists leave room for the Sapper on breakthrough.
+    Keep the render shell together for fracture baking at Sector load.
+    """
+    oak = material("timber_oak")
+    for side, depth in (("Front", -13.11), ("Back", -7.49)):
+        add_box("BreachHouse"+side, (9, depth, 3.4), (4.44, .28, 6.8), oak)
+    for side, x in (("West", 6.04), ("East", 11.96)):
+        add_box("BreachHouse"+side, (x, -10.3, 3.4), (1.48, 5.9, 6.8), oak)
+    add_box("BreachHouseRoof", (9, -10.3, 7.6), (7.4, 5.9, .84), oak)
+    art = Scenery(1747)
+    with art.local((9, -10.3, 0)):
+        for i in range(4):
+            with art.local((0, 0, 0), math.pi * .5 * i):
+                w, d = (7.4, 5.9) if i % 2 == 0 else (5.9, 7.4)
+                with art.local((0, -d/2, 0)):
+                    art.box("stone_ashlar", 0, .17, .23, w, .35, .46)
+                    art.box("brick_mill", 0, .13, 1.96, w, .28, 3.04)
+                    art.box("siding_cream", 0, .13, 5.12, w, .26, 3.24)
+                    for z in (.48, 3.49, 6.65):
+                        art.box("timber_heartwood", 0, .012, z, w+.11, .31, .17)
+                    for s in (-1, 1):
+                        x = s*(w/2-.125)
+                        art.box("timber_heartwood", x, .038, 3.4, .28, .35, 6.76)
+                        art.box("timber_whitewash", x, -.13, 5.09, .2, .067, 3.08)
+                        art.window(s*(w/2-1.23), 1.88)
+                        art.window(s*(w/2-1.43), 5.01, shutters=True, lit=(i+s==1))
+                        art.box("Iron", x, -.167, 3.46, .24, .11, .39)
+                    if i%2 == 0:
+                        art.door(0)
+                        art.window(0, 5.01)
+                    else:
+                        art.smith_sign(-.43, 3.29)
+                    art.box("timber_whitewash", 0, -.092, 6.51, w+.28, .38, .14)
+                    for k in range(-5, 6):
+                        art.box("timber_heartwood", k*w/11, -.22, 6.51, .11, .37, .21)
+        for k in range(-4, 5):
+            art.box("timber_pine", k*.79, 0, 3.47, .14, 5.75, .22)
+            art.box("timber_oak", k*.79, 0, 6.63, .2, 5.92, .26)
+        with art.local((0, -3.31, 6.78)):
+            art.gable(8.15, 6.62, 2.46, wall="siding_clay")
+            for y in (-.033, 6.654):
+                art.pole("timber_whitewash", (0, y-.08, 1), (0, y+.08, 1), .62, sides=16)
+                art.pole("Iron", (0, y-.1, 1), (0, y+.1, 1), .505, sides=16)
+                for i in range(-2, 3):
+                    art.box("timber_sage", 0, y, 1+.155*i, .8-.065*i*i, .23, .064)
+        art.chimney(-2.56, .9, 5.22)
+    art.flush("Cooperage")
+
 
 def clear_scene():
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -14,7 +70,6 @@ def clear_scene():
 
 def make_material(name, rgba, roughness=0.75, metallic=0.0):
     mat = bpy.data.materials.new(name=name)
-    mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
     if bsdf is not None:
         bsdf.inputs["Base Color"].default_value = rgba
@@ -180,15 +235,15 @@ def build_courtyard():
     clear_scene()
 
     # Palette tuned for Appalachian colonial slate, red brick, limestone, oak, and brass.
-    mat_slate = make_material("SlateCobble", (0.28, 0.30, 0.32, 1.0), roughness=0.88)
-    mat_brick = make_material("ColonialBrick", (0.50, 0.22, 0.16, 1.0), roughness=0.85)
-    mat_trim = make_material("LimestoneTrim", (0.68, 0.65, 0.58, 1.0), roughness=0.82)
-    mat_stone = make_material("DryStone", (0.44, 0.43, 0.39, 1.0), roughness=0.9)
-    mat_oak = make_material("AgedOak", (0.37, 0.24, 0.14, 1.0), roughness=0.8)
-    mat_crate = make_material("PineCrate", (0.52, 0.37, 0.20, 1.0), roughness=0.82)
-    mat_water = make_material("WellWater", (0.14, 0.28, 0.36, 1.0), roughness=0.25)
-    mat_iron = make_material("WroughtIron", (0.14, 0.15, 0.17, 1.0), roughness=0.55, metallic=0.65)
-    mat_foliage = make_material("AutumnMaple", (0.66, 0.28, 0.11, 1.0), roughness=0.9)
+    mat_slate = make_material("cobble_slate", (0.245, 0.224, 0.21, 1.0), roughness=0.88)
+    mat_path = make_material("cobble_path", (0.332, 0.301, 0.266, 1.0), roughness=0.88)
+    mat_brick = material("brick_mill")
+    mat_trim = material("stone_limestone")
+    mat_stone = material("stone_ashlar")
+    mat_oak = material("timber_oak")
+    mat_crate = material("timber_pine")
+    mat_water = make_material("water_well", (0.05, 0.135, 0.23, 1.0), roughness=0.25)
+    mat_iron = material("Iron")
 
     # Coordinate note:
     # Blender (x, y, z_up) exports to glTF (x, z_up, -y).
@@ -198,8 +253,8 @@ def build_courtyard():
     add_box("CourtyardFloor", (0.0, 0.0, -0.25), (40.0, 40.0, 0.5), mat_slate, "cuboid")
 
     # Subtle raised flagstone walkway strip running north-south from spawn toward the well
-    add_box("CenterWalkSouth", (0.0, -8.5, 0.02), (3.4, 11.0, 0.04), mat_trim, "cuboid")
-    add_box("CenterWalkNorth", (0.0, 8.5, 0.02), (3.4, 11.0, 0.04), mat_trim, "cuboid")
+    add_box("CenterWalkSouth", (0.0, -8.5, 0.02), (3.4, 11.0, 0.04), mat_path, "cuboid")
+    add_box("CenterWalkNorth", (0.0, 8.5, 0.02), (3.4, 11.0, 0.04), mat_path, "cuboid")
 
     # Four 7.5m colonial brick perimeter walls centered so inner faces sit at +/-20.0m
     wall_h = 7.5
@@ -210,7 +265,7 @@ def build_courtyard():
     add_box("WallWest", (-20.5, 0.0, wall_z), (wall_t, 40.0, wall_h), mat_brick, "cuboid")
     add_box("WallEast", (20.5, 0.0, wall_z), (wall_t, 40.0, wall_h), mat_brick, "cuboid")
 
-    # Limestone cap cornice around perimeter walls for crisp cel-shaded silhouettes
+    # Limestone cap cornice catches the sky light above the brickwork.
     cap_z = wall_h + 0.18
     add_box("CapNorth", (0.0, 20.5, cap_z), (42.4, 1.35, 0.36), mat_trim, "cuboid")
     add_box("CapSouth", (0.0, -20.5, cap_z), (42.4, 1.35, 0.36), mat_trim, "cuboid")
@@ -282,24 +337,15 @@ def build_courtyard():
     # Inert 7m Tactical Frame spawns framing the courtyard well at two-story scale.
     add_frame_spawn("FrameSpawn_Minuteman", (-5.5, -2.5, 0.0), "minuteman", 0.0)
     add_frame_spawn("FrameSpawn_RoyalDragoon", (5.5, 9.5, 0.0), "royal_dragoon", math.pi)
+    cooperage()
+    add_frame_spawn("FrameSpawn_Sapper", (9., -18., 0.), "ironwall_sapper", 0.)
 
     # Dropped heavy Frame weapon pickup on the west courtyard flank.
     add_frame_weapon_pickup("FrameWeaponPickup_Autocannon", (-9.5, -4.5, 0.35), "crown_heavy_autocannon")
 
-    # Corner autumn maple canopies outside/peeking above walls for warm Appalachian framing
-    for idx, (tx, ty, tz, rad) in enumerate([
-        (-16.5, 16.5, 6.2, 3.2),
-        (16.5, 16.8, 6.8, 3.5),
-        (-17.0, -14.0, 5.8, 2.8),
-    ]):
-        bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=2, radius=rad, location=(tx, ty, tz))
-        canopy = bpy.context.active_object
-        canopy.name = f"MapleCanopy_{idx}"
-        canopy.scale = (1.15, 1.0, 0.85)
-        bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-        canopy.data.materials.append(mat_foliage)
-        attach_collider_tag(canopy, "none")
-        add_box(f"MapleTrunk_{idx}", (tx, ty, tz * 0.5), (0.55, 0.55, tz), mat_oak, "cuboid")
+    # Retain the original trunk collision volumes beneath the forked branches.
+    for idx, (tx, ty, tz) in enumerate([(-16.5, 16.5, 6.2), (16.5, 16.8, 6.8), (-17.0, -14.0, 5.8)]):
+        add_box(f"MapleTrunk_{idx}", (tx, ty, tz * 0.5), (0.55, 0.55, tz), material("Bark"), "cuboid")
 
     # PilotSpawn empty at glTF (0.0, 0.05, 12.0) facing -Z (north).
     # Since glTF maps Blender (x, y, z) -> (x, z, -y), Blender position is (0.0, -12.0, 0.05).
@@ -308,6 +354,7 @@ def build_courtyard():
     spawn.location = (0.0, -12.0, 0.05)
     spawn["pilot_spawn"] = True
     bpy.context.collection.objects.link(spawn)
+    dress_courtyard()
 
     # Select output path relative to this script
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
